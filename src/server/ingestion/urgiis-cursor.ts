@@ -85,25 +85,41 @@ const working = {
     .min(0)
     .max(URGIIS_MAX_CLOSING_REPAIRS)
     .optional(),
+  // Fresh menu entries fetched during closing round 0 whose controls differed
+  // from opening, kept so repair does not re-fetch them.
+  closingChangedMenus: z.array(UrgiisEntrySchema).max(1024).optional(),
   // Repairable drift collected during closing round 0 before entering repair.
   closingDrift: z
     .object({
-      makePaths: z.array(z.string().max(2000)).max(1024),
-      removedMakePaths: z.array(z.string().max(2000)).max(1024).optional(),
-      reason: z.string().min(1).max(2000),
+      removedMakePaths: z.array(z.string().max(2000)).max(1024),
     })
     .strict()
     .optional(),
-  // Active single closing self-repair pass refreshing `makes` and changed menus.
+  // Active single closing self-repair pass refreshing `makes`, added/changed
+  // menus, and verifying any vanished models before dropping their cars.
   closingRepair: z
     .object({
-      stage: z.enum(["makes", "menus"]),
-      driftMakePaths: z.array(z.string().max(2000)).max(1024),
+      stage: z.enum(["makes", "menus", "vanished"]),
       makes: UrgiisEntrySchema.optional(),
       pendingMenus: z.array(UrgiisControlSchema).max(1024),
       fetchedMenus: z.array(UrgiisEntrySchema).max(1024),
+      pendingVanished: z.array(z.string().max(2000)).max(10_000).optional(),
     })
     .strict()
+    .optional(),
+  // Seller detail pages collected earlier in this run, preserved across
+  // closing self-repair so unchanged cars do not re-fetch their detail pages.
+  repairDetails: z
+    .array(
+      z
+        .object({
+          entry: UrgiisEntrySchema,
+          stock: z.string(),
+          vin: z.string(),
+        })
+        .strict(),
+    )
+    .max(12_000)
     .optional(),
   // The frontier page's failed reads so far; the next chunk reads it again.
   failedReads: z
@@ -273,22 +289,40 @@ function checkpoint(
       )
     )
       throw new Error("IIS pending empty model must be retried before closing");
-    if (state.closingDrift || state.closingRepair) {
+    if (
+      state.closingChangedMenus ||
+      state.closingDrift ||
+      state.closingRepair
+    ) {
       if (
         state.phase !== "closing" ||
         (state.closingRepairs ?? 0) >= URGIIS_MAX_CLOSING_REPAIRS ||
-        (state.closingDrift && state.closingRepair)
+        ((state.closingDrift || state.closingChangedMenus) &&
+          state.closingRepair)
       )
         throw new Error("IIS closing repair state is inconsistent");
+      if (state.closingChangedMenus?.some((m) => m.kind !== "menu"))
+        throw new Error("IIS closing changed menus must contain only menus");
       if (
         state.closingRepair &&
         (state.closed !== 0 ||
-          (state.closingRepair.stage === "menus" &&
+          ((state.closingRepair.stage === "menus" ||
+            state.closingRepair.stage === "vanished") &&
             state.closingRepair.makes?.kind !== "makes") ||
-          state.closingRepair.fetchedMenus.some((m) => m.kind !== "menu"))
+          state.closingRepair.fetchedMenus.some((m) => m.kind !== "menu") ||
+          (state.closingRepair.stage === "vanished" &&
+            (!(state.closingRepair.pendingVanished?.length ?? 0) ||
+              state.closingRepair.pendingMenus.length > 0)))
       )
         throw new Error("IIS closing repair frontier is inconsistent");
     }
+    if (
+      state.repairDetails &&
+      (state.phase !== "opening" ||
+        (state.closingRepairs ?? 0) === 0 ||
+        state.repairDetails.some((d) => d.entry.kind !== "detail"))
+    )
+      throw new Error("IIS repair detail cache is inconsistent");
     if (state.revalidation) {
       const { url, checked, listed } = state.revalidation;
       const index = tasks.findIndex((t) => t.kind === "model" && t.url === url);

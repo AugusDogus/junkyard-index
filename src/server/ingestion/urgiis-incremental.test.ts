@@ -188,8 +188,7 @@ async function run(day: Day = {}) {
                             : 0),
               }));
             const menuReads = reads.filter((u) => u === url).length;
-            if (day.drift === path && (menuReads === 2 || menuReads === 3))
-              controls.reverse();
+            if (day.drift === path && menuReads === 2) controls.reverse();
             return Effect.succeed(directory(controls, "menu"));
           }
           const model = active.find((m) => m.model.path === path);

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
 import { urgiisBadgeLimit, urgiisClosingEvidence } from "./urgiis-closing";
+import { urgiisError, type UrgiisError } from "./urgiis-client";
 import { streamUrgiisInventory } from "./urgiis-connector";
 import { UrgiisCursor } from "./urgiis-cursor";
 import type { UrgiisEntry } from "./urgiis-traversal";
@@ -124,7 +125,7 @@ test("URG IIS retries an empty model whose closing badge reaches the small-model
   ).toBe("valid");
 });
 
-test("URG IIS marks owner identity changes as non-repairable drift", () => {
+test("URG IIS marks owner identity changes as non-repairable drift and separates directory drift wording", () => {
   const openOwner: UrgiisEntry = {
     kind: "owner",
     url: "https://example.com/",
@@ -142,7 +143,62 @@ test("URG IIS marks owner identity changes as non-repairable drift", () => {
       makes: 0,
       models: 0,
     }),
-  ).toMatchObject({ kind: "drift", repairable: false });
+  ).toMatchObject({
+    kind: "drift",
+    repairable: false,
+    message: expect.stringContaining("Official ownership claims"),
+  });
+
+  // Directory path/label drift must NEVER mention "Official ownership claims".
+  const dirDrift = urgiisClosingEvidence(menu([1]), menu([1, 2]), models([1]), {
+    makes: 0,
+    models: 0,
+  });
+  expect(dirDrift).toMatchObject({
+    kind: "drift",
+    repairable: true,
+    message: "Literal directory paths or labels changed",
+  });
+  if (dirDrift.kind === "drift") {
+    expect(dirDrift.message).not.toContain("Official ownership claims");
+  }
+});
+
+test("URG IIS checks 500-card cap before starting repair even when a model is also added on that menu", () => {
+  const openingMenu: UrgiisEntry = {
+    kind: "menu",
+    url: "https://example.com/parts/KIA",
+    bytes: 100,
+    controls: [{ path: "/parts/KIA/OPTIMA/", label: "OPTIMA", count: 499 }],
+  };
+  const closingMenu: UrgiisEntry = {
+    kind: "menu",
+    url: "https://example.com/parts/KIA",
+    bytes: 100,
+    controls: [
+      { path: "/parts/KIA/K5/", label: "K5", count: 1 },
+      { path: "/parts/KIA/OPTIMA/", label: "OPTIMA", count: 500 },
+    ],
+  };
+  const entries: UrgiisEntry[] = [
+    {
+      kind: "model",
+      freshness: { kind: "read", readAt: 0 },
+      url: "https://example.com/parts/KIA/OPTIMA/",
+      bytes: 100,
+      records: Array.from({ length: 10 }, () => record),
+    },
+  ];
+  expect(
+    urgiisClosingEvidence(openingMenu, closingMenu, entries, {
+      makes: 0,
+      models: 0,
+    }),
+  ).toMatchObject({
+    kind: "drift",
+    repairable: false,
+    message: expect.stringContaining("500-card"),
+  });
 });
 
 const VIN_WEIGHTS = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2];
@@ -291,24 +347,34 @@ function buildSyntheticPages(
 
 async function runCrawl(
   tenants: readonly UrgiisTenant[],
-  readPage: (url: string, tenant: UrgiisTenant) => string,
+  readPage: (
+    url: string,
+    tenant: UrgiisTenant,
+  ) => string | Effect.Effect<string, UrgiisError>,
+  options: {
+    now?: number;
+    previousCursor?: UrgiisCursor;
+    store?: ReturnType<typeof IngestionSnapshotStore.memory>;
+  } = {},
 ) {
-  const store = IngestionSnapshotStore.memory();
+  const store = options.store ?? IngestionSnapshotStore.memory();
   let cursor = UrgiisCursor.initial(tenants);
   const reads: string[] = [];
   const vehicles: CanonicalVehicle[] = [];
   const warnings: string[] = [];
-  for (let chunk = 0; cursor.phase !== "complete" && chunk < 200; chunk++) {
+  for (let chunk = 0; cursor.phase !== "complete" && chunk < 400; chunk++) {
     const result = await Effect.runPromise(
       streamUrgiisInventory({
         tenants,
         startCursor: cursor,
-        now: Date.UTC(2026, 11, 31, 6, 21, 0),
+        previousCursor: options.previousCursor,
+        now: options.now ?? Date.UTC(2026, 11, 31, 6, 21, 0),
         maxPages: 2,
         loadCensus: async (path) => (await store.load(path)).checkpointState,
         readPage: (url, current) => {
           reads.push(url);
-          return Effect.succeed(readPage(url, current));
+          const reply = readPage(url, current);
+          return typeof reply === "string" ? Effect.succeed(reply) : reply;
         },
         onBatch: (batch) =>
           Effect.sync(() => {
@@ -335,7 +401,7 @@ async function runCrawl(
       tenants,
     );
   }
-  return { cursor, reads, vehicles, warnings };
+  return { cursor, reads, vehicles, warnings, store };
 }
 
 test("regression: exact 2026-12-31 Tilghman's closing drift (DODGE/DURANGO 17->16 and KIA/K5 added) self-repairs and publishes with zero duplicates", async () => {
@@ -514,11 +580,24 @@ test("closing self-repair handles added make, removed make, removed model, and >
   ];
   const before = buildSyntheticPages(yard, openingSpecs);
   const after = buildSyntheticPages(yard, updatedSpecs);
+  const emptyVanishedPage = `<html><head><title>Parts</title></head><body><script>var urgid = '${yard.urgid}';</script>${yard.ownerClaims.join(" ")}<div id="iiscont">No Results Found. Try Browsing Our Parts Or Search Again</div></body></html>`;
 
   let makesReads = 0;
   const { cursor, reads, vehicles } = await runCrawl([yard], (url) => {
     const pathname = new URL(url).pathname;
     if (pathname === yard.makesPath) makesReads++;
+    if (makesReads >= 2) {
+      // Vanished FORD/FIESTA answers HTTP 404; vanished SAAB/93 answers clean explicit empty.
+      if (pathname === "/used-parts/FORD/FIESTA") {
+        return Effect.fail({
+          ...urgiisError("request " + url, "HTTP 404"),
+          kind: "missing",
+        });
+      }
+      if (pathname === "/used-parts/SAAB/93") {
+        return emptyVanishedPage;
+      }
+    }
     return (makesReads >= 2 ? after : before).get(pathname) ?? "";
   });
 
@@ -528,13 +607,24 @@ test("closing self-repair handles added make, removed make, removed model, and >
   expect(vehicles.some((v) => v.vin === validVin(300))).toBe(true);
   expect(vehicles.some((v) => v.vin === validVin(150))).toBe(false);
   expect(vehicles.some((v) => v.vin === validVin(200))).toBe(false);
-  // Unchanged ACURA/ILX was read only once; removed SAAB menu was NOT fetched during closing.
+  // Unchanged ACURA/ILX was read only once; removed SAAB menu was NOT fetched during closing;
+  // changed FORD menu was kept from the closing sweep (read once in opening, once in closing, once in repeated closing = 3, never redundantly in repair).
   expect(
     reads.filter((u) => new URL(u).pathname === "/used-parts/ACURA/ILX"),
   ).toHaveLength(1);
   expect(
     reads.filter((u) => new URL(u).pathname === "/used-parts/SAAB/"),
   ).toHaveLength(1);
+  expect(
+    reads.filter((u) => new URL(u).pathname === "/used-parts/FORD/"),
+  ).toHaveLength(3);
+  // Both vanished models were explicitly checked once during repair.
+  expect(
+    reads.filter((u) => new URL(u).pathname === "/used-parts/FORD/FIESTA"),
+  ).toHaveLength(2);
+  expect(
+    reads.filter((u) => new URL(u).pathname === "/used-parts/SAAB/93"),
+  ).toHaveLength(2);
 });
 
 test("when a yard keeps mutating past the 1-round repair cap, it blocks cleanly while sibling yards still publish", async () => {
@@ -597,13 +687,15 @@ test("when a yard keeps mutating past the 1-round repair cap, it blocks cleanly 
       const pathname = new URL(url).pathname;
       if (current.code === "healthy") return healthyPages.get(pathname) ?? "";
       if (pathname === "/used-parts/KIA/") kiaMenuReads++;
-      // Opening (read 1) = v1; closing round 0 & repair (reads 2-3) = v2; repeated closing (read 4) = v3.
+      // Opening (read 1) = v1; closing round 0 (read 2) = v2 (kept for repair without re-fetch);
+      // repeated closing (read 3) = v3.
       const active =
-        kiaMenuReads <= 1 ? pages1 : kiaMenuReads <= 3 ? pages2 : pages3;
+        kiaMenuReads <= 1 ? pages1 : kiaMenuReads <= 2 ? pages2 : pages3;
       return active.get(pathname) ?? "";
     },
   );
 
+  expect(kiaMenuReads).toBe(3);
   expect(cursor.completed).toEqual([
     {
       code: "mutating",
@@ -611,6 +703,15 @@ test("when a yard keeps mutating past the 1-round repair cap, it blocks cleanly 
     },
     { code: "healthy", accepted: 3 },
   ]);
+  const blockedEntry = cursor.completed[0];
+  expect(blockedEntry && "blocked" in blockedEntry).toBe(true);
+  if (blockedEntry && "blocked" in blockedEntry) {
+    expect(blockedEntry.blocked).toContain(
+      "Literal directory paths or labels changed",
+    );
+    expect(blockedEntry.blocked).not.toContain("Official ownership claims");
+    expect(blockedEntry.blocked).not.toContain("tomorrow's fresh tenant crawl");
+  }
   expect(vehicles).toHaveLength(3);
   expect(vehicles.every((v) => v.locationCode === "healthy")).toBe(true);
 });
@@ -697,4 +798,362 @@ test("supplier change during closing repair blocks immediately and floor guard s
     { code: "floor-yard", blocked: expect.stringContaining("minimum") },
   ]);
   expect(floorRun.vehicles).toHaveLength(0);
+});
+
+test("regression (P1-2): failed repair reread blocks yard instead of falling back to yesterday's cars and dropping a moved live car", async () => {
+  const yard = makeSyntheticTenant("moved-car-yard");
+  const day1Time = Date.UTC(2026, 11, 30, 6, 0, 0);
+  const day2Time = Date.UTC(2026, 11, 31, 6, 0, 0);
+
+  // Yesterday's accepted census: FOCUS has 5 cars (1..5), F150 has 40 cars (100..139) -> 45 total.
+  const day1Pages = buildSyntheticPages(yard, [
+    {
+      makeSlug: "FORD",
+      makeLabel: "FORD",
+      modelSlug: "FOCUS",
+      modelLabel: "FOCUS",
+      count: 5,
+      serialStart: 1,
+      cards: 5,
+    },
+    {
+      makeSlug: "FORD",
+      makeLabel: "FORD",
+      modelSlug: "F150",
+      modelLabel: "F150",
+      count: 40,
+      serialStart: 100,
+      cards: 40,
+    },
+  ]);
+
+  const day1 = await runCrawl(
+    [yard],
+    (url) => day1Pages.get(new URL(url).pathname) ?? "",
+    { now: day1Time },
+  );
+  expect(day1.cursor.completed).toEqual([{ code: yard.code, accepted: 45 }]);
+
+  // Today opening: car 5 moved from FOCUS (now 4 cars: 1..4) to F150 (now 41 cars: 100..139 + car 5).
+  // Both models are read cleanly during today's opening.
+  const day2OpeningPages = buildSyntheticPages(yard, [
+    {
+      makeSlug: "FORD",
+      makeLabel: "FORD",
+      modelSlug: "FOCUS",
+      modelLabel: "FOCUS",
+      count: 4,
+      serialStart: 1,
+      cards: 4,
+    },
+    {
+      makeSlug: "FORD",
+      makeLabel: "FORD",
+      modelSlug: "F150",
+      modelLabel: "F150",
+      count: 41,
+      serialStart: 100,
+      cards: 41,
+    },
+  ]);
+  // During closing, F150 grows 41 -> 42 and a new model FORD/BRONCO appears,
+  // triggering closing self-repair on F150.
+  const day2ClosingPages = buildSyntheticPages(yard, [
+    {
+      makeSlug: "FORD",
+      makeLabel: "FORD",
+      modelSlug: "FOCUS",
+      modelLabel: "FOCUS",
+      count: 4,
+      serialStart: 1,
+      cards: 4,
+    },
+    {
+      makeSlug: "FORD",
+      makeLabel: "FORD",
+      modelSlug: "F150",
+      modelLabel: "F150",
+      count: 42,
+      serialStart: 100,
+      cards: 42,
+    },
+    {
+      makeSlug: "FORD",
+      makeLabel: "FORD",
+      modelSlug: "BRONCO",
+      modelLabel: "BRONCO",
+      count: 1,
+      serialStart: 500,
+      cards: 1,
+    },
+  ]);
+
+  let fordMenuReads = 0;
+  let f150Reads = 0;
+  const day2 = await runCrawl(
+    [yard],
+    (url) => {
+      const pathname = new URL(url).pathname;
+      if (pathname === "/used-parts/FORD/") fordMenuReads++;
+      if (pathname === "/used-parts/FORD/F150") {
+        f150Reads++;
+        // Opening read #1 succeeds cleanly with 41 cars; repair rereads (#2, #3, #4) fail HTTP 500!
+        if (f150Reads >= 2) {
+          return Effect.fail(urgiisError("request " + url, "HTTP 500"));
+        }
+      }
+      const active = fordMenuReads >= 2 ? day2ClosingPages : day2OpeningPages;
+      return active.get(pathname) ?? "";
+    },
+    { now: day2Time, previousCursor: day1.cursor, store: day1.store },
+  );
+
+  // F150 got 1 opening read + 3 repair attempts, then BLOCKED instead of deferring yesterday's 40 cars and publishing 44!
+  expect(f150Reads).toBe(4);
+  expect(day2.vehicles).toHaveLength(0);
+  expect(day2.cursor.completed).toEqual([
+    {
+      code: yard.code,
+      blocked: expect.stringContaining("failed during closing self-repair"),
+    },
+  ]);
+});
+
+test("regression (P2-1): vanished model whose page still serves 20 cars blocks yard instead of dropping them", async () => {
+  const yard = makeSyntheticTenant("vanished-live-yard");
+  const focusSpec: SyntheticModel = {
+    makeSlug: "FORD",
+    makeLabel: "FORD",
+    modelSlug: "FOCUS",
+    modelLabel: "FOCUS",
+    count: 5,
+    serialStart: 1,
+    cards: 5,
+  };
+  const openingSpecs: SyntheticModel[] = [
+    focusSpec,
+    {
+      makeSlug: "FORD",
+      makeLabel: "FORD",
+      modelSlug: "FIESTA",
+      modelLabel: "FIESTA",
+      count: 20,
+      serialStart: 100,
+      cards: 20,
+    },
+  ];
+  const afterSpecs: SyntheticModel[] = [focusSpec];
+  const before = buildSyntheticPages(yard, openingSpecs);
+  const after = buildSyntheticPages(yard, afterSpecs);
+
+  let fordReads = 0;
+  const runResult = await runCrawl([yard], (url) => {
+    const pathname = new URL(url).pathname;
+    if (pathname === "/used-parts/FORD/") fordReads++;
+    if (fordReads >= 2) {
+      // Menu dropped FIESTA, but FIESTA's page STILL serves all 20 live cars!
+      if (pathname === "/used-parts/FORD/FIESTA") {
+        return before.get(pathname) ?? "";
+      }
+      return after.get(pathname) ?? "";
+    }
+    return before.get(pathname) ?? "";
+  });
+
+  expect(runResult.vehicles).toHaveLength(0);
+  expect(runResult.cursor.completed).toEqual([
+    {
+      code: yard.code,
+      blocked: expect.stringContaining(
+        "vanished model /used-parts/FORD/FIESTA still serves 20 car(s)",
+      ),
+    },
+  ]);
+});
+
+test("regression (P2-2): seller-attributed yard (Lentini) reuses today's seller pages during repair when link, stock, and VIN are unchanged", async () => {
+  const yard = makeSyntheticTenant("lentini-synth", {
+    attribution: {
+      kind: "seller",
+      additionalYards: [],
+      sellerYards: { NJ11: "lentini-synth" },
+      minimumByYard: { "lentini-synth": 1 },
+    },
+  });
+
+  const makeDetailPage = (stock: string, vin: string) =>
+    `<html><head><title>Part</title></head><body><script>var urgid = '${yard.urgid}';</script>${yard.ownerClaims.join(" ")}<div id="iiscont"><input name="stockno" value="${stock}"><input name="yearin" value="2020"><input name="sellingurgid" value="NJ11"><ul><li class="iispartpagevin">VIN: ${vin}</li><li class="iis-lisku">SKU: NJ11001</li></ul></div></body></html>`;
+
+  const ilxSpec: SyntheticModel = {
+    makeSlug: "ACURA",
+    makeLabel: "ACURA",
+    modelSlug: "ILX",
+    modelLabel: "ILX",
+    count: 3,
+    serialStart: 1,
+    cards: 3,
+  };
+  const openingSpecs: SyntheticModel[] = [
+    ilxSpec,
+    {
+      makeSlug: "DODGE",
+      makeLabel: "DODGE",
+      modelSlug: "DURANGO",
+      modelLabel: "DURANGO",
+      count: 3,
+      serialStart: 100,
+      cards: 3,
+    },
+  ];
+  const updatedSpecs: SyntheticModel[] = [
+    ilxSpec,
+    {
+      makeSlug: "DODGE",
+      makeLabel: "DODGE",
+      modelSlug: "DURANGO",
+      modelLabel: "DURANGO",
+      count: 2,
+      serialStart: 100,
+      cards: 2,
+    },
+    {
+      makeSlug: "KIA",
+      makeLabel: "KIA",
+      modelSlug: "K5",
+      modelLabel: "K5",
+      count: 1,
+      serialStart: 500,
+      cards: 1,
+    },
+  ];
+
+  const before = buildSyntheticPages(yard, openingSpecs);
+  const after = buildSyntheticPages(yard, updatedSpecs);
+  // Swap car ST101's VIN on the repaired DURANGO page so we prove changed VINs ARE re-fetched
+  // while unchanged ST100 (and all 3 ILX cars) reuse today's seller detail page!
+  const changedVin101 = validVin(999);
+  const repairedDurango = (
+    after.get("/used-parts/DODGE/DURANGO") ?? ""
+  ).replace(validVin(101), changedVin101);
+  after.set("/used-parts/DODGE/DURANGO", repairedDurango);
+
+  const detailByPath = new Map<string, () => string>([
+    [
+      "/used-parts/ACURA/ILX/ST1/2020",
+      () => makeDetailPage("ST1", validVin(1)),
+    ],
+    [
+      "/used-parts/ACURA/ILX/ST2/2020",
+      () => makeDetailPage("ST2", validVin(2)),
+    ],
+    [
+      "/used-parts/ACURA/ILX/ST3/2020",
+      () => makeDetailPage("ST3", validVin(3)),
+    ],
+    [
+      "/used-parts/DODGE/DURANGO/ST100/2020",
+      () => makeDetailPage("ST100", validVin(100)),
+    ],
+    [
+      "/used-parts/DODGE/DURANGO/ST101/2020",
+      () =>
+        makeDetailPage(
+          "ST101",
+          makesReads >= 2 ? changedVin101 : validVin(101),
+        ),
+    ],
+    [
+      "/used-parts/DODGE/DURANGO/ST102/2020",
+      () => makeDetailPage("ST102", validVin(102)),
+    ],
+    [
+      "/used-parts/KIA/K5/ST500/2020",
+      () => makeDetailPage("ST500", validVin(500)),
+    ],
+  ]);
+
+  let makesReads = 0;
+  const { cursor, reads, vehicles } = await runCrawl([yard], (url) => {
+    const pathname = new URL(url).pathname;
+    if (pathname === yard.makesPath) makesReads++;
+    const detail = detailByPath.get(pathname);
+    if (detail) return detail();
+    return (makesReads >= 2 ? after : before).get(pathname) ?? "";
+  });
+
+  // Verify repair actually ran (makes read 3+ times: opening, closing round 0, repair, closing round 1).
+  expect(
+    reads.filter((u) => new URL(u).pathname === yard.makesPath).length,
+  ).toBeGreaterThanOrEqual(3);
+
+  expect(cursor.completed).toEqual([{ code: yard.code, accepted: 6 }]);
+  expect(vehicles).toHaveLength(6);
+  expect(new Set(vehicles.map((v) => v.vin)).size).toBe(6);
+
+  const countReads = (path: string) =>
+    reads.filter((u) => new URL(u).pathname === path).length;
+  // Unchanged ILX seller pages were read ONLY ONCE (preserved across repair).
+  expect(countReads("/used-parts/ACURA/ILX/ST1/2020")).toBe(1);
+  expect(countReads("/used-parts/ACURA/ILX/ST2/2020")).toBe(1);
+  expect(countReads("/used-parts/ACURA/ILX/ST3/2020")).toBe(1);
+  // Unchanged car ST100 inside the repaired DURANGO model also reused today's seller page!
+  expect(countReads("/used-parts/DODGE/DURANGO/ST100/2020")).toBe(1);
+  // Car ST101 changed VIN on the same link/stock -> seller page WAS re-fetched!
+  expect(countReads("/used-parts/DODGE/DURANGO/ST101/2020")).toBe(2);
+  // New KIA/K5 car seller page read once.
+  expect(countReads("/used-parts/KIA/K5/ST500/2020")).toBe(1);
+});
+
+test("regression (500-card cap before repair): menu adding a model while another model crosses 500 blocks immediately", async () => {
+  const yard = makeSyntheticTenant("cap-before-repair");
+  const opening = buildSyntheticPages(yard, [
+    {
+      makeSlug: "KIA",
+      makeLabel: "KIA",
+      modelSlug: "OPTIMA",
+      modelLabel: "OPTIMA",
+      count: 499,
+      serialStart: 1,
+      cards: 5,
+    },
+  ]);
+  const closingCap = buildSyntheticPages(yard, [
+    {
+      makeSlug: "KIA",
+      makeLabel: "KIA",
+      modelSlug: "K5",
+      modelLabel: "K5",
+      count: 1,
+      serialStart: 100,
+      cards: 1,
+    },
+    {
+      makeSlug: "KIA",
+      makeLabel: "KIA",
+      modelSlug: "OPTIMA",
+      modelLabel: "OPTIMA",
+      count: 500,
+      serialStart: 1,
+      cards: 5,
+    },
+  ]);
+
+  let kiaReads = 0;
+  const { cursor, reads, vehicles } = await runCrawl([yard], (url) => {
+    const pathname = new URL(url).pathname;
+    if (pathname === "/used-parts/KIA/") kiaReads++;
+    return (kiaReads >= 2 ? closingCap : opening).get(pathname) ?? "";
+  });
+
+  expect(vehicles).toHaveLength(0);
+  expect(cursor.completed).toEqual([
+    {
+      code: yard.code,
+      blocked: expect.stringContaining("500-card"),
+    },
+  ]);
+  // Blocked immediately during closing without ever starting repair (makes read only twice: opening + closing).
+  expect(
+    reads.filter((u) => new URL(u).pathname === yard.makesPath),
+  ).toHaveLength(2);
 });

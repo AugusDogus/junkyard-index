@@ -137,13 +137,32 @@ const report = Effect.fnUntraced(function* ({
       ORDER BY last.yard`,
   );
 
-  const diagnostics = yield* readRunDiagnostics(bucket, day, source, runId);
+  const runDiagnostics = yield* readRunDiagnostics(bucket, day, source, runId);
 
   const issues = new Map(
-    (diagnostics === null ? [] : parseYardIssues(diagnostics)).flatMap((issue) =>
+    (runDiagnostics === null ? [] : parseYardIssues(runDiagnostics)).flatMap((issue) =>
       yardsOfIssue(source, issue.code).map((yard) => [yard, issue] as const),
     ),
   );
+
+  // When a retry run ends without writing its own diagnostics (or without
+  // recording issues for quiet yards), fall back to the main run's diagnostics
+  // so missed yards are still reported cleanly.
+  if (
+    runId !== undefined &&
+    (runDiagnostics === null ||
+      quiet.some(({ yard }) => !skipYards?.has(yard) && !issues.has(yard)))
+  ) {
+    const latestDiagnostics = yield* readRunDiagnostics(bucket, day, source);
+
+    if (latestDiagnostics !== null) {
+      for (const issue of parseYardIssues(latestDiagnostics)) {
+        for (const yard of yardsOfIssue(source, issue.code)) {
+          if (!issues.has(yard)) issues.set(yard, issue);
+        }
+      }
+    }
+  }
 
   const stored = yield* bucket.get(key);
   const before = stored === null ? Option.none() : decodeState(yield* stored.text());

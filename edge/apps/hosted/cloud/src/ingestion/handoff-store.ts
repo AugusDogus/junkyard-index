@@ -910,32 +910,27 @@ export function parseDiagnosticsPath(pathname: string): {
     : { day: day.value, source: source.value };
 }
 
-export function storeRunDiagnostics(bucket: HandoffBucket, record: RunDiagnostics) {
+export function storeRunDiagnostics(
+  bucket: HandoffBucket,
+  record: RunDiagnostics,
+  options?: { readonly updateLatest?: boolean },
+) {
   const body = serializeRunDiagnostics(record);
   const runKey = diagnosticsRunKey(record.day, record.source, record.runId);
   const latestKey = diagnosticsLatestKey(record.day, record.source);
 
-  const options = {
+  const putOptions = {
     httpMetadata: { contentType: "application/json" },
     customMetadata: { runId: record.runId, outcome: record.outcome },
   };
 
   return Effect.gen(function* () {
-    yield* bucket.put(runKey, body, options);
-    yield* bucket.put(latestKey, body, options);
+    yield* bucket.put(runKey, body, putOptions);
+
+    if (options?.updateLatest !== false) {
+      yield* bucket.put(latestKey, body, putOptions);
+    }
   }).pipe(Effect.provide(RuntimeContext.phantom));
-}
-
-export function storeRunDiagnosticsRunOnly(bucket: HandoffBucket, record: RunDiagnostics) {
-  const body = serializeRunDiagnostics(record);
-  const runKey = diagnosticsRunKey(record.day, record.source, record.runId);
-
-  return bucket
-    .put(runKey, body, {
-      httpMetadata: { contentType: "application/json" },
-      customMetadata: { runId: record.runId, outcome: record.outcome },
-    })
-    .pipe(Effect.asVoid, Effect.provide(RuntimeContext.phantom));
 }
 
 export function readRunDiagnostics(
@@ -943,6 +938,7 @@ export function readRunDiagnostics(
   day: typeof IngestionDay.Type,
   source: IngestionSource,
   runId?: string,
+  options?: { readonly fallbackToLatest?: boolean },
 ) {
   const key =
     runId !== undefined ? diagnosticsRunKey(day, source, runId) : diagnosticsLatestKey(day, source);
@@ -950,9 +946,15 @@ export function readRunDiagnostics(
   return Effect.gen(function* () {
     const object = yield* bucket.get(key);
 
-    if (!object) return null;
+    if (object) return yield* object.text();
 
-    return yield* object.text();
+    if (runId !== undefined && options?.fallbackToLatest) {
+      const latest = yield* bucket.get(diagnosticsLatestKey(day, source));
+
+      return latest ? yield* latest.text() : null;
+    }
+
+    return null;
   }).pipe(Effect.provide(RuntimeContext.phantom));
 }
 
