@@ -427,7 +427,7 @@ export function isTransientCooldownError(error: string | null): boolean {
   return match?.[2] === "transient";
 }
 
-function parseCheckpointCooldownMs(error: string | null): number | null {
+export function parseCheckpointCooldownMs(error: string | null): number | null {
   if (!error) return null;
   const match = CHECKPOINT_COOLDOWN_RE.exec(error);
 

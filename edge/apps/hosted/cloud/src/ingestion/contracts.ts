@@ -70,6 +70,7 @@ export type WeberbrothersDetailCacheMap = typeof WeberbrothersDetailCacheMap.Typ
 
 export const ChunkRequest = Schema.Struct({
   source: IngestionSource,
+  urgiisTenantCode: Schema.optionalKey(Schema.NonEmptyString),
   day: IngestionDay,
   runId: Schema.NonEmptyString,
   smoke: Schema.optionalKey(Schema.Boolean),
