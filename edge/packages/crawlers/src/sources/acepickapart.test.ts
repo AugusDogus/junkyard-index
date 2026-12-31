@@ -281,16 +281,17 @@ function buildTablesWithFillers(primary: Readonly<Record<string, string>>) {
 }
 
 describe("Ace Pick-A-Part engine run replay", () => {
-  test("happy path emits per-make cars, mints ~nv1 synthetic keys, and preserves fields and photo", async () => {
+  test("happy path emits per-make cars, mints ~nv1 synthetic keys including pre-1981 classics, and preserves fields and photo", async () => {
     const makes = ["FORD", "HONDA", ...FILLER_MAKES];
 
     const tables = buildTablesWithFillers({
       FORD: makeTableHtml([
         { stockNumber: "F100", year: 2015, make: "FORD", model: "FUSION", color: "WHITE" },
         { stockNumber: "F101", year: 2018, make: "FORD", model: "FOCUS", inYard: false },
+        { stockNumber: "F25998", year: 1977, make: "FORD", model: "PINTO", color: "GREY" },
       ]),
       HONDA: makeTableHtml([
-        { stockNumber: "H200", year: 2010, make: "HONDA", model: "CIVIC", color: "BLUE" },
+        { stockNumber: "H200", year: 2010, make: "HONDA", model: "CIVIC", color: "DARK BLUE" },
       ]),
     });
 
@@ -304,10 +305,11 @@ describe("Ace Pick-A-Part engine run replay", () => {
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
 
     const vehicles = res.vehicles.map((e) => e.vehicle);
-    expect(vehicles.length).toBe(2 + FILLER_MAKES.length);
+    expect(vehicles.length).toBe(3 + FILLER_MAKES.length);
 
     const byStock = new Map(vehicles.map((v) => [v.stockNumber ?? "", v]));
     const ford = byStock.get("F100");
+    const pinto = byStock.get("F25998");
     const honda = byStock.get("H200");
 
     expect(ford?.vin).toBe("~nv1:acepickapart:jacksonville:F100:g1");
@@ -321,8 +323,14 @@ describe("Ace Pick-A-Part engine run replay", () => {
     expect(ford?.locationCode).toBe("jacksonville");
     expect(ford?.stateAbbr).toBe("FL");
 
+    // Pre-1981 cars must still mint ~nv1 keys instead of accepting 6-char stock numbers as classic VINs.
+    expect(pinto?.vin).toBe("~nv1:acepickapart:jacksonville:F25998:g1");
+    expect(VehicleKey.isSynthetic(pinto?.vin ?? "")).toBe(true);
+    expect(pinto?.year).toBe(1977);
+    expect(pinto?.color).toBe("Grey");
+
     expect(honda?.vin).toBe("~nv1:acepickapart:jacksonville:H200:g1");
-    expect(honda?.color).toBe("Blue");
+    expect(honda?.color).toBe("Dark Blue");
 
     expect(vehicles.some((v) => v.stockNumber === "F101")).toBe(false);
   });
