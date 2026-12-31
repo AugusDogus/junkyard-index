@@ -355,3 +355,35 @@ test("independent-yard sources fall back to published yards when search.yard_poi
     fresh: false,
   });
 });
+
+test("upullitne is an active status provider while brandywine remains retired", async () => {
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSourcesSchema;
+      const fresh1h = NOW - 1 * HOUR_MS;
+      yield* insertYard("upullitne", "DES MOINES", fresh1h);
+      yield* insertPublication("upullitne", "DES MOINES", fresh1h, fresh1h - 60_000);
+      const readings = yield* readSourceHealth(NOW);
+
+      return {
+        upullitne: providerHealth("upullitne", readings),
+        brandywine: providerHealth("brandywine", readings),
+      };
+    }).pipe(Effect.provide(PgliteClient.layer())),
+  );
+
+  expect(result.upullitne).toEqual({
+    source: "upullitne",
+    name: "U Pull-It Nebraska",
+    lastPublishedAt: iso(NOW - 1 * HOUR_MS),
+    fresh: true,
+  });
+
+  expect(result.brandywine).toEqual({
+    source: "brandywine",
+    name: "Brandywine U-Pull-It",
+    fresh: false,
+    retired: true,
+    lastPublishedAt: null,
+  });
+});

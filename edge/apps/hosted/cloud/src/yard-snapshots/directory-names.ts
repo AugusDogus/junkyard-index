@@ -31,7 +31,7 @@ export const directoryNames = Effect.fnUntraced(function* (
   committedAt: number,
 ) {
   const facts = yield* readSourcePublicationFacts(committedAt);
-  const excluded = new Set([...facts.hidden, "upullitne", "brandywine"]);
+  const excluded = new Set([...facts.hidden, "brandywine"]);
 
   return {
     // Decoded to leave out the counts, or the names would be a new version every night.

@@ -154,7 +154,6 @@ export function makePages(
     ([source, code]) =>
       !directory.isYardHidden(source, code) &&
       !hiddenYardKeys?.has(YardFreshness.yardKey(source, code)) &&
-      source !== "upullitne" &&
       source !== "brandywine",
   );
 

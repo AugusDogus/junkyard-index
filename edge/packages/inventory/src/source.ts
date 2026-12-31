@@ -121,11 +121,7 @@ export type IngestionSource = typeof IngestionSource.Type;
 // registry, (2) remove from this exclusion and dashboard-filter-options.ts unlisted,
 // and (3) add a source_census_baseline migration so publication can proceed.
 export const activeIngestionSources = IngestionSource.literals.filter(
-  (source) =>
-    source !== "upullitne" &&
-    source !== "brandywine" &&
-    source !== "thoroldauto" &&
-    source !== "yard_os",
+  (source) => source !== "brandywine" && source !== "thoroldauto" && source !== "yard_os",
 );
 
 export const sourceDisplayNames = {

@@ -76,8 +76,9 @@ test(
         });
         const { sources } = yield* dashboardFilterOptions(store);
         expect(sources).toContain("pyp");
+        expect(sources).toContain("upullitne");
 
-        for (const source of ["row52", "upullitne", "brandywine", "thoroldauto"])
+        for (const source of ["row52", "brandywine", "thoroldauto"])
           expect(sources.map(String)).not.toContain(source);
 
         yield* TestClock.adjust("1 minute");
