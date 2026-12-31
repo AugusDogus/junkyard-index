@@ -93,6 +93,7 @@ jobs:
         env:
           JUNKYARD_DEPLOY_ENV_JSON: ${{ secrets.JUNKYARD_DEPLOY_ENV_JSON }}
           KERNEL_API_KEY: ${{ secrets.KERNEL_API_KEY }}
+          BROWSER_USE_API_KEY: ${{ secrets.BROWSER_USE_API_KEY }}
           INGESTION_PROXY_URL: ${{ secrets.INGESTION_PROXY_URL }}
           INGESTION_RECORDING_SOURCES: ${{ vars.INGESTION_RECORDING_SOURCES }}
           BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}

@@ -51,7 +51,34 @@ Reads the eight URG yards that sit behind a Cloudflare check (tenants with
 - Do not move these yards to the autonomous containers yet. Each yard would get
   its own browser there, and the containers would not see each other's spending.
 
+## The backup browser
+
+A yard whose check does not clear in Kernel is read through
+[Browser Use](https://browser-use.com) for the rest of that UTC day
+(`backup-yard-browser.ts`): its own browser, the service's own identity and its
+US residential proxy. The other yards stay in Kernel's browser.
+
+- It gets one try. If the check does not clear there either, or its pages keep
+  meeting it, the yard stops for the day and keeps its cars.
+- A pass opens one backup browser for the yard, at most eight a day. Pacing and
+  pages are the same as in Kernel.
+- The key is `BROWSER_USE_API_KEY`. Without it, or when Browser Use does not give
+  a browser, the yard gets a new Kernel browser as described below. The same
+  goes for a browser that Kernel closed, which is not the yard's refusal.
+- It costs $0.06 an hour and $5 a GB. Opening a yard moves 4 to 6.2 MB, about
+  $0.03 (measured December 31, 2026: Stroud, United and Junior Sinn each opened
+  twice out of twice, and all 24 car pages parsed). It counts against URG's caps
+  below: its ledger row (`kernel-yards:backup-browser:<host>:`) lasts as long as
+  its cost would buy of a Kernel browser.
+- The Worker's release at the end of a pass stops it too. If that is lost, it
+  ends by itself after 20 minutes.
+- Logs: `kernel_yard_backup` when a yard moves, `kernel_yard_backup_failed` when
+  Browser Use gave no browser. To send a yard back to Kernel the same day, remove
+  its `kernel-yards:backup:<host>:` row.
+
 ## When a yard does not open
+
+Without a backup browser:
 
 - A freshly booted browser that fails before opening any yard spends a bounded
   daily bad-boot allowance (`kernel-yards:bad-boot:<day>:`, up to three per UTC

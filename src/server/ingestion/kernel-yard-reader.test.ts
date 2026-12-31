@@ -1,4 +1,9 @@
 import { expect, test } from "bun:test";
+import {
+  BackupYardBrowserError,
+  type OpenBackupYardBrowser,
+} from "./backup-yard-browser";
+import { KernelUsage } from "./kernel-usage";
 import { KernelUsageStoreContext } from "./kernel-usage-store";
 import { ProviderCapacityDeferred } from "./provider-chunk-clock";
 import {
@@ -72,6 +77,7 @@ function container(
     state?: KernelYardState;
     ledger?: ReturnType<typeof KernelUsageStoreContext.inMemory>;
     spent?: () => string | null;
+    backup?: OpenBackupYardBrowser;
   } = {},
 ) {
   const clock = { now: DAY };
@@ -90,6 +96,7 @@ function container(
           apiKey: "secret-key",
           ledger,
           spent: async () => options.spent?.() ?? null,
+          backup: options.backup,
         },
         {
           state,
@@ -979,3 +986,169 @@ test("three lost chunk replies in a day stop the yards, unvisited", async () => 
   ).rejects.toBeInstanceOf(YardReaderStopped);
   expect(untouched.calls).toEqual([]);
 });
+
+/** Browser Use, answering each script with the next of `results`. */
+function backupService(results: unknown[]) {
+  const answers = [...results];
+  const seen = { opened: 0, removed: 0, runs: 0 };
+  const open: OpenBackupYardBrowser = async () => {
+    seen.opened++;
+    return {
+      run: async () => {
+        seen.runs++;
+        const answer = answers.shift();
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+      remove: async () => {
+        seen.removed++;
+      },
+    };
+  };
+  return { seen, open };
+}
+const events = (lines: string[]) =>
+  lines.map((line) => String(JSON.parse(line).event));
+
+test("a yard refused by Kernel is read through the backup for the rest of the day, and the others stay in Kernel", async () => {
+  const server = kernel([OPEN, PAGE, STUCK, PAGE]);
+  const backup = backupService([OPEN, { ...PAGE, bytes: 30_000 }, PAGE]);
+  const { chunk, ledger, lines, state } = withState(server, backup.open);
+  const first = chunk();
+  await read(first, "good.test");
+  expect((await read(first, "refused.test")).status).toBe(200);
+  await read(first, "good.test");
+  await first.settle();
+  const second = chunk();
+  await read(second, "refused.test");
+  await second.settle();
+  // Kernel's browser opened a yard, so it is not at fault and is kept.
+  expect(server.created()).toBe(1);
+  expect(backup.seen).toEqual({ opened: 1, removed: 0, runs: 3 });
+  expect(events(lines)).toContain("kernel_yard_backup");
+  // One open and about 30 KB, at the backup's prices.
+  const [row] = (await ledger.listSince("urgiis", 0)).filter(({ id }) =>
+    id.startsWith("kernel-yards:backup-browser:refused.test:"),
+  );
+  if (row?.endedAt == null) throw new Error("the backup's row was not closed");
+  const usd = ((row.endedAt - row.startedAt) / 3_600_000) * 0.48;
+  expect(usd).toBeGreaterThan(0.0325);
+  expect(usd).toBeLessThan(0.034);
+  const yard = ledger
+    .recordedYardReads()
+    .find(({ host }) => host === "refused.test");
+  expect(yard?.usd).toBeGreaterThan(0.0325);
+  expect(await KernelYardState.release(state)).toBe(true);
+  expect(backup.seen.removed).toBe(1);
+});
+
+test("a yard the backup cannot open either stops for the day, without another try", async () => {
+  const server = kernel([STUCK]);
+  const backup = backupService([STUCK]);
+  const { chunk } = withState(server, backup.open);
+  await expect(read(chunk())).rejects.toBeInstanceOf(YardReaderStopped);
+  await expect(read(chunk())).rejects.toBeInstanceOf(YardReaderStopped);
+  expect(server.created()).toBe(1);
+  expect(backup.seen).toEqual({ opened: 1, removed: 1, runs: 1 });
+});
+
+test("without a browser from the backup service, the yard gets a new Kernel browser", async () => {
+  const server = kernel([STUCK, OPEN, PAGE]);
+  const { chunk, lines } = withState(server, async () => {
+    throw new BackupYardBrowserError("Browser Use answered HTTP 503.");
+  });
+  expect((await read(chunk())).status).toBe(200);
+  expect(server.created()).toBe(2);
+  expect(events(lines)).toEqual([
+    "kernel_yard_backup_failed",
+    "kernel_yard_browser_replaced",
+  ]);
+});
+
+test("a browser Kernel closed is replaced at Kernel, not by the backup", async () => {
+  const server = kernel([OPEN, GONE, OPEN, PAGE]);
+  const backup = backupService([]);
+  const { chunk } = withState(server, backup.open);
+  expect((await read(chunk())).status).toBe(200);
+  expect(server.created()).toBe(2);
+  expect(backup.seen.opened).toBe(0);
+});
+
+test("a backup browser that breaks fails the read, and a yard uses at most eight a day", async () => {
+  const server = kernel([STUCK]);
+  const broken = new Error("wss://secret.test closed");
+  const backup = backupService(Array.from({ length: 20 }, () => broken));
+  const { chunk } = withState(server, backup.open);
+  const errors: string[] = [];
+  for (let i = 0; i < 10; i++)
+    await read(chunk()).catch((cause: unknown) => errors.push(String(cause)));
+  expect(errors).toHaveLength(10);
+  expect(errors.join()).not.toContain("secret.test");
+  expect(errors[7]).toContain("KernelYardReaderError");
+  expect(errors[9]).toContain("already used 8 backup browsers today");
+  expect(backup.seen).toEqual({ opened: 8, removed: 8, runs: 8 });
+});
+
+test("a spent cap opens no backup browser", async () => {
+  const server = kernel([STUCK]);
+  const backup = backupService([]);
+  let asked = 0;
+  // The cap is reached after Kernel's browser was allowed.
+  const { chunk } = withState(server, backup.open, () =>
+    ++asked > 2 ? "cap" : null,
+  );
+  await expect(read(chunk())).rejects.toThrow("cap");
+  expect(backup.seen.opened).toBe(0);
+});
+
+test("the backup's cost counts against URG's caps", async () => {
+  const server = kernel([STUCK]);
+  const backup = backupService([OPEN, { ...PAGE, bytes: 200e6 }]);
+  const { chunk, ledger, clock } = withState(server, backup.open);
+  const reader = chunk();
+  await read(reader);
+  await reader.settle();
+  const cap = await KernelUsage.capReached(
+    ledger,
+    "urgiis",
+    new Date(clock.now),
+  );
+  expect(cap?.cap).toBe("daily");
+});
+
+test("an aborted backup read keeps the browser and opens the yard again", async () => {
+  const server = kernel([STUCK]);
+  const abort = new AbortController();
+  const answers: unknown[] = [OPEN, "hang", OPEN, PAGE];
+  let runs = 0;
+  let opened = 0;
+  const { chunk } = withState(server, async () => {
+    opened++;
+    return {
+      run: async () => {
+        runs++;
+        const answer = answers.shift();
+        if (answer !== "hang") return answer;
+        abort.abort(new Error("chunk over"));
+        return new Promise(() => undefined);
+      },
+      remove: async () => undefined,
+    };
+  });
+  const url = "https://yard.test/parts/FORD";
+  const options = { timeoutMs: 40_000, pacingMs: 0 };
+  await expect(
+    chunk().read(url, url, { ...options, signal: abort.signal }),
+  ).rejects.toThrow("chunk over");
+  expect((await read(chunk())).status).toBe(200);
+  expect({ runs, opened }).toEqual({ runs: 4, opened: 1 });
+});
+
+function withState(
+  server: ReturnType<typeof kernel>,
+  backup: OpenBackupYardBrowser,
+  spent?: () => string | null,
+) {
+  const state = KernelYardState.create();
+  return { state, ...container(server, { state, backup, spent }) };
+}

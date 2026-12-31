@@ -19,6 +19,9 @@ export const env = createEnv({
     // it). Optional: a source assigned to Kernel fails its browser opens with a
     // clear error while it is unset.
     KERNEL_API_KEY: z.string().optional(),
+    // Browser Use, the backup for a URG yard whose check does not clear in
+    // Kernel. Optional: without it such a yard gets a new Kernel browser.
+    BROWSER_USE_API_KEY: z.string().optional(),
     // Strictly opt-in per-request residential HTTP proxy URL used only by
     // connectors that explicitly pass it to fetch(url, { proxy }). Never set
     // as a global HTTPS_PROXY/HTTP_PROXY environment variable.
@@ -42,6 +45,7 @@ export const env = createEnv({
     BETTERSTACK_HEARTBEAT_URL: process.env.BETTERSTACK_HEARTBEAT_URL,
     HYPERBROWSER_API_KEY: process.env.HYPERBROWSER_API_KEY,
     KERNEL_API_KEY: process.env.KERNEL_API_KEY,
+    BROWSER_USE_API_KEY: process.env.BROWSER_USE_API_KEY,
     INGESTION_PROXY_URL: process.env.INGESTION_PROXY_URL,
     BOAT_API_KEY: process.env.BOAT_API_KEY,
     BOAT_READER_SANDBOX_ID: process.env.BOAT_READER_SANDBOX_ID,

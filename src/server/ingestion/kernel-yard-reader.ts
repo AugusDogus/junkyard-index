@@ -1,4 +1,10 @@
 import { z } from "zod";
+import {
+  BACKUP_BROWSER_MINUTES,
+  backupBrowserUsd,
+  type BackupYardBrowser,
+  type OpenBackupYardBrowser,
+} from "./backup-yard-browser";
 import type { BoatReader } from "./boat-reader";
 import {
   KernelApiError,
@@ -23,10 +29,12 @@ import {
  * by side in one billed browser. A yard is opened by loading `landing`, which
  * runs the check, and its pages are then same-origin fetches from inside it.
  *
- * A yard that stays on the check, or whose browser Kernel closed, gets one new
- * browser. If it needs another that UTC day it stops, and every later read is
- * refused without visiting the yard. Both facts are rows in the spending
- * ledger, so a restarted container cannot begin again.
+ * A yard that stays on the check is read through the backup browser for the rest
+ * of that UTC day (`backup-yard-browser.ts`). If the check does not clear there
+ * either it stops, and every later read is refused without visiting the yard.
+ * Without a backup, or for a browser Kernel closed, it gets one new Kernel
+ * browser instead. These facts are rows in the spending ledger, so a restarted
+ * container cannot begin again.
  */
 export interface KernelYardReader extends BoatReader {
   /** Ends this chunk: saves the browser's spend and logs each yard. The
@@ -114,6 +122,11 @@ const MAX_BUSY_MS = 10 * 60_000;
 const BUSY_RETRY_MS = 60_000;
 const RELOADS = 3;
 const MAX_BODY_CHARS = 4 * 1024 * 1024;
+/** Backup browsers one yard may use in a UTC day. A pass uses one, and the
+ * slowest yard's full read takes about six. */
+const MAX_BACKUP_BROWSERS = 8;
+/** Past this the service is about to end it, so a new one is opened. */
+const BACKUP_MAX_AGE_MS = (BACKUP_BROWSER_MINUTES - 3) * 60_000;
 const NULL_BODY_STATUS = new Set([204, 205, 304]);
 const OpenedSchema = z.object({ status: z.number(), challenged: z.boolean() });
 const PageSchema = z.object({
@@ -122,6 +135,8 @@ const PageSchema = z.object({
   redirected: z.boolean(),
   headers: z.record(z.string(), z.string()),
   body: z.string(),
+  /** What the page moved over the network, when the browser says. */
+  bytes: z.number().nonnegative().optional(),
 });
 type Page = z.infer<typeof PageSchema>;
 
@@ -152,8 +167,10 @@ const readCode = (url: string, timeoutMs: number) => `
       return await page.evaluate(async ([url, timeoutMs, max]) => {
         const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
         const body = await r.text();
+        const bytes = performance.getEntriesByName(r.url).at(-1)?.transferSize || undefined;
+        performance.clearResourceTimings();
         return { status: r.status, url: r.url, redirected: r.redirected,
-          headers: Object.fromEntries(r.headers), body: body.slice(0, max + 1) };
+          headers: Object.fromEntries(r.headers), body: body.slice(0, max + 1), bytes };
       }, ${JSON.stringify([url, timeoutMs, MAX_BODY_CHARS])});
     } catch (error) {
       if (reload === ${RELOADS} || !/context was destroyed|Failed to fetch/.test(String(error))) throw error;
@@ -161,6 +178,16 @@ const readCode = (url: string, timeoutMs: number) => `
       await page.waitForTimeout(2000);
     }
   }`;
+
+/** What a read answers when its landing page did not. A 404 or 410 would say
+ * that the page being read is gone. */
+const failedLanding = (status: number, landing: string): Page => ({
+  status: status === 404 || status === 410 ? 502 : Math.max(200, status),
+  url: landing,
+  redirected: false,
+  headers: {},
+  body: "",
+});
 
 interface Tab {
   opened: boolean;
@@ -193,34 +220,64 @@ interface Browser {
   retired: boolean;
 }
 
-/** The browser and each yard's turn, kept by the process across chunks. */
+/** One yard's backup browser. */
+interface Backup {
+  readonly browser: BackupYardBrowser;
+  readonly rowId: string;
+  readonly startedAt: number;
+  opened: boolean;
+  /** Never reset, like a tab's. */
+  expired: number;
+  opens: number;
+  pageBytes: number;
+  lastUsedAt: number;
+  /** Its cost that earlier chunks logged. */
+  loggedUsd: number;
+}
+
+/** The browsers and each yard's turn, kept by the process across chunks. */
 export interface KernelYardState {
   browser: Promise<Browser> | null;
+  /** By host. */
+  readonly backups: Map<string, Backup>;
   readonly yards: Map<string, { turn: Promise<unknown>; endedAt: number }>;
 }
 
 export const KernelYardState = {
-  create: (): KernelYardState => ({ browser: null, yards: new Map() }),
-  /** Deletes the browser this process still holds, if any. The Worker asks for
+  create: (): KernelYardState => ({
+    browser: null,
+    backups: new Map(),
+    yards: new Map(),
+  }),
+  /** Deletes the browsers this process still holds, if any. The Worker asks for
    * this before it destroys the container at the end of a pass. */
   release: async (state: KernelYardState = PROCESS_STATE): Promise<boolean> => {
     const held = state.browser;
     state.browser = null;
+    const backups = [...state.backups.values()];
+    state.backups.clear();
     const browser = await held?.catch(() => null);
-    if (!browser) return false;
-    browser.retired = true;
-    await browser.remove();
-    return true;
+    if (browser) browser.retired = true;
+    await Promise.all([
+      browser?.remove(),
+      ...backups.map((backup) => backup.browser.remove()),
+    ]);
+    return Boolean(browser) || backups.length > 0;
   },
 } as const;
 
-const PROCESS_STATE: KernelYardState = { browser: null, yards: new Map() };
+const PROCESS_STATE: KernelYardState = KernelYardState.create();
 
 /** Ledger rows with no duration that record what happened to a yard, or that
  * Kernel had no room ("busy", for every yard). */
-const marker = (kind: "replaced" | "stopped" | "busy", host: string) =>
-  `kernel-yards:${kind}:${host}:`;
+const marker = (
+  kind: "replaced" | "backup" | "stopped" | "busy",
+  host: string,
+) => `kernel-yards:${kind}:${host}:`;
 const BROWSER_ROW = "kernel-yards:browser:";
+/** One backup browser. The ledger holds time, so its row lasts as long as its
+ * cost would buy of a Kernel browser. */
+const backupRow = (host: string) => `kernel-yards:backup-browser:${host}:`;
 const BUSY_ROW = marker("busy", "all");
 
 const abortReason = (signal: AbortSignal): string => {
@@ -239,6 +296,8 @@ export function kernelYardReader(
     /** Why no browser may be used now, or null. Checked once a chunk and
      * before every new browser. */
     readonly spent: (now: Date) => Promise<string | null>;
+    /** Null: a yard that stays on the check gets a new Kernel browser. */
+    readonly backup?: OpenBackupYardBrowser | null;
   },
   options: {
     readonly state?: KernelYardState;
@@ -258,9 +317,17 @@ export function kernelYardReader(
   const { ledger } = config;
   /** Browsers this chunk used, whose rows `settle` closes. */
   const used = new Set<Browser>();
+  const usedBackups = new Map<Backup, string>();
   const report = new Map<
     string,
-    { opened: boolean; opens: number; pages: number; ms: number }
+    {
+      opened: boolean;
+      opens: number;
+      pages: number;
+      ms: number;
+      /** The part of `ms` spent in the backup browser. */
+      backupMs: number;
+    }
   >();
   let allowed: Promise<string | null> | null = null;
 
@@ -411,7 +478,162 @@ export function kernelYardReader(
     state.browser = null;
   };
 
-  /** Gives `host` its one new browser of the day, or stops it. A freshly booted
+  /** `host`'s backup browser, opened if this process has none. */
+  const backupFor = async (
+    host: string,
+    open: OpenBackupYardBrowser,
+  ): Promise<Backup> => {
+    const held = state.backups.get(host);
+    if (held && now() - held.startedAt < BACKUP_MAX_AGE_MS) return held;
+    if (held) await dropBackup(host, held);
+    const refused = await config.spent(new Date(now()));
+    if (refused !== null) throw new YardReaderStopped(host, refused);
+    const rows = await ledger.listSince("urgiis", today());
+    if (
+      rows.filter(({ id }) => id.startsWith(backupRow(host))).length >=
+      MAX_BACKUP_BROWSERS
+    )
+      throw new YardReaderStopped(
+        host,
+        `it already used ${MAX_BACKUP_BROWSERS} backup browsers today`,
+      );
+    const startedAt = now();
+    const rowId = backupRow(host) + crypto.randomUUID();
+    // Written first, as for Kernel's browsers.
+    await ledger.recordStart({
+      id: rowId,
+      source: "urgiis",
+      mode: "headful",
+      startedAt,
+    });
+    try {
+      const backup: Backup = {
+        browser: await open(),
+        rowId,
+        startedAt,
+        opened: false,
+        expired: 0,
+        opens: 0,
+        pageBytes: 0,
+        lastUsedAt: now(),
+        loggedUsd: 0,
+      };
+      state.backups.set(host, backup);
+      usedBackups.set(backup, host);
+      return backup;
+    } catch (cause) {
+      await ledger.recordEnd(rowId, startedAt);
+      throw cause;
+    }
+  };
+
+  const dropBackup = async (host: string, backup: Backup) => {
+    if (state.backups.get(host) === backup) state.backups.delete(host);
+    await backup.browser.remove();
+  };
+
+  /** Moves `host` to the backup browser for the rest of the day. False when
+   * there is none, or it does not open: then Kernel's own replacement applies. */
+  const divert = async (
+    stuck: Browser,
+    host: string,
+    reason: string,
+  ): Promise<boolean> => {
+    if (!config.backup) return false;
+    try {
+      await backupFor(host, config.backup);
+    } catch (cause) {
+      if (cause instanceof YardReaderStopped) throw cause;
+      log(
+        JSON.stringify({
+          event: "kernel_yard_backup_failed",
+          host,
+          reason: cause instanceof Error ? cause.message : "unknown",
+        }),
+      );
+      return false;
+    }
+    await mark(marker("backup", host));
+    log(JSON.stringify({ event: "kernel_yard_backup", host, reason }));
+    // A browser that never opened a yard may itself be the reason.
+    if (!stuck.openedAnyYard) retire(stuck);
+    return true;
+  };
+
+  const backupPage = async (
+    host: string,
+    open: OpenBackupYardBrowser,
+    url: string,
+    landing: string,
+    timeoutMs: number,
+    signal: AbortSignal,
+    onPhase: ((phase: "queued" | "reading") => void) | undefined,
+  ): Promise<Page> => {
+    const startedAt = now();
+    const backup = await backupFor(host, open);
+    usedBackups.set(backup, host);
+    const yard = report.get(host);
+    const stop = async (reason: string) => {
+      await mark(marker("stopped", host));
+      await dropBackup(host, backup);
+      return new YardReaderStopped(host, `${reason} in the backup browser`);
+    };
+    const run = async (code: string, seconds: number) => {
+      signal.throwIfAborted();
+      let onAbort: () => void = () => undefined;
+      const aborted = new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      try {
+        return await Promise.race([backup.browser.run(code, seconds), aborted]);
+      } catch (cause) {
+        // Opening the yard again ends whatever the page is still doing.
+        backup.opened = false;
+        if (signal.aborted) throw cause;
+        await dropBackup(host, backup);
+        throw new KernelYardReaderError(
+          "backup read",
+          "the backup browser could not load the page",
+        );
+      } finally {
+        signal.removeEventListener("abort", onAbort);
+        backup.lastUsedAt = now();
+      }
+    };
+    try {
+      onPhase?.("reading");
+      for (let reopened = false; ; reopened = true) {
+        if (!backup.opened) {
+          backup.opens++;
+          if (yard) yard.opens++;
+          const opened = OpenedSchema.parse(
+            await run(openCode(landing), OPEN_SECONDS + 10),
+          );
+          if (opened.challenged)
+            throw await stop("the Cloudflare check did not clear");
+          if (opened.status !== 200)
+            return failedLanding(opened.status, landing);
+          backup.opened = true;
+          if (yard) yard.opened = true;
+        }
+        const page = PageSchema.parse(
+          await run(readCode(url, timeoutMs), Math.ceil(timeoutMs / 1_000) + 5),
+        );
+        backup.pageBytes += page.bytes ?? page.body.length;
+        if (page.headers["cf-mitigated"] === undefined) return page;
+        backup.opened = false;
+        if (reopened || ++backup.expired > MAX_EXPIRED)
+          throw await stop("its pages kept meeting the Cloudflare check");
+      }
+    } finally {
+      if (yard) yard.backupMs += now() - startedAt;
+    }
+  };
+
+  /** Moves `host` to the backup browser, or gives it its one new Kernel browser
+   * of the day, or stops it. `refused` is false when the browser failed rather
+   * than the yard, which then tries Kernel again first. A freshly booted
    * browser that failed before opening any yard spends the bounded daily
    * bad-boot allowance instead of `host`'s per-host replacement, unless this
    * very read already replaced a browser and failed immediately on the next.
@@ -423,10 +645,13 @@ export function kernelYardReader(
     host: string,
     reason: string,
     replacedHere: boolean,
-  ) => {
+    refused = true,
+  ): Promise<"kernel" | "backup"> => {
+    if (refused && (await divert(stuck, host, reason))) return "backup";
     const rows = await ledger.listSince("urgiis", today());
     if (!stuck.openedAnyYard) {
       if (replacedHere) {
+        if (!refused && (await divert(stuck, host, reason))) return "backup";
         await mark(marker("stopped", host));
         throw new YardReaderStopped(
           host,
@@ -447,10 +672,11 @@ export function kernelYardReader(
           }),
         );
         retire(stuck);
-        return;
+        return "kernel";
       }
     }
     if (rows.some(({ id }) => id.startsWith(marker("replaced", host)))) {
+      if (!refused && (await divert(stuck, host, reason))) return "backup";
       await mark(marker("stopped", host));
       throw new YardReaderStopped(
         host,
@@ -462,6 +688,7 @@ export function kernelYardReader(
       JSON.stringify({ event: "kernel_yard_browser_replaced", host, reason }),
     );
     retire(stuck);
+    return "kernel";
   };
 
   const run = async (
@@ -531,7 +758,8 @@ export function kernelYardReader(
   /** The page, or why this browser cannot read the yard. `retired` means
    * another yard already retired this browser, so this yard retries on the
    * replacement without spending its own daily replacement. `replaced` means
-   * this yard replaced the browser itself inside this read. */
+   * this yard got a new Kernel browser, or moved to the backup, inside this
+   * read. */
   const attempt = async (
     browser: Browser,
     url: string,
@@ -544,7 +772,7 @@ export function kernelYardReader(
     | Page
     | { readonly stuck: string }
     | { readonly retired: true }
-    | { readonly replaced: true }
+    | { readonly replaced: "kernel" | "backup" }
   > => {
     const { host } = new URL(url);
     const tab = browser.tabs.get(host) ?? {
@@ -566,13 +794,14 @@ export function kernelYardReader(
           async () => {
             if (browser.retired) return { retired: true as const };
             if (tab.failedOpens >= MAX_FAILED_OPENS) {
-              await replace(
-                browser,
-                host,
-                `its makes page failed ${MAX_FAILED_OPENS} times in a row`,
-                replacedHere,
-              );
-              return { replaced: true as const };
+              return {
+                replaced: await replace(
+                  browser,
+                  host,
+                  `its makes page failed ${MAX_FAILED_OPENS} times in a row`,
+                  replacedHere,
+                ),
+              };
             }
             tab.failedOpens++;
             if (yard) yard.opens++;
@@ -593,30 +822,19 @@ export function kernelYardReader(
             );
             if (opened.challenged) {
               if (!browser.retired) {
-                await replace(
-                  browser,
-                  host,
-                  "the Cloudflare check did not clear",
-                  replacedHere,
-                );
-                return { replaced: true as const };
+                return {
+                  replaced: await replace(
+                    browser,
+                    host,
+                    "the Cloudflare check did not clear",
+                    replacedHere,
+                  ),
+                };
               }
               return { retired: true as const };
             }
             if (opened.status !== 200) {
-              return {
-                page: {
-                  // A 404 or 410 here would say that the page being read is gone.
-                  status:
-                    opened.status === 404 || opened.status === 410
-                      ? 502
-                      : Math.max(200, opened.status),
-                  url: landing,
-                  redirected: false,
-                  headers: {},
-                  body: "",
-                } satisfies Page,
-              };
+              return { page: failedLanding(opened.status, landing) };
             }
             tab.opened = true;
             tab.failedOpens = 0;
@@ -626,7 +844,8 @@ export function kernelYardReader(
           },
         );
         if ("retired" in openedResult) return { retired: true };
-        if ("replaced" in openedResult) return { replaced: true };
+        if (openedResult.replaced !== undefined)
+          return { replaced: openedResult.replaced };
         if (openedResult.page !== null) return openedResult.page;
       }
       onPhase?.("reading");
@@ -674,13 +893,20 @@ export function kernelYardReader(
     if (signal.aborted) {
       throw new YardReaderDeferred(host, abortReason(signal));
     }
+    const { backup } = config;
+    const throughBackup = (open: OpenBackupYardBrowser) =>
+      backupPage(host, open, url, landing, timeoutMs, signal, onPhase);
+    if (backup && rows.some(({ id }) => id.startsWith(marker("backup", host))))
+      return throughBackup(backup);
     let replacedHere = false;
     for (;;) {
       const browser = await current(host);
       browser.users++;
       used.add(browser);
       let stuck: string | null = null;
+      let refused = true;
       let retryRetired = false;
+      let diverted = false;
       try {
         const page = await attempt(
           browser,
@@ -694,6 +920,7 @@ export function kernelYardReader(
         if ("retired" in page) {
           retryRetired = true;
         } else if ("replaced" in page) {
+          diverted = page.replaced === "backup";
           replacedHere = true;
           retryRetired = true;
         } else if (!("stuck" in page)) {
@@ -720,6 +947,7 @@ export function kernelYardReader(
           retryRetired = true;
         } else {
           stuck = "Kernel closed its browser";
+          refused = false;
           retire(browser);
         }
       } finally {
@@ -728,7 +956,9 @@ export function kernelYardReader(
         if (browser.retired && browser.users === 0) await browser.remove();
       }
       if (!retryRetired && stuck !== null) {
-        await replace(browser, host, stuck, replacedHere);
+        diverted =
+          (await replace(browser, host, stuck, replacedHere, refused)) ===
+          "backup";
         replacedHere = true;
         if (browser.retired && browser.users === 0) await browser.remove();
       }
@@ -738,6 +968,7 @@ export function kernelYardReader(
         }
         signal.throwIfAborted();
       }
+      if (diverted && backup) return throughBackup(backup);
     }
   };
 
@@ -762,6 +993,7 @@ export function kernelYardReader(
         opens: 0,
         pages: 0,
         ms: 0,
+        backupMs: 0,
       };
       report.set(host, own);
       const reading = yard.turn.then(async () => {
@@ -813,9 +1045,37 @@ export function kernelYardReader(
         });
         await ledger.recordEnd(rowId, until + BILLED_TAIL_MS);
       }
+      const backupUsd = new Map<string, number>();
+      for (const [backup, host] of usedBackups) {
+        const { rowId, startedAt, opens, pageBytes } = backup;
+        const spent = backupBrowserUsd({
+          ms: backup.lastUsedAt - startedAt,
+          opens,
+          pageBytes,
+        });
+        backupUsd.set(
+          host,
+          (backupUsd.get(host) ?? 0) + spent - backup.loggedUsd,
+        );
+        backup.loggedUsd = spent;
+        await ledger.recordStart({
+          id: rowId,
+          source: "urgiis",
+          mode: "headful",
+          startedAt,
+        });
+        await ledger.recordEnd(
+          rowId,
+          startedAt +
+            Math.ceil((spent / KERNEL_USD_PER_SECOND.headful) * 1_000),
+        );
+      }
       const usd = (billedMs / 1_000) * KERNEL_USD_PER_SECOND.headful;
-      const total = [...report.values()].reduce((sum, { ms }) => sum + ms, 0);
-      for (const [host, { opened, opens, pages, ms }] of report) {
+      const total = [...report.values()].reduce(
+        (sum, { ms, backupMs }) => sum + ms - backupMs,
+        0,
+      );
+      for (const [host, { opened, opens, pages, ms, backupMs }] of report) {
         const read: KernelYardRead = {
           host,
           // Null: it was already open from an earlier chunk.
@@ -823,13 +1083,19 @@ export function kernelYardReader(
           opens,
           pages,
           seconds: Math.round(ms / 1_000),
-          // Yards share the browser, so each carries its part of the cost.
-          usd: total === 0 ? 0 : Number(((usd * ms) / total).toFixed(5)),
+          // Yards share Kernel's browser, so each carries its part of the cost.
+          usd: Number(
+            (
+              (total === 0 ? 0 : (usd * (ms - backupMs)) / total) +
+              (backupUsd.get(host) ?? 0)
+            ).toFixed(5),
+          ),
         };
         ledger.recordYardRead?.(read);
         log(JSON.stringify({ event: "kernel_yard_chunk", ...read }));
       }
       used.clear();
+      usedBackups.clear();
       report.clear();
       allowed = null;
     },
