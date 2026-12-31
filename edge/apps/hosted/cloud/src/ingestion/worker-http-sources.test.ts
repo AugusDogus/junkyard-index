@@ -50,6 +50,7 @@ describe("worker-http-sources", () => {
       "scotts",
       "chaz",
       "vinplus",
+      "alsauto",
       "joliet",
       "littleton",
       "pickers",
@@ -63,6 +64,6 @@ describe("worker-http-sources", () => {
     const containerCount = activeIngestionSources.filter((s) => !isWorkerHttpSource(s)).length;
 
     expect(workerCount).toBeGreaterThanOrEqual(63);
-    expect(containerCount).toBeLessThanOrEqual(29);
+    expect(containerCount).toBeLessThanOrEqual(30);
   });
 });

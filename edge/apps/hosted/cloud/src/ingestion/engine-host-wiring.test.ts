@@ -376,9 +376,9 @@ const ChunkSourcePayloadJson = Schema.fromJsonString(
 );
 
 describe("UNIFIED_ENGINE_LIVE_SOURCES routing allowlist", () => {
-  test("enables all 75 verified HTTP and proxy cutover sources (including paulthin) while keeping held-back proxy and Category B sources on legacy", () => {
-    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(75);
-    expect(new Set(UNIFIED_ENGINE_LIVE_SOURCES).size).toBe(75);
+  test("enables all 76 verified HTTP and proxy cutover sources (including paulthin and the dormant owner-paused alsauto) while keeping held-back proxy and Category B sources on legacy", () => {
+    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(76);
+    expect(new Set(UNIFIED_ENGINE_LIVE_SOURCES).size).toBe(76);
 
     const httpCount = UNIFIED_ENGINE_LIVE_SOURCES.filter(
       (s) => getUnifiedEngineSource(s)?.transport === "http",
@@ -389,9 +389,11 @@ describe("UNIFIED_ENGINE_LIVE_SOURCES routing allowlist", () => {
     ).length;
 
     expect(httpCount).toBe(65);
-    expect(proxyCount).toBe(10);
+    expect(proxyCount).toBe(11);
     expect(isUnifiedEngineLiveSource("paulthin")).toBe(true);
     expect(getUnifiedEngineSource("paulthin")?.transport).toBe("http");
+    expect(isUnifiedEngineLiveSource("alsauto")).toBe(true);
+    expect(getUnifiedEngineSource("alsauto")?.transport).toBe("proxy");
 
     for (const source of UNIFIED_ENGINE_LIVE_SOURCES) {
       expect(isUnifiedEngineLiveSource(source)).toBe(true);
@@ -6285,7 +6287,7 @@ describe("EnginePhotoMirror R2 host wiring", () => {
     expect(isUnifiedEngineLiveSource("chesterfield")).toBe(false);
     expect(isUnifiedEngineLiveSource("utpap")).toBe(false);
     expect(isUnifiedEngineLiveSource("vinplus")).toBe(false);
-    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(75);
+    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(76);
 
     const MIRROR_ORIGIN = "https://junkyardindex.com";
     const MIRROR_TOKEN = "jacksused-test-token";

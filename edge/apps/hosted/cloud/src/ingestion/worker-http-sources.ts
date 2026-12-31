@@ -34,6 +34,7 @@ const CONTAINER_ONLY_SOURCES: ReadonlySet<IngestionSource> = new Set<IngestionSo
   "scotts",
   "chaz",
   "vinplus",
+  "alsauto",
   "joliet",
   "littleton",
   "pickers",
