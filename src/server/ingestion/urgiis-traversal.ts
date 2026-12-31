@@ -68,6 +68,7 @@ const entrySchema = z.discriminatedUnion("kind", [
       // rechecked on its own detail page; readAt is this run's start.
       // "unreadable": the badged model remained explicitly empty after retry;
       // existing live cars for this model are preserved in Postgres up to 30%.
+      // "repair": scheduled for a fresh read during closing self-repair.
       freshness: z
         .object({
           kind: z.enum([
@@ -77,6 +78,7 @@ const entrySchema = z.discriminatedUnion("kind", [
             "retry",
             "revalidated",
             "unreadable",
+            "repair",
           ]),
           readAt: z.number().int().nonnegative(),
         })
@@ -276,13 +278,23 @@ export function validateUrgiisEntry(
     );
   if (
     entry.kind === "model" &&
+    entry.freshness.kind === "repair" &&
+    (entry.records.length > 0 || entry.bytes !== 0)
+  )
+    throw new Error(
+      "IIS checkpoint repair placeholder carries populated evidence: " +
+        task.url,
+    );
+  if (
+    entry.kind === "model" &&
     task.kind === "model" &&
     entry.records.length === 0 &&
     task.model.count >= URGIIS_EMPTY_MODEL_MINIMUM &&
     !urgiisBrokenModelRoute(task.model) &&
     entry.freshness.kind !== "retry" &&
     entry.freshness.kind !== "deferred" &&
-    entry.freshness.kind !== "unreadable"
+    entry.freshness.kind !== "unreadable" &&
+    entry.freshness.kind !== "repair"
   )
     throw new Error(
       "IIS checkpoint contains an incomplete badged empty model: " + task.url,

@@ -187,7 +187,8 @@ async function run(day: Day = {}) {
                             ? 1
                             : 0),
               }));
-            if (day.drift === path && reads.filter((u) => u === url).length > 1)
+            const menuReads = reads.filter((u) => u === url).length;
+            if (day.drift === path && (menuReads === 2 || menuReads === 3))
               controls.reverse();
             return Effect.succeed(directory(controls, "menu"));
           }

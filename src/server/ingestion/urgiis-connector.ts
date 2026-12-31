@@ -62,7 +62,15 @@ import {
   urgiisInitialOpeningRead,
   type UrgiisError,
 } from "./urgiis-client";
-import { urgiisClosingEvidence } from "./urgiis-closing";
+import {
+  URGIIS_MAX_CLOSING_REPAIRS,
+  type UrgiisDirectoryEntry,
+  applyUrgiisClosingRepair,
+  urgiisClosingEvidence,
+  urgiisClosingRepairMenus,
+  urgiisMenuControlsChanged,
+  urgiisPriorChangedMakePaths,
+} from "./urgiis-closing";
 import {
   ProviderChunkClock,
   type ProviderChunkDeferral,
@@ -562,7 +570,11 @@ export function crawlUrgiisTenants<E, R>(
         });
       const phaseOf = (entries: readonly UrgiisEntry[]) =>
         entries.length === urgiisTasks(entries, tenant).length &&
-        !entries.some((e) => e.kind === "model" && e.freshness.kind === "retry")
+        !entries.some(
+          (e) =>
+            e.kind === "model" &&
+            (e.freshness.kind === "retry" || e.freshness.kind === "repair"),
+        )
           ? ("closing" as const)
           : ("opening" as const);
       const tasks = urgiisTasks(cursor.entries, tenant);
@@ -908,20 +920,89 @@ export function crawlUrgiisTenants<E, R>(
       const closingTasks = tasks.filter(
         (t) => t.kind === "owner" || t.kind === "makes" || t.kind === "menu",
       );
+      if (
+        cursor.phase === "closing" &&
+        !cursor.closingRepair &&
+        cursor.closingDrift?.removedMakePaths?.length
+      ) {
+        const closingDrift = cursor.closingDrift;
+        const removed = new Set(closingDrift.removedMakePaths);
+        let skipped = cursor.closed;
+        while (skipped < closingTasks.length) {
+          const candidate = closingTasks[skipped];
+          if (candidate?.kind === "menu" && removed.has(candidate.make.path))
+            skipped++;
+          else break;
+        }
+        if (skipped !== cursor.closed) {
+          cursor = yield* boundary("closing removed make skip checkpoint", () =>
+            UrgiisCursor.checkpoint(
+              skipped >= closingTasks.length
+                ? {
+                    ...cursor,
+                    closed: 0,
+                    badgeDrift: { makes: 0, models: 0 },
+                    closingModels: undefined,
+                    closingDrift: undefined,
+                    closingRepair: {
+                      stage: "makes",
+                      driftMakePaths: closingDrift.makePaths,
+                      pendingMenus: [],
+                      fetchedMenus: [],
+                    },
+                  }
+                : { ...cursor, closed: skipped },
+              tenants,
+            ),
+          );
+          unsealed = false;
+          continue;
+        }
+      }
+      const activeRepair =
+        cursor.phase === "closing" ? cursor.closingRepair : undefined;
+      const repairTask: UrgiisTask | undefined = activeRepair
+        ? activeRepair.stage === "makes"
+          ? { kind: "makes", url: tenant.origin + tenant.makesPath }
+          : activeRepair.pendingMenus[0]
+            ? {
+                kind: "menu",
+                url: tenant.origin + activeRepair.pendingMenus[0].path,
+                make: activeRepair.pendingMenus[0],
+              }
+            : undefined
+        : undefined;
+      const repairIndex = cursor.entries.findIndex(
+        (e) => e.kind === "model" && e.freshness.kind === "repair",
+      );
       const pendingIndex = cursor.entries.findIndex(
         (e) => e.kind === "model" && e.freshness.kind === "retry",
       );
       const nextTask =
         cursor.phase === "closing"
-          ? closingTasks[cursor.closed]
+          ? (repairTask ?? closingTasks[cursor.closed])
           : tasks[cursor.entries.length];
-      // Retry ordinary empty pages after the other model pages, before seller
-      // requests or closing. Pending entries survive serialized chunk boundaries.
+      // Reread closing-repair models first, then retry ordinary empty pages,
+      // before seller requests or closing. Pending entries survive chunks.
+      const repairing =
+        cursor.phase === "opening" &&
+        repairIndex >= 0 &&
+        nextTask?.kind !== "model";
       const retrying =
+        !repairing &&
         cursor.phase === "opening" &&
         pendingIndex >= 0 &&
         nextTask?.kind !== "model";
-      const task = retrying ? tasks[pendingIndex] : nextTask;
+      const replaceIndex = repairing
+        ? repairIndex
+        : retrying
+          ? pendingIndex
+          : -1;
+      const task = repairing
+        ? tasks[repairIndex]
+        : retrying
+          ? tasks[pendingIndex]
+          : nextTask;
       if (!task)
         return yield* Effect.fail(
           urgiisError(
@@ -974,7 +1055,7 @@ export function crawlUrgiisTenants<E, R>(
           return true;
         });
       const carried =
-        cursor.phase === "opening" && !retrying
+        cursor.phase === "opening" && !retrying && !repairing
           ? urgiisCarry(task, cursor.entries, previousTenant, now, carry)
           : undefined;
       if (carried) {
@@ -1192,9 +1273,12 @@ export function crawlUrgiisTenants<E, R>(
                   `${task.url} failed in ${attempt} separate chunks. ${error.message}`,
                   bytes,
                 );
-          const entries = retrying
-            ? opening.entries.map((e, i) => (i === pendingIndex ? deferred : e))
-            : [...opening.entries, deferred];
+          const entries =
+            replaceIndex >= 0
+              ? opening.entries.map((e, i) =>
+                  i === replaceIndex ? deferred : e,
+                )
+              : [...opening.entries, deferred];
           cursor = yield* boundary("deferred model checkpoint", () =>
             UrgiisCursor.checkpoint(
               {
@@ -1355,7 +1439,120 @@ export function crawlUrgiisTenants<E, R>(
         requests: state.requests + 1,
         bytes: state.bytes + Buffer.byteLength(raw),
       };
-      if (state.phase === "closing") {
+      if (state.phase === "closing" && state.closingRepair) {
+        const repair = state.closingRepair;
+        const finishRepair = (
+          freshMakes: UrgiisDirectoryEntry,
+          fetchedMenus: readonly UrgiisDirectoryEntry[],
+        ) =>
+          Effect.gen(function* () {
+            const applied = yield* boundary("closing repair splice", () =>
+              applyUrgiisClosingRepair(
+                state.entries,
+                tenant,
+                freshMakes,
+                fetchedMenus,
+                readAt,
+              ),
+            );
+            cursor = yield* boundary("closing repair checkpoint", () =>
+              UrgiisCursor.checkpoint(
+                {
+                  ...base,
+                  entries: applied.entries,
+                  phase: phaseOf(applied.entries),
+                  closed: 0,
+                  closingRepairs: (state.closingRepairs ?? 0) + 1,
+                  closingRepair: undefined,
+                  closingDrift: undefined,
+                  badgeDrift: { makes: 0, models: 0 },
+                  closingModels: undefined,
+                },
+                tenants,
+              ),
+            );
+            const parts = [
+              applied.addedModels.length
+                ? `added ${applied.addedModels.length}`
+                : "",
+              applied.changedModels.length
+                ? `changed ${applied.changedModels.length}`
+                : "",
+              applied.removedModels.length
+                ? `removed ${applied.removedModels.length}`
+                : "",
+            ].filter(Boolean);
+            result.warnings.push(
+              `${tenant.code}: closing graph changed; repaired ${fetchedMenus.length} menu(s) and scheduled ${applied.addedModels.length + applied.changedModels.length} model reread(s) (${parts.join(", ") || "directory order updated"}) before repeating closing check (round ${(state.closingRepairs ?? 0) + 1} of ${URGIIS_MAX_CLOSING_REPAIRS}).`,
+            );
+          });
+        if (repair.stage === "makes" && entry.kind === "makes") {
+          const pendingMenus = urgiisClosingRepairMenus(
+            state.entries,
+            entry,
+            repair.driftMakePaths,
+          );
+          if (pendingMenus.length === 0) {
+            yield* finishRepair(entry, []);
+          } else {
+            cursor = yield* boundary("closing repair makes checkpoint", () =>
+              UrgiisCursor.checkpoint(
+                {
+                  ...base,
+                  closingRepair: {
+                    stage: "menus",
+                    driftMakePaths: repair.driftMakePaths,
+                    makes: entry,
+                    pendingMenus,
+                    fetchedMenus: [],
+                  },
+                },
+                tenants,
+              ),
+            );
+          }
+        } else if (
+          repair.stage === "menus" &&
+          entry.kind === "menu" &&
+          repair.makes?.kind === "makes"
+        ) {
+          const fetchedMenus = [
+            ...repair.fetchedMenus.filter(
+              (m): m is UrgiisDirectoryEntry => m.kind === "menu",
+            ),
+            entry,
+          ];
+          const remaining = repair.pendingMenus.slice(1);
+          if (remaining.length === 0) {
+            yield* finishRepair(repair.makes, fetchedMenus);
+          } else {
+            cursor = yield* boundary("closing repair menu checkpoint", () =>
+              UrgiisCursor.checkpoint(
+                {
+                  ...base,
+                  closingRepair: {
+                    stage: "menus",
+                    driftMakePaths: repair.driftMakePaths,
+                    makes: repair.makes,
+                    pendingMenus: remaining,
+                    fetchedMenus,
+                  },
+                },
+                tenants,
+              ),
+            );
+          }
+        } else {
+          yield* blockTenant(
+            urgiisError(
+              "closing graph drift",
+              "Closing self-repair received an unexpected directory page",
+            ).message,
+            Buffer.byteLength(raw),
+          );
+          break;
+        }
+      } else if (state.phase === "closing") {
         const opening = state.entries.find(
           (e) => e.url === entry.url && e.kind === entry.kind,
         );
@@ -1365,19 +1562,114 @@ export function crawlUrgiisTenants<E, R>(
           state.entries,
           state.badgeDrift ?? { makes: 0, models: 0 },
         );
-        // Frozen opening evidence cannot be repaired by rereading closing pages,
-        // so drift blocks this tenant at once.
+        const canRepair =
+          (state.closingRepairs ?? 0) < URGIIS_MAX_CLOSING_REPAIRS;
         if (closing.kind === "drift") {
-          yield* blockTenant(
-            urgiisError(
-              "closing graph drift",
-              `${closing.message}; inspect the captures before tomorrow's fresh tenant crawl`,
-            ).message,
-            Buffer.byteLength(raw),
+          if (!closing.repairable || !canRepair) {
+            const label =
+              closing.repairable && !canRepair
+                ? "closing graph drift (still changing after self-repair)"
+                : "closing graph drift";
+            yield* blockTenant(
+              urgiisError(
+                label,
+                `${closing.message}; inspect the captures before tomorrow's fresh tenant crawl`,
+              ).message,
+              Buffer.byteLength(raw),
+            );
+            break;
+          }
+          const makePaths = new Set(state.closingDrift?.makePaths ?? []);
+          if (!state.closingDrift) {
+            for (const path of urgiisPriorChangedMakePaths(
+              state.entries,
+              state.closingModels,
+            ))
+              makePaths.add(path);
+          }
+          const removedMakePaths = new Set(
+            state.closingDrift?.removedMakePaths ?? [],
           );
-          break;
-        }
-        if (closing.kind === "retry") {
+          if (entry.kind === "makes" && opening?.kind === "makes") {
+            const present = new Set(entry.controls.map((c) => c.path));
+            for (const before of opening.controls) {
+              if (!present.has(before.path)) removedMakePaths.add(before.path);
+            }
+          } else if (entry.kind === "menu" && task.kind === "menu") {
+            makePaths.add(task.make.path);
+          }
+          const nextDrift = {
+            makePaths: [...makePaths],
+            ...(removedMakePaths.size > 0
+              ? { removedMakePaths: [...removedMakePaths] }
+              : {}),
+            reason: state.closingDrift?.reason ?? closing.message,
+          };
+          const finishedSweep = state.closed + 1 === closingTasks.length;
+          cursor = yield* boundary("closing drift checkpoint", () =>
+            UrgiisCursor.checkpoint(
+              finishedSweep
+                ? {
+                    ...base,
+                    closed: 0,
+                    badgeDrift: { makes: 0, models: 0 },
+                    closingModels: undefined,
+                    closingDrift: undefined,
+                    closingRepair: {
+                      stage: "makes",
+                      driftMakePaths: nextDrift.makePaths,
+                      pendingMenus: [],
+                      fetchedMenus: [],
+                    },
+                  }
+                : {
+                    ...base,
+                    closed: state.closed + 1,
+                    closingModels: undefined,
+                    closingDrift: nextDrift,
+                  },
+              tenants,
+            ),
+          );
+        } else if (state.closingDrift) {
+          const makePaths = new Set(state.closingDrift.makePaths);
+          if (
+            entry.kind === "menu" &&
+            task.kind === "menu" &&
+            urgiisMenuControlsChanged(opening, entry)
+          ) {
+            makePaths.add(task.make.path);
+          }
+          const finishedSweep = state.closed + 1 === closingTasks.length;
+          cursor = yield* boundary("closing drift sweep checkpoint", () =>
+            UrgiisCursor.checkpoint(
+              finishedSweep
+                ? {
+                    ...base,
+                    closed: 0,
+                    badgeDrift: { makes: 0, models: 0 },
+                    closingModels: undefined,
+                    closingDrift: undefined,
+                    closingRepair: {
+                      stage: "makes",
+                      driftMakePaths: [...makePaths],
+                      pendingMenus: [],
+                      fetchedMenus: [],
+                    },
+                  }
+                : {
+                    ...base,
+                    closed: state.closed + 1,
+                    closingModels: undefined,
+                    closingDrift: {
+                      ...state.closingDrift,
+                      makePaths: [...makePaths],
+                    },
+                  },
+              tenants,
+            ),
+          );
+        } else if (closing.kind === "retry") {
           const paths = new Set(
             closing.models.map((model) => tenant.origin + model.path),
           );
@@ -1413,27 +1705,31 @@ export function crawlUrgiisTenants<E, R>(
           result.pagesProcessed++;
           unsealed = false;
           continue;
+        } else {
+          cursor = yield* boundary("closing checkpoint", () =>
+            UrgiisCursor.checkpoint(
+              {
+                ...base,
+                badgeDrift: closing.badgeDrift,
+                closingModels:
+                  entry.kind === "menu"
+                    ? [...(state.closingModels ?? []), ...entry.controls]
+                    : state.closingModels,
+                closed: state.closed + 1,
+                phase:
+                  state.closed + 1 === closingTasks.length
+                    ? "ready"
+                    : "closing",
+              },
+              tenants,
+            ),
+          );
         }
-        cursor = yield* boundary("closing checkpoint", () =>
-          UrgiisCursor.checkpoint(
-            {
-              ...base,
-              badgeDrift: closing.badgeDrift,
-              closingModels:
-                entry.kind === "menu"
-                  ? [...(state.closingModels ?? []), ...entry.controls]
-                  : state.closingModels,
-              closed: state.closed + 1,
-              phase:
-                state.closed + 1 === closingTasks.length ? "ready" : "closing",
-            },
-            tenants,
-          ),
-        );
       } else {
-        const entries = retrying
-          ? state.entries.map((e, i) => (i === pendingIndex ? entry : e))
-          : [...state.entries, entry];
+        const entries =
+          replaceIndex >= 0
+            ? state.entries.map((e, i) => (i === replaceIndex ? entry : e))
+            : [...state.entries, entry];
         const nextTasks = urgiisTasks(entries, tenant);
         cursor = yield* boundary("opening checkpoint", () =>
           UrgiisCursor.checkpoint(
@@ -1443,7 +1739,10 @@ export function crawlUrgiisTenants<E, R>(
               phase:
                 entries.length === nextTasks.length &&
                 !entries.some(
-                  (e) => e.kind === "model" && e.freshness.kind === "retry",
+                  (e) =>
+                    e.kind === "model" &&
+                    (e.freshness.kind === "retry" ||
+                      e.freshness.kind === "repair"),
                 )
                   ? "closing"
                   : "opening",

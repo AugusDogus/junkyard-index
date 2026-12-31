@@ -266,20 +266,38 @@ test("URG IIS resumes a transient model failure from the saved frontier before e
   expect(batches).toBe(1);
 });
 
-test("URG IIS accumulates model badge drift across resumed closing menus and blocks the tenant without retrying", async () => {
+test("URG IIS accumulates model badge drift across resumed closing menus, repairs once, and blocks if still changing", async () => {
   const secondModelPath = "/parts/OTHER/ILX/";
+  const makesBoth = makes.replace(
+    "</div>",
+    `${link("/parts/OTHER", "OTHER", 1)}</div>`,
+  );
+  const otherMenu = menu.replaceAll("/parts/ACURA", "/parts/OTHER");
+  const otherPage = page.replaceAll("/parts/ACURA/ILX/", secondModelPath);
   const fixture = [
     document(""),
-    makes.replace("</div>", `${link("/parts/OTHER", "OTHER", 1)}</div>`),
+    makesBoth,
     responses[2] ?? "",
     menu,
-    menu.replaceAll("/parts/ACURA", "/parts/OTHER"),
+    otherMenu,
     page,
-    page.replaceAll("/parts/ACURA/ILX/", secondModelPath),
+    otherPage,
+    // Closing round 0: both menus grew by 2 -> total model drift 4 > limit 3
     document(""),
-    makes.replace("</div>", `${link("/parts/OTHER", "OTHER", 1)}</div>`),
+    makesBoth,
     menu.replace(">1<", ">3<"),
-    menu.replaceAll("/parts/ACURA", "/parts/OTHER").replace(">1<", ">3<"),
+    otherMenu.replace(">1<", ">3<"),
+    // Self-repair round 1: makes + 2 changed menus + 2 changed models
+    makesBoth.replaceAll(">1<", ">3<"),
+    menu.replace(">1<", ">3<"),
+    otherMenu.replace(">1<", ">3<"),
+    page,
+    otherPage,
+    // Repeated closing check: badges drift again (3 -> 5 each, total 4 > 3)
+    document(""),
+    makesBoth.replaceAll(">1<", ">3<"),
+    menu.replace(">1<", ">5<"),
+    otherMenu.replace(">1<", ">5<"),
   ];
   let reads = 0;
   let batches = 0;
@@ -308,27 +326,17 @@ test("URG IIS accumulates model badge drift across resumed closing menus and blo
   expect(cursor.completed).toEqual([
     {
       code: tenant.code,
-      blocked: expect.stringContaining("models badges changed by 4"),
+      blocked: expect.stringContaining(
+        "still changing after self-repair): models badges changed by 4",
+      ),
     },
   ]);
   expect(reads).toBe(fixture.length);
   expect(batches).toBe(0);
 });
-test("URG IIS blocks the tenant on directory drift, source mixing and caps, and rejects corrupt checkpoints", async () => {
+test("URG IIS blocks immediately on ownership change and 500-card cap, and blocks directory/badge drift that persists past self-repair", async () => {
   for (const [changedIndex, changed] of [
     [5, document("").replace("123 Main St", "456 Other St")],
-    [6, makes.replace(">ACURA<", ">Acura<")],
-    [6, makes.replace("/parts/ACURA", "/parts/OTHER")],
-    [6, makes.replace(">1<", ">5<")],
-    [7, menu.replace(">1<", ">5<")],
-    [7, menu.replace(model.label, "OTHER")],
-    [
-      7,
-      menu.replace(
-        "</div>",
-        `${link("/parts/ACURA/OTHER/", "OTHER", 1)}</div>`,
-      ),
-    ],
     [4, document(`<div class="card-deck">${card().repeat(500)}</div>`)],
   ] as const) {
     let reads = 0;
@@ -360,6 +368,69 @@ test("URG IIS blocks the tenant on directory drift, source mixing and caps, and 
     ]);
     expect(batches).toBe(0);
     expect(reads).toBe(changedIndex + 1);
+  }
+  for (const [kind, firstDrift, secondDrift] of [
+    [
+      "makes",
+      makes.replace(">ACURA<", ">Acura<"),
+      makes.replace(">ACURA<", ">ACURA2<"),
+    ],
+    ["makes", makes.replace(">1<", ">5<"), makes.replace(">1<", ">9<")],
+    ["menu", menu.replace(">1<", ">5<"), menu.replace(">1<", ">9<")],
+    [
+      "menu",
+      menu.replace(model.label, "OTHER"),
+      menu.replace(model.label, "OTHER2"),
+    ],
+  ] as const) {
+    let makesReads = 0;
+    let menuReads = 0;
+    let batches = 0;
+    let cursor = UrgiisCursor.initial([tenant]);
+    while (cursor.phase !== "complete") {
+      const result = await Effect.runPromise(
+        streamUrgiisInventory({
+          tenants: [tenant],
+          startCursor: cursor,
+          maxPages: 3,
+          readPage: (url) => {
+            const pathname = new URL(url).pathname;
+            if (pathname === tenant.ownerPath)
+              return Effect.succeed(document(""));
+            if (pathname === tenant.arrivalsPath)
+              return Effect.succeed(responses[2] ?? "");
+            if (pathname === tenant.makesPath) {
+              makesReads++;
+              if (kind !== "makes") return Effect.succeed(makes);
+              if (makesReads === 1) return Effect.succeed(makes);
+              if (makesReads <= 3) return Effect.succeed(firstDrift);
+              return Effect.succeed(secondDrift);
+            }
+            if (pathname === "/parts/ACURA") {
+              menuReads++;
+              if (kind !== "menu") return Effect.succeed(menu);
+              if (menuReads === 1) return Effect.succeed(menu);
+              if (menuReads <= 3) return Effect.succeed(firstDrift);
+              return Effect.succeed(secondDrift);
+            }
+            return Effect.succeed(page);
+          },
+          onBatch: () =>
+            Effect.sync(() => {
+              batches++;
+            }),
+        }),
+      );
+      if (result.status === "failed") throw new Error(result.errors.join("; "));
+      cursor = result.cursor;
+    }
+    expect(cursor.completed).toEqual([
+      {
+        code: tenant.code,
+        blocked: expect.stringContaining("still changing after self-repair"),
+      },
+    ]);
+    expect(batches).toBe(0);
   }
   expect(() =>
     iisCards(page.replaceAll("'AA01'", "'FOREIGN'"), tenant),
@@ -1480,7 +1551,12 @@ test("a page that fails twice and then reads publishes its tenant", async () => 
 });
 
 test.each([
-  ["closing drift", 6, makes.replace(">1<", ">5<"), "badges changed by 4"],
+  [
+    "closing ownership change",
+    5,
+    document("").replace("123 Main St", "456 Other St"),
+    "ownership",
+  ],
   [
     "a changed opening directory",
     3,
