@@ -14,17 +14,32 @@ Reads the eight URG yards that sit behind a Cloudflare check (tenants with
   never cleared.
 - The crawler container keeps one browser across the chunks of a pass (about
   seven minutes), so a night opens several. Non-browser HTTP/proxy yards finish
-  before the Kernel browser opens, so it is never billed at partial utilization.
-  Each yard has its own tab, so all eight challenged yards
-  (`URGIIS_ACTIVE_BOAT_TENANTS`) share one billed browser. Each yard is read one
-  page at a time, with its `pacingMs` between pages enforced inside the reader
-  (up to `URGIIS_CHUNK_PAGES` = 10 pages per chunk within the 90-second start
-  window).
+  before the Kernel browser opens (unless every unfinished non-browser yard is
+  waiting on a `Retry-After` cooldown), so it is never billed at partial
+  utilization. Each yard has its own tab, so all eight challenged yards
+  (`URGIIS_ACTIVE_BOAT_TENANTS` = 8 in Kernel mode, 3 in Boat fallback) share
+  one billed browser. Eight is used instead of six because active yards advance
+  in lockstep per 10-page chunk and daily Boat rotation places Stroud in slots
+  7 or 8 on two of eight UTC days: at six tabs, steady-state climbs to ~36-43
+  minutes ($0.31/night avg, $0.34/night max) and catch-up to ~53-63 minutes
+  ($0.46/night avg, $0.50/night max), whereas eight keeps steady-state around
+  ~30-34 minutes ($0.24-$0.27/night) and catch-up around ~45-48 minutes
+  ($0.36-$0.39/night). In addition, `shared-provider-host.ts`'s six-lane cap is
+  bypassed in the Cloudflare container, and Kernel tabs live until the browser
+  closes so six active yards would still open tabs 7 and 8 inside a pass once
+  earlier yards finish. Each yard is read one page at a time, with its
+  `pacingMs` between pages enforced inside the reader (up to
+  `URGIIS_CHUNK_PAGES` = 10 pages per chunk within the 90-second start window,
+  with no duplicate trailing client sleep).
 - A yard is opened by loading its makes page, which runs the check, usually in
   five to ten seconds (up to 35 seconds). Opening checks serialize per browser
   so tabs do not fight over the single display/solver and a bad browser retired
-  by one yard does not spend another yard's daily replacement. Its pages are
-  then fetched concurrently from inside each opened tab.
+  by one yard does not spend another yard's daily replacement. Each yard's
+  per-request `timeoutMs` starts once it acquires the open turn (not while
+  waiting in line), and if the outer chunk deadline or abort fires while a yard
+  is still queued in `openTurn`, it returns a non-terminal deferral
+  (`YardReaderDeferred` -> `ProviderTurnDeferred`) instead of marking the yard
+  blocked. Its pages are then fetched concurrently from inside each opened tab.
 - Once no unfinished challenged yards remain, the container deletes the browser
   immediately so it does not sit idle during hand-over or staging. At the end of
   a pass the Worker also asks the container to delete its browser
@@ -38,12 +53,20 @@ Reads the eight URG yards that sit behind a Cloudflare check (tenants with
 
 ## When a yard does not open
 
-- A yard that stays on the check for 35 seconds, or whose browser Kernel closed,
-  gets one new browser. If it needs another on the same UTC day, it stops: the
-  run blocks that tenant immediately (including during closing), keeps its cars,
-  and later reads that day are refused without visiting the yard. Yards that
-  were waiting on an already-retired browser move to the replacement without
-  spending their own daily replacement.
+- A freshly booted browser that fails before opening any yard spends a bounded
+  daily bad-boot allowance (`kernel-yards:bad-boot:<day>:`, up to three per UTC
+  day) rather than spending the first yard's per-host replacement marker, unless
+  the same read immediately fails on the replacement browser too. Once a browser
+  has opened at least one yard, a yard that stays on the check for 35 seconds,
+  or whose browser Kernel closed, gets one per-host new browser
+  (`kernel-yards:replaced:<host>:`). If it needs another on the same UTC day (or
+  exceeds the daily bad-boot cap), it stops: the run blocks that tenant
+  immediately (including during closing), keeps its cars, and later reads that
+  day are refused without visiting the yard. Yards that were waiting on an
+  already-retired browser move to the replacement without spending their own
+  daily replacement, and retiring an expired browser sets `browser.retired`
+  synchronously before any ledger read so concurrent expired tabs never spend
+  two replacements on one browser.
 - If two yards in a row do not open and none has, the run leaves the rest alone
   (`URGIIS_BOAT_CIRCUIT_BREAKER_THRESHOLD`).
 - When Kernel has no room for a browser (HTTP 429 or 529), these yards wait with
@@ -64,10 +87,11 @@ Reads the eight URG yards that sit behind a Cloudflare check (tenants with
   to three more times, about seven minutes over a night. If the ledger still
   cannot be read or saved, the chunk runs without Kernel: these yards fail that
   read, and the other URG yards go on.
-- Replacements and stops are zero-length rows in the Kernel ledger
-  (`kernel-usage/v1/urgiis/<month>.json` in R2, ids `kernel-yards:replaced:` and
-  `kernel-yards:stopped:`), so a restarted container cannot start over. To let a
-  stopped yard run again the same day, remove its `stopped` row.
+- Replacements, bad fresh boots, and stops are zero-length rows in the Kernel
+  ledger (`kernel-usage/v1/urgiis/<month>.json` in R2, ids
+  `kernel-yards:replaced:`, `kernel-yards:bad-boot:<day>:`, and
+  `kernel-yards:stopped:`), so a restarted container cannot start over. To let
+  a stopped yard run again the same day, remove its `stopped` row.
 
 ## Spending
 
@@ -120,5 +144,8 @@ event to Back Office with the yards, why, and how old their cars are.
 ## Falling back to Boat
 
 Set `URGIIS_CHALLENGE_READER` in `browser-providers.ts` to `"boat"` and deploy.
-Only the chosen reader is built, so the two never run together. See
-[Boat reader](boat-reader.md).
+Only the chosen reader is built, so the two never run together. Checkpoints
+always accept up to eight active yards (and mixed HTTP+Boat checkpoints) on
+parse regardless of mode, so switching between Kernel and Boat mid-run preserves
+saved progress while Boat schedules at most three challenged yards per chunk.
+See [Boat reader](boat-reader.md).

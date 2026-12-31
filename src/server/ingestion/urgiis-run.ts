@@ -1,3 +1,4 @@
+import type { BoatReader } from "./boat-reader";
 import { Clock, Effect, FiberRef, Option } from "effect";
 import { UrgiisCensus } from "./urgiis-census";
 import { resumeUrgiisCensus } from "./urgiis-census-session";
@@ -31,6 +32,7 @@ import { URGIIS_MAX_CHUNK_PAGES, UrgiisRunCursor } from "./urgiis-run-cursor";
 import {
   URGIIS_ACTIVE_BOAT_TENANTS,
   URGIIS_ACTIVE_TENANTS,
+  URGIIS_MAX_CHECKPOINT_ACTIVE_TENANTS,
   UrgiisTenant,
 } from "./urgiis-tenant";
 import { urgiisFingerprint } from "./urgiis-traversal";
@@ -63,10 +65,15 @@ export function streamUrgiisRun<E, R>(
   options: UrgiisOptions<E, R> & {
     /** When this chunk's request arrived, in epoch ms. Defaults to now. */
     requestedAt?: number;
+    /** Override for concurrent Boat tenants scheduled in this chunk (defaults
+     * to `URGIIS_ACTIVE_BOAT_TENANTS`). */
+    activeBoatTenants?: number;
   },
 ) {
   return Effect.gen(function* () {
     const requestedAt = options.requestedAt ?? (yield* Clock.currentTimeMillis);
+    const activeBoatLimit =
+      options.activeBoatTenants ?? URGIIS_ACTIVE_BOAT_TENANTS;
     const tenants = options.tenants ?? URGIIS_TENANTS;
     const budget = options.maxPages ?? 3;
     if (
@@ -100,21 +107,39 @@ export function streamUrgiisRun<E, R>(
     const scheduledTenants = UrgiisTenant.scheduleOrder(tenants, run.startedAt);
     const doneCodes = run.completed.map((c) => c.code);
     const doneSet = new Set(doneCodes);
+    const coolingSet = new Set(
+      run.active.flatMap(({ code, cursor: own }) =>
+        own.retryAt !== undefined && wallNow < own.retryAt ? [code] : [],
+      ),
+    );
     const startedActive = run.active.flatMap(({ code }) => {
       if (doneSet.has(code)) return [];
       const found = tenants.find((t) => t.code === code);
       return found ? [found] : [];
     });
+    const startedRunnable = startedActive.filter(
+      (t) => !coolingSet.has(t.code),
+    );
     const startedCodes = new Set(startedActive.map((t) => t.code));
-    const nextActive = UrgiisTenant.active(tenants, doneCodes, run.startedAt);
+    const nextActive = UrgiisTenant.active(
+      tenants,
+      doneCodes,
+      run.startedAt,
+      [...coolingSet],
+      activeBoatLimit,
+    );
     const activeLimit =
-      (startedActive[0] ?? nextActive[0])?.transport === "boat"
-        ? URGIIS_ACTIVE_BOAT_TENANTS
+      (startedRunnable[0] ?? nextActive[0])?.transport === "boat"
+        ? activeBoatLimit
         : URGIIS_ACTIVE_TENANTS;
+    const runnableSlots = Math.min(
+      activeLimit,
+      Math.max(0, URGIIS_MAX_CHECKPOINT_ACTIVE_TENANTS - coolingSet.size),
+    );
     const reading = [
-      ...startedActive,
+      ...startedRunnable,
       ...nextActive.filter((t) => !startedCodes.has(t.code)),
-    ].slice(0, activeLimit);
+    ].slice(0, runnableSlots);
     if (
       reading.length &&
       (run.requests >= URGIIS_MAX_REQUESTS ||
@@ -167,7 +192,7 @@ export function streamUrgiisRun<E, R>(
               ),
             );
           if (Option.isSome(read)) return read.value;
-          if (!first) return yield* nextChunk;
+          if (!first || boatBudget.phase === "queued") return yield* nextChunk;
           const base = urgiisError(
             "request/body " + url,
             "The page and its retries did not finish within this chunk",
@@ -479,15 +504,24 @@ export function streamUrgiisRun<E, R>(
     const waits = active.flatMap(({ cursor: own }) =>
       own.retryAt !== undefined && own.retryAt > wallNow ? [own.retryAt] : [],
     );
+    const coolingAfter = new Set(
+      active.flatMap(({ code, cursor: own }) =>
+        own.retryAt !== undefined && own.retryAt > wallNow ? [code] : [],
+      ),
+    );
+    const completedCodesAfter = completed.map((c) => c.code);
+    const hasRunnableWork =
+      active.length < URGIIS_MAX_CHECKPOINT_ACTIVE_TENANTS
+        ? UrgiisTenant.active(
+            tenants,
+            completedCodesAfter,
+            run.startedAt,
+            [...coolingAfter],
+            activeBoatLimit,
+          ).some((t) => !coolingAfter.has(t.code))
+        : active.some(({ code }) => !coolingAfter.has(code));
     const idle =
-      !finishedNext(completed, emitted) &&
-      waits.length > 0 &&
-      waits.length ===
-        UrgiisTenant.active(
-          tenants,
-          completed.map((c) => c.code),
-          run.startedAt,
-        ).length;
+      !finishedNext(completed, emitted) && waits.length > 0 && !hasRunnableWork;
     const spent = (key: "requests" | "bytes") =>
       crawled.reduce((n, c) => n + c.cursor[key] - c.start[key], run[key]);
     const next = yield* boundary("run checkpoint", () =>
@@ -530,4 +564,23 @@ export function streamUrgiisRunFromProvider<E, R>(
   options: Omit<UrgiisOptions<E, R>, "readPage">,
 ) {
   return streamUrgiisRun({ ...options, readPage: readUrgiisPage });
+}
+
+/** Releases a challenge reader's browser immediately once no unfinished
+ * browser-backed tenants remain in the run, so idle browsers do not stay billed
+ * through hand-over chunks or staging/publish. */
+export async function releaseUrgiisChallengeReaderIfDone(
+  tenants: readonly Pick<UrgiisTenant, "code" | "transport">[],
+  cursor: Pick<UrgiisRunCursor, "completed">,
+  reader: Pick<BoatReader, "release"> | null | undefined,
+): Promise<boolean> {
+  const release = reader?.release;
+  if (!release) return false;
+  const completedCodes = new Set(cursor.completed.map((c) => c.code));
+  const boatRemaining = tenants.some(
+    (tenant) => tenant.transport === "boat" && !completedCodes.has(tenant.code),
+  );
+  if (boatRemaining) return false;
+  await release().catch(() => undefined);
+  return true;
 }

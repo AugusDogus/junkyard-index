@@ -5,8 +5,10 @@ import {
   kernelYardReader,
   KernelYardReaderError,
   KernelYardState,
+  YardReaderDeferred,
   YardReaderStopped,
 } from "./kernel-yard-reader";
+import { releaseUrgiisChallengeReaderIfDone } from "./urgiis-run";
 
 const PAGE = {
   status: 200,
@@ -194,8 +196,9 @@ test("concurrent opens serialize per browser and a retired bad browser does not 
       log: () => {},
     },
   );
-  // Pass 1: b1 fails open; only the first yard retires b1, while the other two
-  // move cleanly to b2 without spending their daily replacement.
+  // Pass 1: b1 fails open before opening any yard; it spends a daily bad-boot
+  // replacement (not www.rstroud.com's per-host replacement), while the other
+  // two yards move cleanly to b2.
   const pass1 = await Promise.all([
     read(reader1, "www.rstroud.com"),
     read(reader1, "www.juniorsinnautoparts.com"),
@@ -207,14 +210,20 @@ test("concurrent opens serialize per browser and a retired bad browser does not 
   expect(browsers).toBe(2);
   await reader1.settle();
   await reader1.release();
-  const replacedAfterPass1 = ledger
-    .recordedEntries()
-    .filter(({ id }) => id.startsWith("kernel-yards:replaced:"))
-    .map(({ id }) => id.split(":")[2]);
-  expect(replacedAfterPass1).toEqual(["www.rstroud.com"]);
+  expect(
+    ledger
+      .recordedEntries()
+      .filter(({ id }) => id.startsWith("kernel-yards:replaced:")),
+  ).toEqual([]);
+  expect(
+    ledger
+      .recordedEntries()
+      .filter(({ id }) => id.startsWith("kernel-yards:bad-boot:2026-12-31:")),
+  ).toHaveLength(1);
 
-  // Pass 2: a fresh container opens b3 which is also bad; junior-sinn still has
-  // its daily replacement so it retires b3 and all three yards succeed on b4.
+  // Pass 2: a fresh container opens b3 which is also bad, with the SAME yard
+  // (www.rstroud.com) first again; it recovers cleanly on b4 without writing
+  // kernel-yards:stopped:www.rstroud.com.
   const state2 = KernelYardState.create();
   const reader2 = kernelYardReader(
     { apiKey: "secret-key", ledger, spent: async () => null },
@@ -227,8 +236,8 @@ test("concurrent opens serialize per browser and a retired bad browser does not 
     },
   );
   const pass2 = await Promise.all([
-    read(reader2, "www.juniorsinnautoparts.com"),
     read(reader2, "www.rstroud.com"),
+    read(reader2, "www.juniorsinnautoparts.com"),
     read(reader2, "unitedautorecyclers.com"),
   ]);
   expect(pass2.every((p) => p.status === 200)).toBe(true);
@@ -236,10 +245,183 @@ test("concurrent opens serialize per browser and a retired bad browser does not 
   expect(
     ledger
       .recordedEntries()
+      .filter(({ id }) => id.startsWith("kernel-yards:bad-boot:2026-12-31:")),
+  ).toHaveLength(2);
+  expect(
+    ledger
+      .recordedEntries()
       .filter(({ id }) => id.startsWith("kernel-yards:stopped:")),
   ).toEqual([]);
   await reader2.settle();
   await reader2.release();
+});
+
+test("bad-boot cap bounds fresh-browser replacements per UTC day and genuine per-host failures still stop cleanly", async () => {
+  const ledger = KernelUsageStoreContext.inMemory();
+  // Three separate passes each hit a bad fresh browser and recover on the next.
+  for (let pass = 0; pass < 3; pass++) {
+    const server = kernel([STUCK, OPEN, PAGE]);
+    const reader = container(server, { ledger }).chunk();
+    expect((await read(reader, "same-first.test")).status).toBe(200);
+    await reader.settle();
+    await reader.release();
+  }
+  expect(
+    ledger
+      .recordedEntries()
+      .filter(({ id }) => id.startsWith("kernel-yards:bad-boot:2026-12-31:")),
+  ).toHaveLength(3);
+  expect(
+    ledger
+      .recordedEntries()
+      .filter(({ id }) => id.startsWith("kernel-yards:replaced:")),
+  ).toEqual([]);
+
+  // A 4th bad fresh browser on the same UTC day exceeds the bad-boot cap and
+  // stops cleanly instead of looping infinitely.
+  const fourth = kernel([STUCK]);
+  await expect(
+    read(container(fourth, { ledger }).chunk(), "same-first.test"),
+  ).rejects.toBeInstanceOf(YardReaderStopped);
+  expect(fourth.created()).toBe(1);
+  expect(
+    ledger
+      .recordedEntries()
+      .filter(({ id }) =>
+        id.startsWith("kernel-yards:stopped:same-first.test:"),
+      ),
+  ).toHaveLength(1);
+});
+
+test("two expired pages racing outside openTurn only spend one per-host replacement marker", async () => {
+  let browsers = 0;
+  let releaseBoth: () => void = () => undefined;
+  let arrived = 0;
+  let resolveArrived: () => void = () => undefined;
+  const bothArrived = new Promise<void>((resolve) => {
+    resolveArrived = resolve;
+  });
+  const barrier = new Promise<void>((resolve) => {
+    releaseBoth = resolve;
+  });
+  const ledger = KernelUsageStoreContext.inMemory();
+  const delayedLedger = {
+    ...ledger,
+    listSince: async (source: string, sinceMs: number) => {
+      await Promise.resolve();
+      await Promise.resolve();
+      return ledger.listSince(source, sinceMs);
+    },
+  };
+  let readCalls = 0;
+  const fetch = async (input: string, init: RequestInit) => {
+    const path = new URL(input).pathname;
+    if (init.method === "DELETE") return new Response(null, { status: 204 });
+    if (path === "/browsers") {
+      return Response.json({
+        session_id: `b${++browsers}`,
+        cdp_ws_url: "wss://kernel.test/",
+      });
+    }
+    const browserId = path.split("/")[2] ?? "";
+    const body: unknown = JSON.parse(String(init.body));
+    const code = String(Object(body).code);
+    if (code.includes("page.goto(")) {
+      return Response.json({ success: true, result: OPEN });
+    }
+    if (browserId === "b1") {
+      readCalls++;
+      // First two reads (one per yard) open their tabs; next two reads return
+      // challenged -> each reopens and hits challenged again -> both exit
+      // attempt() with `{ stuck }` concurrently outside openTurn.
+      if (readCalls <= 2) {
+        return Response.json({ success: true, result: PAGE });
+      }
+      if (readCalls >= 5) {
+        if (++arrived === 2) resolveArrived();
+        await barrier;
+      }
+      return Response.json({ success: true, result: CHALLENGED });
+    }
+    return Response.json({ success: true, result: PAGE });
+  };
+  const reader = kernelYardReader(
+    { apiKey: "secret-key", ledger: delayedLedger, spent: async () => null },
+    {
+      state: KernelYardState.create(),
+      fetch,
+      now: () => DAY,
+      sleep: async () => {},
+      log: () => {},
+    },
+  );
+  await Promise.all([read(reader, "a.test"), read(reader, "b.test")]);
+  const racing = Promise.all([read(reader, "a.test"), read(reader, "b.test")]);
+  await bothArrived;
+  releaseBoth();
+  const [ra, rb] = await racing;
+  expect(ra.status).toBe(200);
+  expect(rb.status).toBe(200);
+  expect(browsers).toBe(2);
+  const replaced = ledger
+    .recordedEntries()
+    .filter(({ id }) => id.startsWith("kernel-yards:replaced:"))
+    .map(({ id }) => id.split(":")[2]);
+  expect(replaced).toHaveLength(1);
+  await reader.release();
+});
+
+test("queued yard's per-yard timeout starts when it acquires openTurn, not while waiting in line", async () => {
+  let browsers = 0;
+  const fetch = async (input: string, init: RequestInit) => {
+    const path = new URL(input).pathname;
+    if (init.method === "DELETE") return new Response(null, { status: 204 });
+    if (path === "/browsers") {
+      return Response.json({
+        session_id: `b${++browsers}`,
+        cdp_ws_url: "wss://kernel.test/",
+      });
+    }
+    const body: unknown = JSON.parse(String(init.body));
+    const code = String(Object(body).code);
+    const tab = String(Object(body).executor);
+    if (code.includes("page.goto(")) {
+      // First yard holds openTurn for 90ms; second yard has timeoutMs = 60ms.
+      await Bun.sleep(tab === "slow-first-test" ? 90 : 10);
+      init.signal?.throwIfAborted();
+      return Response.json({ success: true, result: OPEN });
+    }
+    return Response.json({ success: true, result: PAGE });
+  };
+  const reader = kernelYardReader(
+    {
+      apiKey: "secret-key",
+      ledger: KernelUsageStoreContext.inMemory(),
+      spent: async () => null,
+    },
+    {
+      state: KernelYardState.create(),
+      fetch,
+      now: () => DAY,
+      sleep: async () => {},
+      log: () => {},
+    },
+  );
+  const [r1, r2] = await Promise.all([
+    reader.read(
+      "https://slow-first.test/parts/FORD",
+      "https://slow-first.test/parts/makes/",
+      { signal: AbortSignal.timeout(5_000), timeoutMs: 2_000, pacingMs: 0 },
+    ),
+    reader.read(
+      "https://queued-healthy.test/parts/FORD",
+      "https://queued-healthy.test/parts/makes/",
+      { signal: AbortSignal.timeout(5_000), timeoutMs: 60, pacingMs: 0 },
+    ),
+  ]);
+  expect(r1.status).toBe(200);
+  expect(r2.status).toBe(200);
+  await reader.release();
 });
 
 test("an aborted yard waiting in the open queue does not block the next yard", async () => {
@@ -292,8 +474,12 @@ test("an aborted yard waiting in the open queue does not block the next yard", a
     { signal: controller.signal, timeoutMs: 40_000, pacingMs: 0 },
   );
   const third = read(reader, "third.test");
+  // Let second and third enter `withOpenTurn` behind first before aborting.
+  await Bun.sleep(5);
   controller.abort(new DOMException("aborted", "AbortError"));
-  await expect(second).rejects.toThrow("aborted");
+  const secondError = await second.catch((cause: unknown) => cause);
+  expect(secondError).toBeInstanceOf(YardReaderDeferred);
+  expect(String(secondError)).toContain("aborted");
   releaseFirstOpen();
   const [r1, r3] = await Promise.all([first, third]);
   expect(r1.status).toBe(200);
@@ -331,16 +517,19 @@ test("a yard that stays on the check gets one new browser, then stops for the da
   expect((await read(later.chunk())).status).toBe(200);
 });
 
-test("one replacement a day also holds across chunks and restarts", async () => {
-  const server = kernel([STUCK, OPEN, PAGE]);
+test("one per-host replacement a day holds across chunks and restarts once a browser has opened a yard", async () => {
+  const server = kernel([OPEN, PAGE, STUCK, OPEN, PAGE]);
   const { chunk, ledger } = container(server);
   const reader = chunk();
-  expect((await read(reader)).status).toBe(200);
+  expect((await read(reader, "healthy.test")).status).toBe(200);
+  expect((await read(reader, "yard.test")).status).toBe(200);
   await reader.settle();
-  const restarted = kernel([STUCK]);
-  await expect(
-    read(container(restarted, { ledger }).chunk()),
-  ).rejects.toBeInstanceOf(YardReaderStopped);
+  const restarted = kernel([OPEN, PAGE, STUCK]);
+  const later = container(restarted, { ledger }).chunk();
+  expect((await read(later, "healthy.test")).status).toBe(200);
+  await expect(read(later, "yard.test")).rejects.toBeInstanceOf(
+    YardReaderStopped,
+  );
   expect(restarted.created()).toBe(1);
 });
 
@@ -564,6 +753,53 @@ test("a pass's browser is deleted when the Worker releases it, once", async () =
   expect(await KernelYardState.release(state)).toBe(true);
   expect(await KernelYardState.release(state)).toBe(false);
   expect(server.names().filter((name) => name === "delete b1")).toHaveLength(1);
+});
+
+test("releaseUrgiisChallengeReaderIfDone deletes the Kernel browser immediately once no unfinished Boat tenants remain, while settle still records spend", async () => {
+  const server = kernel([OPEN, PAGE]);
+  const state = KernelYardState.create();
+  const { chunk, clock, ledger } = container(server, { state });
+  const reader = chunk();
+  await read(reader);
+  clock.now += 10_000;
+  const tenants = [
+    { code: "http-1", transport: undefined },
+    { code: "boat-1", transport: "boat" as const },
+    { code: "boat-2", transport: "boat" as const },
+  ];
+  // Still one unfinished Boat tenant: browser stays held for the next chunk.
+  expect(
+    await releaseUrgiisChallengeReaderIfDone(
+      tenants,
+      { completed: [{ code: "boat-1", accepted: 4 }] },
+      reader,
+    ),
+  ).toBe(false);
+  expect(server.names().filter((name) => name === "delete b1")).toHaveLength(0);
+
+  // Once all Boat tenants are completed (accepted or blocked), release deletes
+  // the browser immediately even while http-1 is still unfinished.
+  expect(
+    await releaseUrgiisChallengeReaderIfDone(
+      tenants,
+      {
+        completed: [
+          { code: "boat-1", accepted: 4 },
+          { code: "boat-2", blocked: "blocked" },
+        ],
+      },
+      reader,
+    ),
+  ).toBe(true);
+  expect(server.names().filter((name) => name === "delete b1")).toHaveLength(1);
+
+  // Scope finalizer settle() still records the browser's usage row cleanly.
+  await reader.settle();
+  const rows = ledger
+    .recordedEntries()
+    .filter(({ id }) => id.startsWith("kernel-yards:browser:"));
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.endedAt).toBeGreaterThan(DAY);
 });
 
 test("a browser is deleted for a new one after twenty minutes of use", async () => {

@@ -1,5 +1,8 @@
 import type { Yard } from "~/lib/yard";
-import { URGIIS_CHALLENGE_READER } from "./browser-providers";
+import {
+  URGIIS_CHALLENGE_READER,
+  type UrgiisChallengeReader,
+} from "./browser-providers";
 import type { UrgiisSite } from "./urgiis-schema";
 export type UrgiisYard = Omit<
   Yard,
@@ -56,11 +59,21 @@ export interface UrgiisTenant extends UrgiisSite {
 /** Non-challenged tenants one run crawls at once, each on its own origin and
  * pacing. The Boat reader keeps this many yards open (`MAX_YARDS` in its server). */
 export const URGIIS_ACTIVE_TENANTS = 3;
-/** Challenged tenants read side by side in one browser. Kernel supports eight
- * named tabs in one billed browser, so running all eight together lets faster
- * yards finish inside Stroud's slower pacing window without extra billed time. */
-export const URGIIS_ACTIVE_BOAT_TENANTS =
-  URGIIS_CHALLENGE_READER === "kernel" ? 8 : URGIIS_ACTIVE_TENANTS;
+/** Maximum active tenants accepted when reading a checkpoint, regardless of
+ * whether Kernel or Boat mode is configured, so deploying or rolling back
+ * mid-run never discards saved progress. */
+export const URGIIS_MAX_CHECKPOINT_ACTIVE_TENANTS = 8;
+/** Challenged tenants read side by side in one browser for the given reader.
+ * Kernel supports eight named tabs in one billed browser; running all eight
+ * keeps steady-state (~30-34 min, $0.24-$0.27/night) and catch-up (~45-48 min,
+ * $0.36-$0.39/night) within budget, whereas six adds a 2-yard chunk tail plus
+ * Stroud rotation delay (~39 min / $0.31 steady, ~58 min / $0.46 catch-up). */
+export const urgiisActiveBoatTenants = (
+  reader: UrgiisChallengeReader = URGIIS_CHALLENGE_READER,
+): number => (reader === "kernel" ? 8 : URGIIS_ACTIVE_TENANTS);
+export const URGIIS_ACTIVE_BOAT_TENANTS = urgiisActiveBoatTenants(
+  URGIIS_CHALLENGE_READER,
+);
 export const URGIIS_MAX_ACTIVE_TENANTS = Math.max(
   URGIIS_ACTIVE_TENANTS,
   URGIIS_ACTIVE_BOAT_TENANTS,
@@ -101,22 +114,31 @@ export const UrgiisTenant = {
   /** The tenants a run reads next: the first unfinished ones in scheduled
    * order. When `startedAt` is provided, Boat tenants rotate daily so two
    * challenged Boat yards do not permanently occupy slots 1 and 2. Non-Boat
-   * and Boat tenants are never mixed in the same active batch, so a billed
-   * browser is never opened at partial utilization beside slower HTTP yards. */
+   * yards finish ahead of Boat yards only while at least one unfinished
+   * non-Boat yard is runnable now (not in `cooling`), so a billed browser is
+   * never opened at partial utilization beside active HTTP yards while a
+   * cooling-down HTTP yard never stalls Boat yards. */
   active<Tenant extends { readonly code: string; readonly transport?: string }>(
     tenants: readonly Tenant[],
     done: readonly string[],
     startedAt?: number | null,
+    cooling: readonly string[] = [],
+    boatLimit = URGIIS_ACTIVE_BOAT_TENANTS,
   ): Tenant[] {
     const unfinished = scheduleOrder(tenants, startedAt).filter(
       (tenant) => !done.includes(tenant.code),
     );
-    const first = unfinished[0];
+    const runnable =
+      cooling.length > 0
+        ? unfinished.filter((tenant) => !cooling.includes(tenant.code))
+        : unfinished;
+    const source = runnable.length > 0 ? runnable : unfinished;
+    const first = source[0];
     if (!first) return [];
     const wantBoat = first.transport === "boat";
-    const limit = wantBoat ? URGIIS_ACTIVE_BOAT_TENANTS : URGIIS_ACTIVE_TENANTS;
+    const limit = wantBoat ? boatLimit : URGIIS_ACTIVE_TENANTS;
     const batch: Tenant[] = [];
-    for (const tenant of unfinished) {
+    for (const tenant of source) {
       if ((tenant.transport === "boat") !== wantBoat) break;
       batch.push(tenant);
       if (batch.length >= limit) break;

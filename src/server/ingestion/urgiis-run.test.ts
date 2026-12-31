@@ -5,9 +5,13 @@ import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
 import { ProviderTurnDeferred } from "./provider-chunk-clock";
 import { readUrgiisPage, type UrgiisError } from "./urgiis-client";
 import { UrgiisCursor, URGIIS_MAX_REQUESTS } from "./urgiis-cursor";
-import { streamUrgiisRun } from "./urgiis-run";
+import { streamUrgiisRun, type UrgiisRunResult } from "./urgiis-run";
 import { UrgiisRunCursor } from "./urgiis-run-cursor";
-import { UrgiisTenant } from "./urgiis-tenant";
+import {
+  URGIIS_ACTIVE_BOAT_TENANTS,
+  urgiisActiveBoatTenants,
+  UrgiisTenant,
+} from "./urgiis-tenant";
 import {
   crawlFixtures,
   fixturePage,
@@ -1569,7 +1573,7 @@ describe("Boat circuit breaker and fail-fast in parallel runs", () => {
     expect(result.pagesProcessed).toBe(1);
   });
 
-  test("UrgiisTenant.active keeps non-Boat yards separate from Boat yards and schedules up to eight Kernel yards together", () => {
+  test("UrgiisTenant.active keeps non-Boat yards separate from Boat yards and respects Kernel (8) and Boat (3) limits", () => {
     const nonBoats = Array.from({ length: 4 }, (_, i) =>
       fixtureTenant(`http-${i + 1}`),
     );
@@ -1581,7 +1585,7 @@ describe("Boat circuit breaker and fail-fast in parallel runs", () => {
     expect(
       UrgiisTenant.active(allTenants, [], boatZeroOffsetNow).map((t) => t.code),
     ).toEqual(["http-1", "http-2", "http-3"]);
-    // When only one non-Boat yard remains, do not open a billed browser early.
+    // When only one runnable non-Boat yard remains, do not open a billed browser early.
     expect(
       UrgiisTenant.active(
         allTenants,
@@ -1589,23 +1593,220 @@ describe("Boat circuit breaker and fail-fast in parallel runs", () => {
         boatZeroOffsetNow,
       ).map((t) => t.code),
     ).toEqual(["http-4"]);
-    // Once non-Boat yards finish, all 8 Kernel Boat yards run side by side.
+    // Once non-Boat yards finish, default scheduling matches URGIIS_ACTIVE_BOAT_TENANTS.
     expect(
       UrgiisTenant.active(
         allTenants,
         ["http-1", "http-2", "http-3", "http-4"],
         boatZeroOffsetNow,
       ).map((t) => t.code),
+    ).toEqual(boats.slice(0, URGIIS_ACTIVE_BOAT_TENANTS).map((t) => t.code));
+    // Explicitly verify both Kernel mode (8) and Boat fallback mode (3).
+    expect(
+      UrgiisTenant.active(
+        allTenants,
+        ["http-1", "http-2", "http-3", "http-4"],
+        boatZeroOffsetNow,
+        [],
+        urgiisActiveBoatTenants("kernel"),
+      ).map((t) => t.code),
+    ).toEqual(boats.map((t) => t.code));
+    expect(
+      UrgiisTenant.active(
+        allTenants,
+        ["http-1", "http-2", "http-3", "http-4"],
+        boatZeroOffsetNow,
+        [],
+        urgiisActiveBoatTenants("boat"),
+      ).map((t) => t.code),
+    ).toEqual(["boat-1", "boat-2", "boat-3"]);
+  });
+
+  test("cooling-down non-Boat yard does not stall Boat yards; Boat yards advance immediately instead of sleeping", async () => {
+    const httpYard = fixtureTenant("http-cool");
+    const boat1 = makeBoatTenant("boat-a");
+    const boat2 = makeBoatTenant("boat-b");
+    const list = [httpYard, boat1, boat2];
+
+    let httpRefusals = 0;
+    const readPage = (url: string, tenant: UrgiisTenant) => {
+      if (tenant.code === "http-cool") {
+        httpRefusals++;
+        return Effect.fail(refused(3_600_000));
+      }
+      return page(url, tenant);
+    };
+
+    // Chunk 1: http-cool hits a 1-hour Retry-After. Because Boat yards are
+    // runnable now, the chunk must NOT set cursor.retryAt (must not sleep).
+    const chunk1 = await Effect.runPromise(
+      streamUrgiisRun({
+        tenants: list,
+        now: boatZeroOffsetNow,
+        maxPages: 3,
+        readPage,
+        onBatch: () => Effect.void,
+      }),
+    );
+    expect(httpRefusals).toBe(1);
+    expect(chunk1.cursor.phase).toBe("crawling");
+    expect(chunk1.cursor.retryAt).toBeUndefined();
+
+    // Chunk 2 (with http-cool already on its 1-hour Retry-After): both Boat
+    // yards advance immediately in the same chunk instead of sleeping.
+    let state: unknown = chunk1.checkpointState;
+    const chunk2 = await Effect.runPromise(
+      streamUrgiisRun({
+        tenants: list,
+        startCursor: chunk1.cursor,
+        censusState: state,
+        now: boatZeroOffsetNow,
+        maxPages: 3,
+        readPage,
+        onBatch: () => Effect.void,
+      }),
+    );
+    state = chunk2.checkpointState ?? state;
+    expect(httpRefusals).toBe(1);
+    expect(chunk2.cursor.phase).toBe("crawling");
+    expect(chunk2.cursor.retryAt).toBeUndefined();
+    if (chunk2.cursor.phase === "complete") {
+      throw new Error("Expected crawling cursor after chunk 2");
+    }
+    expect(
+      chunk2.cursor.active
+        .filter((a) => a.code !== "http-cool")
+        .map((a) => [a.code, a.cursor.requests]),
     ).toEqual([
-      "boat-1",
-      "boat-2",
-      "boat-3",
-      "boat-4",
-      "boat-5",
-      "boat-6",
-      "boat-7",
-      "boat-8",
+      ["boat-a", 3],
+      ["boat-b", 3],
     ]);
+
+    // Continue until only the cooling HTTP yard remains: both Boat yards finish
+    // before the run finally sets retryAt to wait out http-cool's cooldown.
+    let cursor: UrgiisRunCursor = chunk2.cursor;
+    for (let step = 0; step < 30 && cursor.retryAt === undefined; step++) {
+      const next: UrgiisRunResult = await Effect.runPromise(
+        streamUrgiisRun({
+          tenants: list,
+          startCursor: cursor,
+          censusState: state,
+          now: boatZeroOffsetNow,
+          maxPages: 3,
+          readPage,
+          onBatch: () => Effect.void,
+        }),
+      );
+      state = next.checkpointState ?? state;
+      cursor = next.cursor;
+    }
+    expect(httpRefusals).toBe(1);
+    expect(cursor.completed.map((c) => c.code)).toEqual(["boat-a", "boat-b"]);
+    expect(cursor.retryAt).toBe(boatZeroOffsetNow + 3_600_000);
+  });
+
+  test("UrgiisRunCursor accepts legacy mixed HTTP+Boat active checkpoints on read and resumes cleanly", async () => {
+    const httpYard = fixtureTenant("http-legacy");
+    const boat1 = makeBoatTenant("boat-legacy-1");
+    const boat2 = makeBoatTenant("boat-legacy-2");
+    const list = [httpYard, boat1, boat2];
+
+    const initial = UrgiisRunCursor.initial(list);
+    if (initial.phase === "complete") throw new Error("Expected crawling");
+    const started = {
+      ...initial,
+      startedAt: boatZeroOffsetNow,
+      asOf: boatZeroOffsetNow,
+      runKind: "cold" as const,
+    };
+    const legacyMixed = UrgiisRunCursor.checkpoint(
+      {
+        ...started,
+        active: [
+          {
+            code: httpYard.code,
+            cursor: UrgiisRunCursor.begin(started, httpYard),
+          },
+          { code: boat1.code, cursor: UrgiisRunCursor.begin(started, boat1) },
+          { code: boat2.code, cursor: UrgiisRunCursor.begin(started, boat2) },
+        ],
+      },
+      list,
+    );
+    const wire = UrgiisRunCursor.serialize(legacyMixed, list);
+    const parsed = UrgiisRunCursor.fromWire(wire, list);
+    expect(parsed.phase).toBe("crawling");
+    if (parsed.phase !== "crawling") throw new Error("Expected crawling");
+    expect(parsed.active.map((a) => a.code)).toEqual([
+      "http-legacy",
+      "boat-legacy-1",
+      "boat-legacy-2",
+    ]);
+
+    const resumed = await crawl({
+      tenants: list,
+      now: boatZeroOffsetNow,
+      resume: parsed,
+    });
+    expect(resumed.cursor.phase).toBe("complete");
+    expect(resumed.cursor.completed).toEqual([
+      { code: "http-legacy", accepted: 4 },
+      { code: "boat-legacy-1", accepted: 4 },
+      { code: "boat-legacy-2", accepted: 4 },
+    ]);
+  });
+
+  test("UrgiisRunCursor accepts 6-yard and 8-yard Boat checkpoints in Boat mode (activeBoatTenants = 3) without discarding progress", async () => {
+    const boats = Array.from({ length: 8 }, (_, i) =>
+      makeBoatTenant(`rollback-${i + 1}`),
+    );
+    for (const activeCount of [6, 8]) {
+      const initial = UrgiisRunCursor.initial(boats);
+      if (initial.phase === "complete") throw new Error("Expected crawling");
+      const started = {
+        ...initial,
+        startedAt: boatZeroOffsetNow,
+        asOf: boatZeroOffsetNow,
+        runKind: "cold" as const,
+      };
+      const wideCheckpoint = UrgiisRunCursor.checkpoint(
+        {
+          ...started,
+          active: boats.slice(0, activeCount).map((tenant) => ({
+            code: tenant.code,
+            cursor: UrgiisRunCursor.begin(started, tenant),
+          })),
+        },
+        boats,
+      );
+      const wire = UrgiisRunCursor.serialize(wideCheckpoint, boats);
+      const parsed = UrgiisRunCursor.fromWire(wire, boats);
+      if (parsed.phase !== "crawling") throw new Error("Expected crawling");
+      expect(parsed.active).toHaveLength(activeCount);
+
+      // Resume in Boat fallback mode (3 concurrent Boat tenants): only 3 read
+      // per chunk, while the remaining active checkpoints stay preserved until
+      // all 8 complete.
+      const chunkInBoatMode = await Effect.runPromise(
+        streamUrgiisRun({
+          tenants: boats,
+          startCursor: parsed,
+          now: boatZeroOffsetNow,
+          maxPages: 3,
+          activeBoatTenants: urgiisActiveBoatTenants("boat"),
+          readPage: page,
+          onBatch: () => Effect.void,
+        }),
+      );
+      if (chunkInBoatMode.cursor.phase === "complete") {
+        throw new Error("Expected crawling cursor after one chunk");
+      }
+      const advanced = chunkInBoatMode.cursor.active.filter(
+        (a) => a.cursor.requests > 0,
+      );
+      expect(advanced.length).toBeLessThanOrEqual(3);
+      expect(chunkInBoatMode.cursor.active).toHaveLength(activeCount);
+    }
   });
 
   test("Boat reader skips duplicate trailing client pacing sleep after each page", async () => {
