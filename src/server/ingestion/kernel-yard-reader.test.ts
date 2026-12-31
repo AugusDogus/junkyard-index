@@ -277,13 +277,29 @@ test("bad-boot cap bounds fresh-browser replacements per UTC day and genuine per
       .filter(({ id }) => id.startsWith("kernel-yards:replaced:")),
   ).toEqual([]);
 
-  // A 4th bad fresh browser on the same UTC day exceeds the bad-boot cap and
-  // stops cleanly instead of looping infinitely.
-  const fourth = kernel([STUCK]);
+  // A 4th bad fresh browser on the same UTC day falls through to the host's
+  // one per-host replacement, retiring the dead browser and recovering.
+  const fourth = kernel([STUCK, OPEN, PAGE]);
+  const fourthReader = container(fourth, { ledger }).chunk();
+  expect((await read(fourthReader, "same-first.test")).status).toBe(200);
+  await fourthReader.settle();
+  await fourthReader.release();
+  expect(fourth.created()).toBe(2);
+  expect(
+    ledger
+      .recordedEntries()
+      .filter(({ id }) =>
+        id.startsWith("kernel-yards:replaced:same-first.test:"),
+      ),
+  ).toHaveLength(1);
+
+  // A 5th bad fresh browser on the same UTC day has spent both the daily
+  // bad-boot cap and the host's per-host replacement, so it stops cleanly.
+  const fifth = kernel([STUCK]);
   await expect(
-    read(container(fourth, { ledger }).chunk(), "same-first.test"),
+    read(container(fifth, { ledger }).chunk(), "same-first.test"),
   ).rejects.toBeInstanceOf(YardReaderStopped);
-  expect(fourth.created()).toBe(1);
+  expect(fifth.created()).toBe(1);
   expect(
     ledger
       .recordedEntries()
@@ -291,6 +307,129 @@ test("bad-boot cap bounds fresh-browser replacements per UTC day and genuine per
         id.startsWith("kernel-yards:stopped:same-first.test:"),
       ),
   ).toHaveLength(1);
+});
+
+test("when the daily bad-boot cap is already spent, a bad fresh browser falls through to per-host replaced, retires b1, and all 8 queued yards recover on b2", async () => {
+  const ledger = KernelUsageStoreContext.inMemory(
+    [1, 2, 3].map((n) => ({
+      id: `kernel-yards:bad-boot:2026-12-31:${n}`,
+      source: "urgiis",
+      mode: "headful" as const,
+      startedAt: DAY,
+      endedAt: DAY,
+    })),
+  );
+  let browsers = 0;
+  const openCallsByBrowser = new Map<string, string[]>();
+  const deleted: string[] = [];
+  const fetch = async (input: string, init: RequestInit) => {
+    const path = new URL(input).pathname;
+    if (init.method === "DELETE") {
+      deleted.push(path.split("/")[2] ?? "");
+      return new Response(null, { status: 204 });
+    }
+    if (path === "/browsers") {
+      return Response.json({
+        session_id: `b${++browsers}`,
+        cdp_ws_url: "wss://kernel.test/",
+      });
+    }
+    const browserId = path.split("/")[2] ?? "";
+    const body: unknown = JSON.parse(String(init.body));
+    const code = String(Object(body).code);
+    const tab = String(Object(body).executor);
+    if (code.includes("page.goto(")) {
+      const list = openCallsByBrowser.get(browserId) ?? [];
+      list.push(tab);
+      openCallsByBrowser.set(browserId, list);
+      await Promise.resolve();
+      return Response.json({
+        success: true,
+        result: browserId === "b1" ? STUCK : OPEN,
+      });
+    }
+    return Response.json({ success: true, result: PAGE });
+  };
+  const reader = kernelYardReader(
+    { apiKey: "secret-key", ledger, spent: async () => null },
+    {
+      state: KernelYardState.create(),
+      fetch,
+      now: () => DAY,
+      sleep: async () => {},
+      log: () => {},
+    },
+  );
+  const hosts = Array.from({ length: 8 }, (_, i) => `yard-${i + 1}.test`);
+  const results = await Promise.all(hosts.map((host) => read(reader, host)));
+  expect(results.every((page) => page.status === 200)).toBe(true);
+  expect(browsers).toBe(2);
+  expect(openCallsByBrowser.get("b1")).toEqual(["yard-1-test"]);
+  expect(openCallsByBrowser.get("b2")).toHaveLength(8);
+  expect(deleted).toContain("b1");
+  expect(
+    ledger
+      .recordedEntries()
+      .filter(({ id }) => id.startsWith("kernel-yards:replaced:")),
+  ).toHaveLength(1);
+  expect(
+    ledger
+      .recordedEntries()
+      .filter(({ id }) => id.startsWith("kernel-yards:replaced:yard-1.test:")),
+  ).toHaveLength(1);
+  expect(
+    ledger
+      .recordedEntries()
+      .filter(({ id }) => id.startsWith("kernel-yards:bad-boot:2026-12-31:")),
+  ).toEqual([]);
+  expect(
+    (await ledger.listSince("urgiis", DAY)).filter(({ id }) =>
+      id.startsWith("kernel-yards:bad-boot:2026-12-31:"),
+    ),
+  ).toHaveLength(3);
+  expect(
+    ledger
+      .recordedEntries()
+      .filter(({ id }) => id.startsWith("kernel-yards:stopped:")),
+  ).toEqual([]);
+  await reader.settle();
+  await reader.release();
+});
+
+test("an abort that fires during ledger reads defers cleanly without spinning up a browser", async () => {
+  const controller = new AbortController();
+  const baseLedger = KernelUsageStoreContext.inMemory();
+  const server = kernel([]);
+  const reader = kernelYardReader(
+    {
+      apiKey: "secret-key",
+      ledger: {
+        ...baseLedger,
+        listSince: async (source, sinceMs) => {
+          const rows = await baseLedger.listSince(source, sinceMs);
+          controller.abort(new DOMException("chunk ended", "AbortError"));
+          return rows;
+        },
+      },
+      spent: async () => null,
+    },
+    {
+      state: KernelYardState.create(),
+      fetch: server.fetch,
+      now: () => DAY,
+      sleep: async () => {},
+      log: () => {},
+    },
+  );
+  const error = await reader
+    .read("https://yard.test/parts/FORD", "https://yard.test/parts/makes/", {
+      signal: controller.signal,
+      timeoutMs: 40_000,
+      pacingMs: 0,
+    })
+    .catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(YardReaderDeferred);
+  expect(server.calls).toEqual([]);
 });
 
 test("two expired pages racing outside openTurn only spend one per-host replacement marker", async () => {

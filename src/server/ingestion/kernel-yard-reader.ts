@@ -104,7 +104,7 @@ const MAX_EXPIRED = 3;
 /** Opens of a yard that may fail in a row in one browser. */
 const MAX_FAILED_OPENS = 4;
 /** Fresh browsers that may fail before opening any yard in one UTC day before
- * further fresh-boot failures stop the yard cleanly instead of looping. */
+ * further fresh-boot failures fall back to per-host replacement accounting. */
 const MAX_BAD_BOOTS = 3;
 /** How long yards wait while Kernel has no room for a browser, and how often it
  * is asked. URG publishes as one run, and the Worker drops a run's progress
@@ -414,7 +414,10 @@ export function kernelYardReader(
   /** Gives `host` its one new browser of the day, or stops it. A freshly booted
    * browser that failed before opening any yard spends the bounded daily
    * bad-boot allowance instead of `host`'s per-host replacement, unless this
-   * very read already replaced a browser and failed immediately on the next. */
+   * very read already replaced a browser and failed immediately on the next.
+   * Once the daily bad-boot allowance is spent, fresh-boot failures fall
+   * through to `host`'s per-host replacement so the dead browser is retired
+   * and queued yards can recover on the replacement. */
   const replace = async (
     stuck: Browser,
     host: string,
@@ -432,25 +435,20 @@ export function kernelYardReader(
       }
       const prefix = badBootPrefix();
       const badBoots = rows.filter(({ id }) => id.startsWith(prefix)).length;
-      if (badBoots >= MAX_BAD_BOOTS) {
-        await mark(marker("stopped", host));
-        throw new YardReaderStopped(
-          host,
-          `${reason}, after ${MAX_BAD_BOOTS} fresh browsers failed before opening any yard today`,
+      if (badBoots < MAX_BAD_BOOTS) {
+        await mark(prefix);
+        log(
+          JSON.stringify({
+            event: "kernel_yard_browser_replaced",
+            host,
+            reason,
+            badBoot: true,
+            badBoots: badBoots + 1,
+          }),
         );
+        retire(stuck);
+        return;
       }
-      await mark(prefix);
-      log(
-        JSON.stringify({
-          event: "kernel_yard_browser_replaced",
-          host,
-          reason,
-          badBoot: true,
-          badBoots: badBoots + 1,
-        }),
-      );
-      retire(stuck);
-      return;
     }
     if (rows.some(({ id }) => id.startsWith(marker("replaced", host)))) {
       await mark(marker("stopped", host));
@@ -673,6 +671,9 @@ export function kernelYardReader(
       );
     const refused = await (allowed ??= config.spent(new Date(now())));
     if (refused !== null) throw new YardReaderStopped(host, refused);
+    if (signal.aborted) {
+      throw new YardReaderDeferred(host, abortReason(signal));
+    }
     let replacedHere = false;
     for (;;) {
       const browser = await current(host);
