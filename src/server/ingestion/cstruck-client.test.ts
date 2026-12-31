@@ -48,7 +48,7 @@ test("HTTP allowlist rejects foreign suppliers, inquiries, SortBy and unsupporte
 });
 
 test.each([200, 403, 429])(
-  "all three HTP sources share one serial gate and four completed seconds after HTTP %i",
+  "all three HTP sources share one serial gate and 1.5 completed seconds after HTTP %i",
   async (status) => {
     const fetcher = spyOn(globalThis, "fetch").mockImplementation(
       Object.assign(
@@ -72,13 +72,13 @@ test.each([200, 403, 429])(
           const third = yield* Effect.fork(
             Effect.either(fetchHtpPage(htpStoreUrl(HTP_SUPPLIERS[0]))),
           );
-          yield* TestClock.adjust("3999 millis");
+          yield* TestClock.adjust("1499 millis");
           expect(fetcher).toHaveBeenCalledTimes(1);
           yield* TestClock.adjust("1 millis");
           expect(fetcher).toHaveBeenCalledTimes(2);
-          yield* TestClock.adjust("4 seconds");
+          yield* TestClock.adjust("1500 millis");
           expect(fetcher).toHaveBeenCalledTimes(3);
-          yield* TestClock.adjust("4 seconds");
+          yield* TestClock.adjust("1500 millis");
           const results = [
             yield* Fiber.join(first),
             yield* Fiber.join(second),
@@ -114,7 +114,7 @@ test.each([
           const fiber = yield* Effect.fork(
             Effect.either(fetchCstruckPage(CSTRUCK_STORE)),
           );
-          yield* TestClock.adjust("4 seconds");
+          yield* TestClock.adjust("1500 millis");
           const result = yield* Fiber.join(fiber);
           expect(result._tag).toBe("Left");
           expect(fetcher).toHaveBeenCalledTimes(1);
@@ -155,7 +155,7 @@ test("only HTP replaces stray windows-1252 bytes; Dutcher and C&S stay strict", 
         const htp = yield* Effect.fork(
           Effect.either(fetchHtpPage(htpStoreUrl(HTP_SUPPLIERS[0]))),
         );
-        yield* TestClock.adjust("12 seconds");
+        yield* TestClock.adjust("4500 millis");
         expect((yield* Fiber.join(cstruck))._tag).toBe("Left");
         expect((yield* Fiber.join(dutchers))._tag).toBe("Left");
         const result = yield* Fiber.join(htp);
@@ -184,7 +184,7 @@ test.each([1, 2, 80])(
           const fiber = yield* Effect.fork(
             fetchCstruckPage(htpListingUrl(CSTRUCK_STORE_REF, page)),
           );
-          yield* TestClock.adjust("4 seconds");
+          yield* TestClock.adjust("1500 millis");
           expect(yield* Fiber.join(fiber)).toContain("C&S Truck Sales");
           expect(fetcher).toHaveBeenCalledTimes(1);
         }).pipe(Effect.provide(TestContext.TestContext)),
@@ -246,7 +246,7 @@ describe("HeavyTruckParts family HTTP 200 Client Challenge classification", () =
           const dutchersScope = yield* Effect.fork(
             Effect.either(fetchDutchersPage(DUTCHERS_SCOPE, pass)),
           );
-          yield* TestClock.adjust("16 seconds");
+          yield* TestClock.adjust("6 seconds");
           return [
             yield* Fiber.join(htp),
             yield* Fiber.join(cstruck),
@@ -295,7 +295,7 @@ describe("HeavyTruckParts family HTTP 200 Client Challenge classification", () =
           const fiber = yield* Effect.fork(
             Effect.either(fetchCstruckPage(CSTRUCK_STORE)),
           );
-          yield* TestClock.adjust("4 seconds");
+          yield* TestClock.adjust("1500 millis");
           return yield* Fiber.join(fiber);
         }).pipe(Effect.provide(TestContext.TestContext)),
       );
@@ -326,7 +326,7 @@ describe("HeavyTruckParts family HTTP 200 Client Challenge classification", () =
       const html = await Effect.runPromise(
         Effect.gen(function* () {
           const fiber = yield* Effect.fork(fetchCstruckPage(CSTRUCK_STORE));
-          yield* TestClock.adjust("4 seconds");
+          yield* TestClock.adjust("1500 millis");
           return yield* Fiber.join(fiber);
         }).pipe(Effect.provide(TestContext.TestContext)),
       );

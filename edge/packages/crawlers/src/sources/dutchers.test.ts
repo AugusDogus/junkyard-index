@@ -42,7 +42,7 @@ function rec(url: string, bodyText: string): RecordedPageEntry {
 describe("Dutcher's source module", () => {
   test("verifies dutchersinc.com scope page and holds yard if retail/rebuild scope changes", async () => {
     expect(DUTCHERS_SOURCE.site.sharedOriginGroup).toBe("heavytruckparts");
-    expect(DUTCHERS_SOURCE.site.limits?.spacingMs?.value).toBe(4_000);
+    expect(DUTCHERS_SOURCE.site.limits?.spacingMs?.value).toBe(1_500);
 
     const changedScope = VALID_SCOPE_HTML.replace("FOR SALE. $95,000", "SOLD OUT");
 

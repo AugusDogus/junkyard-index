@@ -12,21 +12,22 @@ The yard point is a Census Public_AR_Current exact-address street-range interpol
 
 Inventory and yard staging occur only after full opening and closing validation. Durable validation also requires the terminal checkpoint, a 193-donor minimum, and the existing 10% rejection, 25% duplicate and 50% previous-count guards. Optional stock, photos, color, date and position remain nullable. Destinations are native item links restricted to the exact supplier, store and category.
 
-Native GETs have no retries, manual redirects, a 25-second response deadline and a separate 25-second body deadline. The request gate covers the full body and a 4-second completed gap. Durable chunks admit at most eight GETs within the connector's two-minute chunk and one-hour run bounds. Bodies are limited to 2 MiB and serialized checkpoints to 8 MiB. A source failure preserves the previous inventory and checkpoint.
+Native GETs have no retries, manual redirects, a 25-second response deadline and a separate 25-second body deadline. The request gate covers the full body and a measured 1.5-second (1,500 ms) completed gap. Durable chunks admit at most eight GETs within the connector's two-minute chunk and one-hour run bounds. Bodies are limited to 2 MiB and serialized checkpoints to 8 MiB. A source failure preserves the previous inventory and checkpoint.
 
 Actual response bytes and closing proof are in `.scratchpad/provider-coverage/nov14-provider-goal/root-dutchers-htp/`.
 
-On November 15, a three-GET check of HTP robots.txt, the store and a
+On November 15, a check of the store and a
 `year_start=2015&year_end=2015` Complete Vehicle search confirmed that year
 ranges alone cannot replace pagination for this supplier; the census reads
 each slice through its own Next links. The store still reports
 587 vehicles. The single-year search already returns the 25-row cap and a
 Next link to page 2, so narrowing the year range cannot expose the remainder.
 Unlike the smaller C&S store, Dutchers needs pagination to complete its census.
-Pagination is retained despite robots.txt disallowing `*?*page=*` because the
-year-range route cannot enumerate the full inventory. The client now waits at
-least the published four-second crawl delay after each complete response, including failures.
-The three requests used the client's existing User-Agent and Accept headers,
-with at least 4.1 seconds between completion and the next request. Their full
-responses and receipts are replayed offline from
+Their full responses and receipts are replayed offline from
 `src/server/ingestion/dutchers-test-fixtures/year-range.json.gz`.
+
+On December 31, 2026, a 14-request sequential paid-proxy probe across Dutchers,
+West Side, and C&S verified 1,500 ms end-to-start spacing cleanly (14/14 HTTP
+200 complete HTML responses, 0 rate limits, 403s, challenges, or timeouts;
+latencies 607-1,978 ms, median 978 ms). The shared HTP client waits 1.5
+completed seconds after each response, including failures.

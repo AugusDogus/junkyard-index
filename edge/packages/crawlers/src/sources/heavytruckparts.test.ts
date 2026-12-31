@@ -49,10 +49,10 @@ function rec(url: string, bodyText: string): RecordedPageEntry {
 }
 
 describe("HeavyTruckParts source module", () => {
-  test("declares all 5 full-service yards with shared origin group and 4s spacing", () => {
+  test("declares all 5 full-service yards with shared origin group and 1.5s spacing", () => {
     expect(HEAVYTRUCKPARTS_SOURCE.source).toBe("heavytruckparts");
     expect(HEAVYTRUCKPARTS_SOURCE.site.sharedOriginGroup).toBe("heavytruckparts");
-    expect(HEAVYTRUCKPARTS_SOURCE.site.limits?.spacingMs?.value).toBe(4_000);
+    expect(HEAVYTRUCKPARTS_SOURCE.site.limits?.spacingMs?.value).toBe(1_500);
     expect(HEAVYTRUCKPARTS_SOURCE.yards.kind).toBe("static");
 
     if (HEAVYTRUCKPARTS_SOURCE.yards.kind !== "static") return;

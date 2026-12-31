@@ -3,7 +3,10 @@ import {
   readBoundedResponseText,
   type ResponseTextDecoding,
 } from "./ipullupull-response-text";
-import { heavyTruckPartsHostSlot } from "./heavytruckparts-host-slot";
+import {
+  HEAVYTRUCKPARTS_REQUEST_GAP_MS,
+  heavyTruckPartsHostSlot,
+} from "./heavytruckparts-host-slot";
 import {
   HeavyTruckPartsChallengeError,
   isHeavyTruckPartsChallengeHtml,
@@ -127,7 +130,7 @@ export function fetchHeavyTruckPartsPage(
         });
       }).pipe(
         // Keep the deployed host lease through the body and completed gap.
-        Effect.ensuring(Effect.sleep("4 seconds")),
+        Effect.ensuring(Effect.sleep(HEAVYTRUCKPARTS_REQUEST_GAP_MS)),
         Effect.mapError((cause) =>
           cause instanceof Error ? cause : new Error(String(cause)),
         ),

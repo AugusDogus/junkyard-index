@@ -926,7 +926,7 @@ describe("HeavyTruckParts platform", () => {
     expect(res.vehicles[0]?.vehicle.vin).toBe(cardV2.vin);
   });
 
-  test("honors strict 4,000 ms end-to-start spacing on HTP after a 3s response and across chunk boundaries", async () => {
+  test("honors strict 1,500 ms end-to-start spacing on HTP after a 3s response and across chunk boundaries", async () => {
     const supplier = makeTestSupplier();
 
     const baseSource = createHeavyTruckPartsSource({
@@ -953,7 +953,7 @@ describe("HeavyTruckParts platform", () => {
             ...baseSource.site.limits,
             maxPagesPerChunk: documentedOverride(
               chunkSize,
-              "Verify 4s end-to-start spacing across chunk boundaries.",
+              "Verify 1.5s end-to-start spacing across chunk boundaries.",
             ),
           },
         },
@@ -1019,7 +1019,7 @@ describe("HeavyTruckParts platform", () => {
         const nextStart = startTimes[i];
 
         if (prevFinish !== undefined && nextStart !== undefined) {
-          expect(nextStart - prevFinish).toBeGreaterThanOrEqual(4_000);
+          expect(nextStart - prevFinish).toBe(1_500);
         }
       }
     }

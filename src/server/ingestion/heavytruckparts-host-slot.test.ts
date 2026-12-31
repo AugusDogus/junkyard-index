@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Effect, Fiber, TestClock, TestContext } from "effect";
 import {
+  HEAVYTRUCKPARTS_REQUEST_GAP_MS,
   heavyTruckPartsHostSlot,
   withHeavyTruckPartsHostSlot,
   type HeavyTruckPartsHostStore,
@@ -70,7 +71,7 @@ test.each([false, true])(
         yield* Effect.sleep("2 seconds"); // Simulate reading the complete body.
         if (fail) return yield* Effect.fail(new Error("HTTP 429"));
         return name;
-      }).pipe(Effect.ensuring(Effect.sleep("4 seconds")));
+      }).pipe(Effect.ensuring(Effect.sleep(HEAVYTRUCKPARTS_REQUEST_GAP_MS)));
     // Separate wrappers, no shared in-process semaphore, one atomic store.
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -82,11 +83,11 @@ test.each([false, true])(
             withHeavyTruckPartsHostSlot(store, request("heavytruckparts")),
           ),
         );
-        yield* TestClock.adjust("5999 millis");
+        yield* TestClock.adjust("3499 millis");
         expect(starts).toEqual(["cstruck"]);
-        yield* TestClock.adjust("2001 millis");
+        yield* TestClock.adjust("1001 millis");
         expect(starts).toEqual(["cstruck", "heavytruckparts"]);
-        yield* TestClock.adjust("6 seconds");
+        yield* TestClock.adjust("3500 millis");
         expect((yield* Fiber.join(first))._tag).toBe(fail ? "Left" : "Right");
         expect((yield* Fiber.join(second))._tag).toBe(fail ? "Left" : "Right");
       }).pipe(Effect.provide(TestContext.TestContext)),
@@ -146,7 +147,9 @@ test("the request deadline releases the lease only after its completed gap", asy
         Effect.either(
           withHeavyTruckPartsHostSlot(
             store,
-            Effect.never.pipe(Effect.ensuring(Effect.sleep("4 seconds"))),
+            Effect.never.pipe(
+              Effect.ensuring(Effect.sleep(HEAVYTRUCKPARTS_REQUEST_GAP_MS)),
+            ),
           ),
         ),
       );
@@ -154,7 +157,7 @@ test("the request deadline releases the lease only after its completed gap", asy
       expect(
         yield* Effect.promise(() => store.reserve("other", 90_000)),
       ).toEqual(HostReservation.queued(0, 0));
-      yield* TestClock.adjust("4 seconds");
+      yield* TestClock.adjust("1500 millis");
       expect((yield* Fiber.join(fiber))._tag).toBe("Left");
       expect(
         yield* Effect.promise(() => store.reserve("other", 90_000)),
@@ -186,12 +189,14 @@ test("interruption retains the reservation until the completed gap then releases
       const first = yield* Effect.fork(
         withHeavyTruckPartsHostSlot(
           store,
-          Effect.never.pipe(Effect.ensuring(Effect.sleep("4 seconds"))),
+          Effect.never.pipe(
+            Effect.ensuring(Effect.sleep(HEAVYTRUCKPARTS_REQUEST_GAP_MS)),
+          ),
         ),
       );
       yield* TestClock.adjust("1 millis");
       const interrupted = yield* Effect.fork(Fiber.interrupt(first));
-      yield* TestClock.adjust("3999 millis");
+      yield* TestClock.adjust("1499 millis");
       expect(
         yield* Effect.promise(() => store.reserve("other", 90_000)),
       ).toEqual(HostReservation.queued(0, 0));

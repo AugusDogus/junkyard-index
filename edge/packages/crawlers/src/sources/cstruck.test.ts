@@ -74,6 +74,7 @@ function csCard(
 describe("C&S Truck Sales source module", () => {
   test("quarantines verified mismatch VIN 3C63RRGL9LG210160 and TRAILER rows while accepting 19+ valid trucks", async () => {
     expect(CSTRUCK_SOURCE.site.sharedOriginGroup).toBe("heavytruckparts");
+    expect(CSTRUCK_SOURCE.site.limits?.spacingMs?.value).toBe(1_500);
 
     // 19 valid trucks (meets initialMinimumCount = 19) + 2 quarantined/rejected rows = 21 total
     const cards: string[] = [

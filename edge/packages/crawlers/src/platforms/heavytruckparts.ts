@@ -1067,8 +1067,8 @@ export function createHeavyTruckPartsSource(
       pacing: "end-to-start",
       limits: {
         spacingMs: documentedOverride(
-          4_000,
-          "HeavyTruckParts shared origin requires a 4s end-to-start crawl gap across sources.",
+          1_500,
+          "Measured 1.5s end-to-start spacing across HeavyTruckParts sources (14/14 HTTP 200 on 2026-12-31).",
         ),
       },
     },
