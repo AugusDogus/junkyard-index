@@ -1,0 +1,144 @@
+import { describe, expect, test } from "bun:test";
+import { compileEmailTemplates } from "./compile.tsx";
+import * as compiled from "./compiled.ts";
+import { escapeHtml, safeHref, safeImageSrc } from "./escape.ts";
+import {
+  factsBlock,
+  linkSegment,
+  neutralCalloutBlock,
+  paragraphBlock,
+  primaryButtonBlock,
+  renderEmailLayout,
+  searchHeaderBlock,
+  strongSegment,
+  textSegment,
+  vehicleCardBlock,
+  warningCalloutBlock,
+} from "./index.ts";
+
+describe("React Email compiled templates", () => {
+  test("compiled.ts stays strictly in sync with primitives.tsx", async () => {
+    const fresh = await compileEmailTemplates();
+
+    expect(fresh).toEqual({
+      shell: [...compiled.shellTemplate],
+      paragraph: [...compiled.paragraphTemplate],
+      paragraphLast: [...compiled.paragraphLastTemplate],
+      mutedLeft: [...compiled.mutedLeftTemplate],
+      mutedCenter: [...compiled.mutedCenterTemplate],
+      mutedCenterItalic: [...compiled.mutedCenterItalicTemplate],
+      footer: [...compiled.footerTemplate],
+      footerSpaced: [...compiled.footerSpacedTemplate],
+      footerBreakAll: [...compiled.footerBreakAllTemplate],
+      factsBox: [...compiled.factsBoxTemplate],
+      factRow: [...compiled.factRowTemplate],
+      factRowLast: [...compiled.factRowLastTemplate],
+      warnCallout: [...compiled.warnCalloutTemplate],
+      neutralCallout: [...compiled.neutralCalloutTemplate],
+      neutralPreCallout: [...compiled.neutralPreCalloutTemplate],
+      neutralLabeledPreCallout: [...compiled.neutralLabeledPreCalloutTemplate],
+      buttonLeft: [...compiled.buttonLeftTemplate],
+      buttonCenter: [...compiled.buttonCenterTemplate],
+      searchHeader: [...compiled.searchHeaderTemplate],
+      vehicleCard: [...compiled.vehicleCardTemplate],
+      vehiclePhoto: [...compiled.vehiclePhotoTemplate],
+      vehiclePhotoFallback: compiled.vehiclePhotoFallbackTemplate,
+      vehicleTitle: [...compiled.vehicleTitleTemplate],
+      vehicleYard: [...compiled.vehicleYardTemplate],
+      vehicleMeta: [...compiled.vehicleMetaTemplate],
+      vehicleMetaSpaced: [...compiled.vehicleMetaSpacedTemplate],
+      vehicleCodeLine: [...compiled.vehicleCodeLineTemplate],
+      vehicleActionLink: [...compiled.vehicleActionLinkTemplate],
+      inlineLink: [...compiled.inlineLinkTemplate],
+      inlineSubtleLink: [...compiled.inlineSubtleLinkTemplate],
+      inlineStrong: [...compiled.inlineStrongTemplate],
+    });
+  });
+
+  test("renders the shared card shell with brand header, preview, blocks, and footer", () => {
+    const html = renderEmailLayout({
+      preview: "Preview snippet",
+      heading: "Your update",
+      blocks: [
+        paragraphBlock([textSegment("Found "), strongSegment("3"), textSegment(" matches.")]),
+        factsBlock([
+          { label: "Price", value: "$60 a year" },
+          { label: "Renews", value: "December 7, 2027" },
+        ]),
+        warningCalloutBlock("Do not renew twice."),
+        primaryButtonBlock("View results", "https://junkyardindex.com/search"),
+      ],
+      footer: [
+        {
+          segments: [
+            textSegment("Manage settings at "),
+            linkSegment("Junkyard Index", "https://junkyardindex.com/settings"),
+            textSegment("."),
+          ],
+        },
+      ],
+    });
+
+    expect(html).toContain("<!DOCTYPE html");
+    expect(html).toContain("https://junkyardindex.com/icon.png");
+    expect(html).toContain("Junkyard Index");
+    expect(html).toContain("Preview snippet");
+    expect(html).toContain("Your update");
+    expect(html).toContain("Price");
+    expect(html).toContain("$60 a year");
+    expect(html).toContain("Do not renew twice.");
+    expect(html).toContain("View results");
+    expect(html).toContain("prefers-color-scheme:dark");
+    expect(html).not.toContain("\u2014");
+  });
+
+  test("escapes XSS payloads in every field and blocks unsafe URLs", () => {
+    const xss = `<script>alert("x" & 'y')</script>`;
+
+    const html = renderEmailLayout({
+      preview: xss,
+      heading: xss,
+      blocks: [
+        paragraphBlock([textSegment(xss), linkSegment(xss, "javascript:alert(1)")]),
+        factsBlock([{ label: xss, value: xss }]),
+        neutralCalloutBlock(xss, { label: xss, preWrap: true }),
+        primaryButtonBlock(xss, "javascript:alert(2)"),
+        searchHeaderBlock(xss, xss),
+        vehicleCardBlock({
+          name: xss,
+          imageUrl: "javascript:alert(3)",
+          yardName: xss,
+          locationLine: xss,
+          rowLine: xss,
+          arrivalLine: xss,
+          color: xss,
+          stockLine: xss,
+          lastCheckedLine: xss,
+          explanation: xss,
+          identifier: { label: "VIN:", value: xss },
+          actionLink: { label: xss, href: "data:text/html,<script>alert(4)</script>" },
+        }),
+      ],
+      footer: [{ segments: [textSegment(xss)] }],
+    });
+
+    expect(html).not.toContain("<script>");
+    expect(html).not.toContain("javascript:");
+    expect(html).not.toContain("data:text/html");
+    expect(html).toContain("&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;");
+    expect(html).toContain("No image");
+
+    expect(escapeHtml(`& < > " '`)).toBe("&amp; &lt; &gt; &quot; &#39;");
+    expect(safeHref("https://junkyardindex.com/a?b=1&c=2")).toBe(
+      "https://junkyardindex.com/a?b=1&amp;c=2",
+    );
+    expect(safeHref("javascript:alert(1)")).toBe("https://junkyardindex.com");
+    expect(safeImageSrc("https://cdn.example.invalid/car.jpg")).toBe(
+      "https://cdn.example.invalid/car.jpg",
+    );
+    expect(safeImageSrc("data:image/png;base64,iVBORw0KGgo=")).toBe(
+      "data:image/png;base64,iVBORw0KGgo=",
+    );
+    expect(safeImageSrc("data:image/svg+xml;base64,PHN2Zz4=")).toBeNull();
+  });
+});

@@ -1,3 +1,9 @@
+import {
+  factsBlock,
+  neutralCalloutBlock,
+  renderEmailLayout,
+  textSegment,
+} from "@junkyard-index/email";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { sendNightmailEmail } from "../infrastructure/nightmail.ts";
@@ -11,15 +17,6 @@ import {
 import { liveFormMailConfig } from "./inbox.ts";
 
 const IdRows = Schema.Array(Schema.Struct({ id: Schema.String.check(Schema.isUUID(4)) }));
-
-function escapeHtml(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
 
 function sanitizeSubject(text: string): string {
   return text
@@ -83,14 +80,27 @@ export const receiveProWaitlist = Effect.fnUntraced(function* (
             `User ID: ${userId ?? "(guest)"}`,
             `Request ID: ${id}`,
           ].join("\n"),
-          html: `<h2>New Pro / Flipper Waitlist Signup</h2>
-<p><strong>Email:</strong> ${escapeHtml(input.email)}</p>
-<p><strong>Role:</strong> ${escapeHtml(input.role)}</p>
-<p><strong>Target price:</strong> ${escapeHtml(input.targetPrice)}</p>
-<p><strong>Top feature:</strong> ${escapeHtml(input.topFeature)}</p>
-<p><strong>Donor focus:</strong> ${escapeHtml(donorFocus ?? "(none)")}</p>
-<p><strong>Source page:</strong> ${escapeHtml(input.sourcePage)}</p>
-<p><strong>User ID:</strong> ${escapeHtml(userId ?? "(guest)")}</p>`,
+          html: renderEmailLayout({
+            preview: `Pro waitlist: ${input.role} (${input.targetPrice})`,
+            heading: "New Pro / Flipper waitlist signup",
+            blocks: [
+              factsBlock([
+                { label: "Email", value: input.email },
+                { label: "Role", value: input.role },
+                { label: "Target price", value: input.targetPrice },
+                { label: "Top feature", value: input.topFeature },
+                { label: "Donor focus", value: donorFocus ?? "(none)" },
+                { label: "Source page", value: input.sourcePage },
+                { label: "User ID", value: userId ?? "(guest)" },
+                { label: "Request ID", value: id },
+              ]),
+            ],
+            footer: [
+              {
+                segments: [textSegment("Reply directly to this email to follow up.")],
+              },
+            ],
+          }),
         },
         transport,
       ).pipe(Effect.ignore);
@@ -167,15 +177,28 @@ export const receivePartPullRequest = Effect.fnUntraced(function* (
             `Notes: ${notes ?? "(none)"}`,
             `Request ID: ${id}`,
           ].join("\n"),
-          html: `<h2>New Part Pull Request</h2>
-<p><strong>Requester:</strong> ${escapeHtml(input.requesterName)} (${escapeHtml(input.requesterEmail)})</p>
-<p><strong>Vehicle:</strong> ${escapeHtml(input.vehicleSummary)}</p>
-<p><strong>Part needed:</strong> ${escapeHtml(input.partNeeded)}</p>
-<p><strong>Destination ZIP:</strong> ${escapeHtml(input.destinationZip)}</p>
-<p><strong>Budget:</strong> ${escapeHtml(input.budgetRange)}</p>
-<p><strong>Delivery:</strong> ${escapeHtml(input.deliveryPreference)}</p>
-<p><strong>Reference VIN:</strong> ${escapeHtml(referenceVin ?? "(none)")}</p>
-<p><strong>Notes:</strong> ${escapeHtml(notes ?? "(none)")}</p>`,
+          html: renderEmailLayout({
+            preview: `Part pull request: ${input.vehicleSummary} (${input.destinationZip})`,
+            heading: "New part pull request",
+            blocks: [
+              factsBlock([
+                { label: "Requester", value: `${input.requesterName} (${input.requesterEmail})` },
+                { label: "Vehicle", value: input.vehicleSummary },
+                { label: "Part needed", value: input.partNeeded },
+                { label: "Destination ZIP", value: input.destinationZip },
+                { label: "Budget", value: input.budgetRange },
+                { label: "Delivery", value: input.deliveryPreference },
+                { label: "Reference VIN", value: referenceVin ?? "(none)" },
+                { label: "Request ID", value: id },
+              ]),
+              ...(notes ? [neutralCalloutBlock(notes, { label: "Notes", preWrap: true })] : []),
+            ],
+            footer: [
+              {
+                segments: [textSegment("Reply directly to this email to follow up.")],
+              },
+            ],
+          }),
         },
         transport,
       ).pipe(Effect.ignore);
@@ -248,14 +271,27 @@ export const receivePullerApplication = Effect.fnUntraced(function* (
             `Specialties: ${specialties ?? "(none)"}`,
             `Request ID: ${id}`,
           ].join("\n"),
-          html: `<h2>New Local Puller Application</h2>
-<p><strong>Name:</strong> ${escapeHtml(input.name)}</p>
-<p><strong>Email:</strong> ${escapeHtml(input.email)}</p>
-<p><strong>Home ZIP:</strong> ${escapeHtml(input.homeZip)}</p>
-<p><strong>Metro area:</strong> ${escapeHtml(input.metroArea)}</p>
-<p><strong>Frequent yards:</strong> ${escapeHtml(input.frequentYards)}</p>
-<p><strong>Can ship:</strong> ${input.canShip ? "Yes" : "No"}</p>
-<p><strong>Specialties:</strong> ${escapeHtml(specialties ?? "(none)")}</p>`,
+          html: renderEmailLayout({
+            preview: `Local puller application: ${input.metroArea} (${input.homeZip})`,
+            heading: "New local puller application",
+            blocks: [
+              factsBlock([
+                { label: "Name", value: input.name },
+                { label: "Email", value: input.email },
+                { label: "Home ZIP", value: input.homeZip },
+                { label: "Metro area", value: input.metroArea },
+                { label: "Frequent yards", value: input.frequentYards },
+                { label: "Can ship", value: input.canShip ? "Yes" : "No" },
+                { label: "Specialties", value: specialties ?? "(none)" },
+                { label: "Request ID", value: id },
+              ]),
+            ],
+            footer: [
+              {
+                segments: [textSegment("Reply directly to this email to follow up.")],
+              },
+            ],
+          }),
         },
         transport,
       ).pipe(Effect.ignore);

@@ -1,3 +1,12 @@
+import {
+  factsBlock,
+  linkSegment,
+  mutedBlock,
+  paragraphBlock,
+  primaryButtonBlock,
+  renderEmailLayout,
+  textSegment,
+} from "@junkyard-index/email";
 import { formatUsd, type DeliveryPreference } from "@junkyard-index/hosted-cloud-web/bounties";
 import { milesBetween } from "@junkyard-index/inventory/distance";
 import { Effect, Option, Schema } from "effect";
@@ -258,10 +267,6 @@ export function matchPullersForBounty(
   return matches.slice(0, maxRecipients);
 }
 
-function escapeHtml(text: string): string {
-  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
-
 export function formatNewBountyPullerAlertEmail(
   bounty: NewBountyAlertTarget,
   match: PullerBountyAlertMatch,
@@ -300,12 +305,15 @@ export function formatNewBountyPullerAlertEmail(
         : `Live matching donors: ${totalMatchingDonors} car${totalMatchingDonors === 1 ? "" : "s"} currently indexed in yards.`
       : `Destination: ${[bounty.destinationCity, bounty.destinationState].filter(Boolean).join(", ") || roughZip(bounty.destinationZip)}.`;
 
+  const introSentence =
+    cause === "posted"
+      ? "A new part request matches your area on Junkyard Index:"
+      : "A buyer changed how their part can be delivered, and the request now matches you on Junkyard Index:";
+
   const lines = [
     `Hi ${match.puller.displayName},`,
     "",
-    cause === "posted"
-      ? "A new part request matches your area on Junkyard Index:"
-      : "A buyer changed how their part can be delivered, and the request now matches you on Junkyard Index:",
+    introSentence,
     `Part: ${bounty.partName}`,
     `Vehicle: ${vehicleLabel}`,
     payoutLine,
@@ -318,9 +326,65 @@ export function formatNewBountyPullerAlertEmail(
 
   const text = lines.join("\n");
 
-  const html = lines
-    .flatMap((line) => (line.length > 0 ? [`<p>${escapeHtml(line)}</p>`] : []))
-    .join("");
+  const payoutFactValue =
+    bounty.shippingCents > 0
+      ? `${netPayoutLabel} + ${formatUsd(bounty.shippingCents)} shipping`
+      : netPayoutLabel;
+
+  const donorFact =
+    totalMatchingDonors > 0
+      ? {
+          label: "Matching donors",
+          value:
+            yardLines.length > 0
+              ? `${totalMatchingDonors} car${totalMatchingDonors === 1 ? "" : "s"} (${yardLines.join("; ")})`
+              : `${totalMatchingDonors} car${totalMatchingDonors === 1 ? "" : "s"} indexed`,
+        }
+      : {
+          label: "Destination",
+          value:
+            [bounty.destinationCity, bounty.destinationState].filter(Boolean).join(", ") ||
+            roughZip(bounty.destinationZip),
+        };
+
+  const html = renderEmailLayout({
+    preview: `${netPayoutLabel} net for ${vehicleLabel} ${bounty.partName}`,
+    heading: cause === "posted" ? "New part request near you" : "Part request updated near you",
+    blocks: [
+      paragraphBlock([
+        textSegment(
+          `Hi ${match.puller.displayName}, ${
+            cause === "posted"
+              ? "a new part request matches your area on Junkyard Index."
+              : "a buyer changed how their part can be delivered, and the request now matches you on Junkyard Index."
+          }`,
+        ),
+      ]),
+      factsBlock([
+        { label: "Part", value: bounty.partName },
+        { label: "Vehicle", value: vehicleLabel },
+        { label: "You earn", value: payoutFactValue },
+        donorFact,
+      ]),
+      mutedBlock([
+        textSegment(
+          bounty.shippingCents > 0
+            ? "Payout is net after the 15% Junkyard Index fee."
+            : "Payout is net after the 15% Junkyard Index fee (local pickup or shipping TBD).",
+        ),
+      ]),
+      primaryButtonBlock("View request", bountyUrl, "left"),
+    ],
+    footer: [
+      {
+        segments: [
+          textSegment("You can pause or update puller alert emails anytime in your "),
+          linkSegment("puller profile", manageUrl),
+          textSegment("."),
+        ],
+      },
+    ],
+  });
 
   return { subject, text, html };
 }

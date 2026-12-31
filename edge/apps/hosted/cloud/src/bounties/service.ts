@@ -1,6 +1,14 @@
 import { storedMatches } from "./request-matches.ts";
 import type { SnapshotReader } from "../yard-snapshots/stored-object.ts";
 import {
+  linkSegment,
+  paragraphBlock,
+  primaryButtonBlock,
+  renderEmailLayout,
+  textSegment,
+  type InlineSegment,
+} from "@junkyard-index/email";
+import {
   formatUsd,
   type BountyBoardState,
   type BountyCommand,
@@ -131,10 +139,54 @@ const RecipientRow = Schema.Struct({
 
 const DmChannel = Schema.Struct({ id: Schema.NonEmptyString });
 
+const BOUNTY_URL_PATTERN = /https:\/\/junkyardindex\.com\/bounties(?:\?[^\s.]+)?/u;
+
+function bountyParagraphSegments(text: string): readonly InlineSegment[] {
+  const match = BOUNTY_URL_PATTERN.exec(text);
+
+  if (!match) return [textSegment(text)];
+
+  const before = text.slice(0, match.index);
+  const after = text.slice(match.index + match[0].length);
+  const segments: InlineSegment[] = [];
+
+  if (before) segments.push(textSegment(before));
+
+  segments.push(linkSegment("Junkyard Index Bounties", match[0]));
+
+  if (after) segments.push(textSegment(after));
+
+  return segments;
+}
+
+function renderBountyNotificationHtml(subject: string, text: string, bountyId: string): string {
+  const match = BOUNTY_URL_PATTERN.exec(text);
+  const bountyUrl = match?.[0] ?? `https://junkyardindex.com/bounties?bounty=${bountyId}`;
+
+  return renderEmailLayout({
+    preview: text,
+    heading: subject,
+    blocks: [
+      paragraphBlock(bountyParagraphSegments(text)),
+      primaryButtonBlock("View bounty", bountyUrl, "left"),
+    ],
+    footer: [
+      {
+        segments: [
+          textSegment(
+            "You're receiving this email because of your activity on Junkyard Index Bounties.",
+          ),
+        ],
+      },
+    ],
+  });
+}
+
 const sendCounterpartyNotification = Effect.fnUntraced(function* (
   userId: string,
   subject: string,
   text: string,
+  bountyId: string,
 ) {
   const mail = yield* liveFormMailConfig;
 
@@ -155,7 +207,7 @@ const sendCounterpartyNotification = Effect.fnUntraced(function* (
     to: [recipient.email],
     subject,
     text,
-    html: `<p>${text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</p>`,
+    html: renderBountyNotificationHtml(subject, text, bountyId),
   }).pipe(Effect.ignore);
 
   const botToken = yield* Config.option(Config.Redacted("DISCORD_BOT_TOKEN"));
@@ -504,6 +556,7 @@ export const executePayoutTransfer = Effect.fnUntraced(function* (
     candidate.pullerUserId,
     `Payout released: ${formatUsd(candidate.amountCents)} for ${candidate.partName}`,
     `Junkyard Index transferred ${formatUsd(candidate.amountCents)} to your connected Stripe Express account for ${candidate.partName}.`,
+    candidate.bountyId,
   );
 
   return { ok: true as const, transferId };
@@ -592,6 +645,7 @@ const recordEscrowPayment = Effect.fnUntraced(function* (
         funded.claimedByUserId,
         `Payment held (${formatUsd(funded.pullerPayoutCents)} net): ${funded.partName}`,
         `The buyer paid for ${funded.make} ${funded.model} (${funded.partName}), and we hold the payment until they confirm delivery. You are cleared to pull the part. Upload your proof photo and see how to get the part to the buyer at https://junkyardindex.com/bounties?bounty=${bountyId}`,
+        bountyId,
       );
     }
   }
@@ -764,6 +818,7 @@ export const executeBountyCommand = Effect.fnUntraced(function* (
         outcome.notifyUserId,
         outcome.notifySubject,
         outcome.notifyText,
+        outcome.id,
       );
     }
 

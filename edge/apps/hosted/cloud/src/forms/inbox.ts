@@ -1,3 +1,9 @@
+import {
+  factsBlock,
+  neutralCalloutBlock,
+  renderEmailLayout,
+  textSegment,
+} from "@junkyard-index/email";
 import { Config, Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { nightmailBaseUrlConfig, sendNightmailEmail } from "../infrastructure/nightmail.ts";
@@ -7,15 +13,6 @@ import { type Contact, normalizedWebsite, type YardRequest } from "./input.ts";
 class FormDeliveryError extends Schema.TaggedError<FormDeliveryError>()("FormDeliveryError", {
   message: Schema.String,
 }) {}
-
-function escapeHtml(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
 
 function sanitizeSubject(text: string): string {
   return text
@@ -72,7 +69,22 @@ export const receiveContact = Effect.fnUntraced(function* (
         replyTo: [input.email],
         subject: `Contact Form: ${sanitizeSubject(input.name)}`,
         text: `Name: ${input.name}\nEmail: ${input.email}\n\nMessage:\n${input.message}`,
-        html: `<h2>New Contact Form Submission</h2><p><strong>Name:</strong> ${escapeHtml(input.name)}</p><p><strong>Email:</strong> ${escapeHtml(input.email)}</p><hr /><p><strong>Message:</strong></p><p style="white-space: pre-wrap;">${escapeHtml(input.message)}</p>`,
+        html: renderEmailLayout({
+          preview: `Contact form from ${input.name}`,
+          heading: "New contact form submission",
+          blocks: [
+            factsBlock([
+              { label: "Name", value: input.name },
+              { label: "Email", value: input.email },
+            ]),
+            neutralCalloutBlock(input.message, { label: "Message", preWrap: true }),
+          ],
+          footer: [
+            {
+              segments: [textSegment("Reply directly to this email to respond.")],
+            },
+          ],
+        }),
       },
       transport,
     ).pipe(Effect.mapError((error) => new FormDeliveryError({ message: error.message })));
@@ -129,7 +141,24 @@ export const receiveYard = Effect.fnUntraced(function* (
           replyTo: input.requesterEmail ? [input.requesterEmail] : undefined,
           subject: `Yard Request: ${sanitizeSubject(input.yardName)}`,
           text: `Yard: ${input.yardName}\nWebsite: ${website ?? "(none)"}\nRequester: ${input.requesterEmail ?? "(none)"}\nUser ID: ${userId ?? "(guest)"}\nRequest ID: ${id}`,
-          html: `<h2>New Yard Request</h2><p><strong>Yard:</strong> ${escapeHtml(input.yardName)}</p><p><strong>Website:</strong> ${escapeHtml(website ?? "(none)")}</p><p><strong>Requester:</strong> ${escapeHtml(input.requesterEmail ?? "(none)")}</p><p><strong>User ID:</strong> ${escapeHtml(userId ?? "(guest)")}</p>`,
+          html: renderEmailLayout({
+            preview: `Yard request: ${input.yardName}`,
+            heading: "New yard request",
+            blocks: [
+              factsBlock([
+                { label: "Yard", value: input.yardName },
+                { label: "Website", value: website ?? "(none)" },
+                { label: "Requester", value: input.requesterEmail ?? "(none)" },
+                { label: "User ID", value: userId ?? "(guest)" },
+                { label: "Request ID", value: id },
+              ]),
+            ],
+            footer: [
+              {
+                segments: [textSegment("Internal owner notification from Junkyard Index.")],
+              },
+            ],
+          }),
         },
         transport,
       ).pipe(Effect.ignore);

@@ -1,4 +1,17 @@
 import { createHmac } from "node:crypto";
+import {
+  linkSegment,
+  mutedBlock,
+  paragraphBlock,
+  primaryButtonBlock,
+  renderEmailLayout,
+  searchHeaderBlock,
+  strongSegment,
+  textSegment,
+  vehicleCardBlock,
+  type EmailFragment,
+  type InlineSegment,
+} from "@junkyard-index/email";
 import { arrivalLabel } from "@junkyard-index/inventory/search-card";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import { YardFreshness, type HiddenYardRef } from "@junkyard-index/inventory/yard-freshness";
@@ -33,6 +46,11 @@ export interface EmailDeliveryContext {
   readonly nearbyBounties?: NearbyBountyEmailHint | null;
 }
 
+interface NearbyBountyRendered {
+  readonly segments: readonly InlineSegment[];
+  readonly text: string;
+}
+
 function formatWholeUsd(cents: number): string {
   const dollars = cents / 100;
 
@@ -44,7 +62,7 @@ function formatWholeUsd(cents: number): string {
 function nearbyBountyLine(
   hint: NearbyBountyEmailHint | null | undefined,
   origin: string,
-): Segment | null {
+): NearbyBountyRendered | null {
   if (!hint || hint.count < 1) return null;
 
   const query = new URLSearchParams();
@@ -66,11 +84,10 @@ function nearbyBountyLine(
     const href = `${origin}/bounties?${query.toString()}`;
     const payoutCents = hint.topBounty.pullerPayoutCents ?? hint.topBounty.bountyCents;
     const prefix = `Headed to the yard? ${formatWholeUsd(payoutCents)} puller payout near you (${vehicleLabel}) · `;
-    const anchor = link("View bounty", href);
 
     return {
-      html: `<p style="margin:12px 0 8px;font-size:13px;color:#4b5563">${esc(prefix)}${anchor.html}</p>`,
-      text: `${prefix}${anchor.text}`,
+      segments: [textSegment(prefix), linkSegment("View bounty", href)],
+      text: `${prefix}View bounty ${href}`,
     };
   }
 
@@ -83,11 +100,10 @@ function nearbyBountyLine(
   const href = `${origin}/bounties${qs ? `?${qs}` : ""}`;
   const maxPayoutCents = hint.maxPullerPayoutCents ?? hint.maxBountyCents;
   const prefix = `Headed to the yard? ${hint.count} open pulls near you (up to ${formatWholeUsd(maxPayoutCents)} puller payout) · `;
-  const anchor = link("View bounties", href);
 
   return {
-    html: `<p style="margin:12px 0 8px;font-size:13px;color:#4b5563">${esc(prefix)}${anchor.html}</p>`,
-    text: `${prefix}${anchor.text}`,
+    segments: [textSegment(prefix), linkSegment("View bounties", href)],
+    text: `${prefix}View bounties ${href}`,
   };
 }
 
@@ -122,96 +138,96 @@ function unsubscribe(
   return context.origin + path + "?id=" + encodeURIComponent(id) + "&token=" + token;
 }
 
-const esc = (v: string) =>
-  v
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-
 const cars = (n: number) => (n === 1 ? "vehicle" : "vehicles");
 const searches = (n: number) => (n === 1 ? "saved search" : "saved searches");
 
-type Segment = { html: string; text: string };
+function vehicleTitle(v: RenderVehicle): string {
+  const trim = v.trim?.trim() ?? "";
+  const base = `${v.year} ${v.make} ${v.model}`;
 
-function words(text: string): Segment {
-  return { html: esc(text), text };
+  return trim ? `${base} ${trim}` : base;
 }
 
-function link(label: string, href: string): Segment {
-  return {
-    html:
-      '<a style="color:#111827;text-decoration:underline" href="' +
-      esc(href) +
-      '">' +
-      esc(label) +
-      "</a>",
-    text: label + " " + href,
-  };
-}
-
-function paragraph(...parts: readonly Segment[]): Segment {
-  return {
-    html: '<p style="margin:4px 0">' + parts.map((p) => p.html).join("") + "</p>",
-    text: parts.map((p) => p.text).join(""),
-  };
-}
-
-function heading(text: string, level: 1 | 2): Segment {
-  const tag = "h" + level;
-
-  return { html: "<" + tag + ">" + esc(text) + "</" + tag + ">", text: text.toUpperCase() };
-}
-
-function vehicleLines(
+function vehicleBlockAndText(
   v: RenderVehicle,
   hidden: readonly IngestionSource[],
   hiddenYards: readonly HiddenYardRef[] = [],
-): Segment[] {
-  const name = v.year + " " + v.make + " " + v.model;
+) {
+  const baseName = `${v.year} ${v.make} ${v.model}`;
+  const displayName = vehicleTitle(v);
   const dest = destination(v, hidden, hiddenYards);
-
-  const out = v.imageUrl
-    ? [
-        {
-          html:
-            '<img src="' + esc(v.imageUrl) + '" width="90" height="68" alt="' + esc(name) + '"/>',
-          text: "",
-        },
-      ]
-    : [paragraph(words("No image"))];
-
-  out.push(paragraph(words(name)));
-
-  if (v.color) out.push(paragraph(words(v.color)));
-  out.push(
-    paragraph(words(v.locationName)),
-    paragraph(words(v.locationCity + ", " + v.stateAbbr)),
-    paragraph(words("Available: " + arrivalLabel(v.arrivalDate))),
-  );
-
-  if (v.yardConfirmedAt !== undefined)
-    out.push(paragraph(words(YardFreshness.formatLastChecked(v.yardConfirmedAt))));
-
-  if (v.row) out.push(paragraph(words("Row " + v.row + (v.space ? ", Space " + v.space : ""))));
-
+  const arrivalText = "Available: " + arrivalLabel(v.arrivalDate);
+  const rowText = v.row ? "Row " + v.row + (v.space ? ", Space " + v.space : "") : undefined;
   const stock = v.stockNumber.trim();
+  const stockText = stock ? "Stock: " + stock : undefined;
 
-  if (stock) out.push(paragraph(words("Stock: " + stock)));
+  const lastCheckedText =
+    v.yardConfirmedAt !== undefined
+      ? YardFreshness.formatLastChecked(v.yardConfirmedAt)
+      : undefined;
+
+  const textLines: string[] = [];
+
+  if (!v.imageUrl) textLines.push("No image");
+
+  textLines.push(baseName);
+
+  if (v.color) textLines.push(v.color);
+
+  textLines.push(v.locationName, v.locationCity + ", " + v.stateAbbr, arrivalText);
+
+  if (lastCheckedText) textLines.push(lastCheckedText);
+
+  if (rowText) textLines.push(rowText);
+
+  if (stockText) textLines.push(stockText);
+
+  let identifier: { readonly label: string; readonly value: string } | undefined;
+  let explanation: string | undefined;
 
   if (dest.kind !== "inventory") {
-    out.push(paragraph(words(dest.explanation)));
+    explanation = dest.explanation;
+    textLines.push(dest.explanation);
     const id = vehicleIdentifier(v);
 
-    if (id) out.push(paragraph(words(id.label === "VIN" ? "VIN: " + id.value : id.value)));
+    if (id) {
+      identifier = {
+        label: id.label === "VIN" ? "VIN:" : `${id.label}:`,
+        value: id.value,
+      };
+      textLines.push(id.label === "VIN" ? "VIN: " + id.value : id.value);
+    }
   } else if (dest.explanation) {
-    out.push(paragraph(words(dest.explanation)));
+    explanation = dest.explanation;
+    textLines.push(dest.explanation);
   }
 
-  if (dest.kind !== "unavailable") out.push(paragraph(link(dest.label, dest.href)));
+  let actionLink: { readonly label: string; readonly href: string } | undefined;
 
-  return out;
+  if (dest.kind !== "unavailable") {
+    actionLink = { label: dest.label, href: dest.href };
+    textLines.push(dest.label + " " + dest.href);
+  }
+
+  const locationLine = [v.locationCity, v.stateAbbr].filter(Boolean).join(", ");
+
+  return {
+    block: vehicleCardBlock({
+      name: displayName,
+      imageUrl: v.imageUrl,
+      color: v.color || undefined,
+      yardName: v.locationName,
+      locationLine,
+      rowLine: rowText,
+      arrivalLine: arrivalText,
+      stockLine: stockText,
+      lastCheckedLine: lastCheckedText,
+      explanation,
+      identifier,
+      actionLink,
+    }),
+    textLines,
+  };
 }
 
 export function emailMessage(
@@ -224,6 +240,7 @@ export function emailMessage(
   const first = alerts[0];
 
   if (!first) throw Error("An email digest requires an eligible saved search.");
+
   const previews = alerts.slice(0, 10);
   const limit = Math.max(1, Math.floor(10 / previews.length));
   const count = alerts.reduce((sum, alert) => sum + alert.match.count, 0);
@@ -231,28 +248,51 @@ export function emailMessage(
   const summary =
     count + " new " + cars(count) + " across " + alerts.length + " " + searches(alerts.length);
 
-  const body = [
-    heading("Daily Saved Search Update", 1),
-    paragraph(words("We found " + summary + ".")),
+  const blocks: EmailFragment[] = [
+    paragraphBlock([
+      textSegment("We found "),
+      strongSegment(String(count)),
+      textSegment(" new " + cars(count) + " across "),
+      strongSegment(String(alerts.length)),
+      textSegment(" " + searches(alerts.length) + "."),
+    ]),
   ];
+
+  const textParts: string[] = ["DAILY SAVED SEARCH UPDATE", "We found " + summary + "."];
 
   for (const alert of previews) {
     const vehicles = alert.match.previewVehicles.slice(0, limit);
     const n = alert.match.count;
     const remaining = n - vehicles.length;
+    const subtitle = n + " new " + cars(n) + (alert.query ? ' for "' + alert.query + '"' : "");
+    const alertUnsubscribeUrl = unsubscribe(alert.searchId, "page", context);
 
-    body.push(
-      heading(alert.searchName, 2),
-      paragraph(words(n + " new " + cars(n) + (alert.query ? ' for "' + alert.query + '"' : ""))),
+    blocks.push(searchHeaderBlock(alert.searchName, subtitle));
+    textParts.push(alert.searchName.toUpperCase(), subtitle);
+
+    for (const vehicle of vehicles) {
+      const rendered = vehicleBlockAndText(vehicle, hidden, hiddenYards);
+      blocks.push(rendered.block);
+      textParts.push(...rendered.textLines);
+    }
+
+    if (remaining > 0) {
+      const moreText = "...and " + remaining + " more " + cars(remaining);
+      blocks.push(mutedBlock([textSegment(moreText)], { align: "center", italic: true }));
+      textParts.push(moreText);
+    }
+
+    blocks.push(
+      primaryButtonBlock("View results", alert.searchUrl, "center"),
+      mutedBlock(
+        [linkSegment("Unsubscribe from this alert", alertUnsubscribeUrl, { subtle: true })],
+        { align: "center" },
+      ),
     );
 
-    for (const vehicle of vehicles) body.push(...vehicleLines(vehicle, hidden, hiddenYards));
-
-    if (remaining > 0)
-      body.push(paragraph(words("...and " + remaining + " more " + cars(remaining))));
-    body.push(
-      paragraph(link("View Results", alert.searchUrl)),
-      paragraph(link("Unsubscribe from this alert", unsubscribe(alert.searchId, "page", context))),
+    textParts.push(
+      "View Results " + alert.searchUrl,
+      "Unsubscribe from this alert " + alertUnsubscribeUrl,
     );
   }
 
@@ -260,49 +300,56 @@ export function emailMessage(
 
   if (omitted) {
     const n = count - previews.reduce((sum, alert) => sum + alert.match.count, 0);
-    body.push(
-      paragraph(
-        words(
-          "...and " +
-            omitted +
-            " more " +
-            searches(omitted) +
-            " with " +
-            n +
-            " new " +
-            cars(n) +
-            ". ",
-        ),
-        link("View all saved searches", manage),
-        words("."),
+
+    const omittedPrefix =
+      "...and " + omitted + " more " + searches(omitted) + " with " + n + " new " + cars(n) + ". ";
+
+    blocks.push(
+      mutedBlock(
+        [
+          textSegment(omittedPrefix),
+          linkSegment("View all saved searches", manage),
+          textSegment("."),
+        ],
+        { align: "center" },
       ),
     );
+    textParts.push(omittedPrefix + "View all saved searches " + manage + ".");
   }
 
   const nearbyLine = nearbyBountyLine(context.nearbyBounties, context.origin);
 
-  if (nearbyLine) body.push(nearbyLine);
+  if (nearbyLine) {
+    blocks.push(mutedBlock(nearbyLine.segments, { align: "left" }));
+    textParts.push(nearbyLine.text);
+  }
 
-  body.push(
-    { html: "<hr/>", text: "-".repeat(40) },
-    paragraph(
-      words(
-        "You're receiving this email because you have email alerts enabled for one or more saved searches. ",
-      ),
-      link("Manage your saved searches", manage),
-      words("."),
-    ),
+  textParts.push(
+    "-".repeat(40),
+    "You're receiving this email because you have email alerts enabled for one or more saved searches. Manage your saved searches " +
+      manage +
+      ".",
   );
 
   return {
     subject: "Daily saved search update: " + count + " new " + cars(count),
-    html:
-      '<!DOCTYPE html><html><head><meta charset="utf-8"/></head><body style="background:#f3f4f6;font-family:Arial,sans-serif"><div data-skip-in-text="true" style="display:none">' +
-      esc(summary) +
-      '</div><main style="max-width:600px;background:white;margin:auto;padding:40px 20px">' +
-      body.map((item) => item.html).join("") +
-      "</main></body></html>",
-    text: body.flatMap((item) => (item.text ? [item.text] : [])).join("\n\n"),
+    html: renderEmailLayout({
+      preview: summary,
+      heading: "Daily Saved Search Update",
+      blocks,
+      footer: [
+        {
+          segments: [
+            textSegment(
+              "You're receiving this email because you have email alerts enabled for one or more saved searches. ",
+            ),
+            linkSegment("Manage your saved searches", manage),
+            textSegment("."),
+          ],
+        },
+      ],
+    }),
+    text: textParts.join("\n\n"),
     headers: {
       "List-Unsubscribe":
         "<" +

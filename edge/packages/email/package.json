@@ -1,0 +1,19 @@
+{
+  "name": "@junkyard-index/email",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "compile": "bun src/compile.tsx"
+  },
+  "devDependencies": {
+    "@react-email/components": "1.0.12",
+    "@react-email/render": "2.3.3",
+    "@types/react": "19.3.3",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  }
+}
