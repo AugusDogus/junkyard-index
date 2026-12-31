@@ -95,7 +95,6 @@ export const UPULLITNE_CONFIG: YardConnectProConfig = {
   searchPath: SEARCH_PATH,
   locationParam: "location",
   locationSelectName: "location",
-  photoPolicy: { kind: "yardsmart-active-storage" },
   partsUrl: PRICES_URL,
   pricesUrl: PRICES_URL,
   yards: UPULLITNE_YARD_CONFIGS,
