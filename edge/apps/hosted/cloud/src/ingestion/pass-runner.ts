@@ -341,6 +341,7 @@ export const createOperatorPassCoordinator = (params: {
     readonly day: typeof IngestionDay.Type;
     readonly tenantCode: UrgiisTenantCode;
     readonly runId: string | undefined;
+    readonly pendingRetryTenants: readonly UrgiisTenantCode[];
   }) => Effect.Effect<void>;
   readonly nextId?: (day: typeof IngestionDay.Type, nowMs: number) => string;
 }): Effect.Effect<OperatorPassCoordinator> =>
@@ -371,6 +372,30 @@ export const createOperatorPassCoordinator = (params: {
       readonly day: typeof IngestionDay.Type;
       readonly tenantCode: UrgiisTenantCode;
       readonly runId: string | undefined;
+    };
+
+    type ExhaustedUrgiisRetryEvent = ExhaustedUrgiisRetry & {
+      readonly pendingRetryTenants: readonly UrgiisTenantCode[];
+    };
+
+    const pendingUrgiisRetryTenants = (
+      day: typeof IngestionDay.Type,
+      active: RunningOperatorPass | null,
+      queued: readonly QueuedOperatorPass[],
+    ): readonly UrgiisTenantCode[] => {
+      const pending = new Set<UrgiisTenantCode>();
+
+      if (active?.day === day && active.urgiisRetry !== undefined) {
+        pending.add(active.urgiisRetry.tenantCode);
+      }
+
+      for (const item of queued) {
+        if (item.day === day && item.urgiisRetry !== undefined) {
+          pending.add(item.urgiisRetry.tenantCode);
+        }
+      }
+
+      return [...pending];
     };
 
     const makeUrgiisRetryQueuedPass = (
@@ -485,7 +510,7 @@ export const createOperatorPassCoordinator = (params: {
       });
 
     const notifyExhaustedUrgiisRetry = (
-      exhausted: ExhaustedUrgiisRetry | null,
+      exhausted: ExhaustedUrgiisRetryEvent | null,
     ): Effect.Effect<void> =>
       exhausted !== null && params.onUrgiisRetryExhausted
         ? params.onUrgiisRetryExhausted(exhausted).pipe(Effect.catchCause(() => Effect.void))
@@ -663,7 +688,7 @@ export const createOperatorPassCoordinator = (params: {
       Effect.gen(function* () {
         if (isExecutingLocally) return;
 
-        let interruptedExhausted: ExhaustedUrgiisRetry | null = null;
+        let interruptedExhausted: ExhaustedUrgiisRetryEvent | null = null;
 
         const startedPass = yield* mutex.withPermits(1)(
           Effect.gen(function* () {
@@ -716,7 +741,14 @@ export const createOperatorPassCoordinator = (params: {
               if (recovery.kind === "requeue") {
                 queued = [...queued, recovery.pass];
               } else if (recovery.kind === "exhausted") {
-                interruptedExhausted = recovery.exhausted;
+                interruptedExhausted = {
+                  ...recovery.exhausted,
+                  pendingRetryTenants: pendingUrgiisRetryTenants(
+                    recovery.exhausted.day,
+                    null,
+                    queued,
+                  ),
+                };
               }
             }
 
@@ -1044,7 +1076,18 @@ export const createOperatorPassCoordinator = (params: {
                   yield* params.storage.setAlarm(targetAlarm);
                 }
 
-                yield* notifyExhaustedUrgiisRetry(exhaustedUrgiisRetry);
+                yield* notifyExhaustedUrgiisRetry(
+                  exhaustedUrgiisRetry === null
+                    ? null
+                    : {
+                        ...exhaustedUrgiisRetry,
+                        pendingRetryTenants: pendingUrgiisRetryTenants(
+                          exhaustedUrgiisRetry.day,
+                          nextActive,
+                          nextQueued,
+                        ),
+                      },
+                );
               }),
             ),
           ),

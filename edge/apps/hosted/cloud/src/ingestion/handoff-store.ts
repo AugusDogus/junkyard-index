@@ -938,7 +938,6 @@ export function readRunDiagnostics(
   day: typeof IngestionDay.Type,
   source: IngestionSource,
   runId?: string,
-  options?: { readonly fallbackToLatest?: boolean },
 ) {
   const key =
     runId !== undefined ? diagnosticsRunKey(day, source, runId) : diagnosticsLatestKey(day, source);
@@ -946,15 +945,9 @@ export function readRunDiagnostics(
   return Effect.gen(function* () {
     const object = yield* bucket.get(key);
 
-    if (object) return yield* object.text();
+    if (!object) return null;
 
-    if (runId !== undefined && options?.fallbackToLatest) {
-      const latest = yield* bucket.get(diagnosticsLatestKey(day, source));
-
-      return latest ? yield* latest.text() : null;
-    }
-
-    return null;
+    return yield* object.text();
   }).pipe(Effect.provide(RuntimeContext.phantom));
 }
 

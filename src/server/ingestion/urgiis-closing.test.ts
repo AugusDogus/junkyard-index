@@ -5,6 +5,8 @@ import { urgiisBadgeLimit, urgiisClosingEvidence } from "./urgiis-closing";
 import { urgiisError, type UrgiisError } from "./urgiis-client";
 import { streamUrgiisInventory } from "./urgiis-connector";
 import { UrgiisCursor } from "./urgiis-cursor";
+import { streamUrgiisRun } from "./urgiis-run";
+import { UrgiisRunCursor } from "./urgiis-run-cursor";
 import type { UrgiisEntry } from "./urgiis-traversal";
 import type { UrgiisRecord } from "./urgiis-schema";
 import type { UrgiisTenant } from "./urgiis-tenant";
@@ -398,6 +400,62 @@ async function runCrawl(
     }
     cursor = UrgiisCursor.fromWire(
       UrgiisCursor.serialize(next, tenants),
+      tenants,
+    );
+  }
+  return { cursor, reads, vehicles, warnings, store };
+}
+
+async function runMultiYardCrawl(
+  tenants: readonly UrgiisTenant[],
+  readPage: (
+    url: string,
+    tenant: UrgiisTenant,
+  ) => string | Effect.Effect<string, UrgiisError>,
+  options: {
+    now?: number;
+    previousCursor?: UrgiisCursor;
+    store?: ReturnType<typeof IngestionSnapshotStore.memory>;
+  } = {},
+) {
+  const store = options.store ?? IngestionSnapshotStore.memory();
+  let cursor = UrgiisRunCursor.initial(tenants);
+  const reads: string[] = [];
+  const vehicles: CanonicalVehicle[] = [];
+  const warnings: string[] = [];
+  for (let chunk = 0; cursor.phase !== "complete" && chunk < 400; chunk++) {
+    const result = await Effect.runPromise(
+      streamUrgiisRun({
+        tenants,
+        startCursor: cursor,
+        previousCursor: options.previousCursor,
+        now: options.now ?? Date.UTC(2026, 11, 31, 6, 21, 0),
+        maxPages: 2,
+        loadCensus: async (path) => (await store.load(path)).checkpointState,
+        readPage: (url, current) => {
+          reads.push(url);
+          const reply = readPage(url, current);
+          return typeof reply === "string" ? Effect.succeed(reply) : reply;
+        },
+        onBatch: (batch) =>
+          Effect.sync(() => {
+            vehicles.push(...batch);
+          }),
+      }),
+    );
+    warnings.push(...result.warnings);
+    const statePath = result.checkpointState
+      ? await store.putCheckpointState({
+          runId: "test-run",
+          source: "urgiis",
+          state: result.checkpointState,
+        })
+      : result.cursor.statePath;
+    cursor = UrgiisRunCursor.fromWire(
+      UrgiisRunCursor.serialize(
+        UrgiisRunCursor.parse({ ...result.cursor, statePath }, tenants),
+        tenants,
+      ),
       tenants,
     );
   }
@@ -1156,4 +1214,352 @@ test("regression (500-card cap before repair): menu adding a model while another
   expect(
     reads.filter((u) => new URL(u).pathname === yard.makesPath),
   ).toHaveLength(2);
+});
+
+test("regression (P1-A): removing FIRST make or MIDDLE make skips removed menu cleanly without cursor request accounting error", async () => {
+  const emptyVanishedPage = (yard: UrgiisTenant) =>
+    `<html><head><title>Parts</title></head><body><script>var urgid = '${yard.urgid}';</script>${yard.ownerClaims.join(" ")}<div id="iiscont">No Results Found. Try Browsing Our Parts Or Search Again</div></body></html>`;
+
+  const makeThreeSpecs = (): SyntheticModel[] => [
+    {
+      makeSlug: "ACURA",
+      makeLabel: "ACURA",
+      modelSlug: "ILX",
+      modelLabel: "ILX",
+      count: 3,
+      serialStart: 1,
+      cards: 3,
+    },
+    {
+      makeSlug: "FORD",
+      makeLabel: "FORD",
+      modelSlug: "FOCUS",
+      modelLabel: "FOCUS",
+      count: 4,
+      serialStart: 100,
+      cards: 4,
+    },
+    {
+      makeSlug: "SAAB",
+      makeLabel: "SAAB",
+      modelSlug: "93",
+      modelLabel: "93",
+      count: 2,
+      serialStart: 200,
+      cards: 2,
+    },
+  ];
+
+  // 1. Remove FIRST make (ACURA), leaving FORD and SAAB.
+  {
+    const yard = makeSyntheticTenant("remove-first-make");
+    const openingSpecs = makeThreeSpecs();
+    const afterSpecs = openingSpecs.filter((s) => s.makeSlug !== "ACURA");
+    const before = buildSyntheticPages(yard, openingSpecs);
+    const after = buildSyntheticPages(yard, afterSpecs);
+    let makesReads = 0;
+    const { cursor, reads, vehicles } = await runCrawl([yard], (url) => {
+      const pathname = new URL(url).pathname;
+      if (pathname === yard.makesPath) makesReads++;
+      if (makesReads >= 2 && pathname === "/used-parts/ACURA/ILX") {
+        return emptyVanishedPage(yard);
+      }
+      return (makesReads >= 2 ? after : before).get(pathname) ?? "";
+    });
+    expect(cursor.completed).toEqual([{ code: yard.code, accepted: 6 }]);
+    expect(vehicles).toHaveLength(6);
+    expect(
+      reads.filter((u) => new URL(u).pathname === "/used-parts/ACURA/"),
+    ).toHaveLength(1);
+    expect(
+      reads.filter((u) => new URL(u).pathname === "/used-parts/ACURA/ILX"),
+    ).toHaveLength(2);
+  }
+
+  // 2. Remove MIDDLE make (FORD), leaving ACURA and SAAB.
+  {
+    const yard = makeSyntheticTenant("remove-middle-make");
+    const openingSpecs = makeThreeSpecs();
+    const afterSpecs = openingSpecs.filter((s) => s.makeSlug !== "FORD");
+    const before = buildSyntheticPages(yard, openingSpecs);
+    const after = buildSyntheticPages(yard, afterSpecs);
+    let makesReads = 0;
+    const { cursor, reads, vehicles } = await runCrawl([yard], (url) => {
+      const pathname = new URL(url).pathname;
+      if (pathname === yard.makesPath) makesReads++;
+      if (makesReads >= 2 && pathname === "/used-parts/FORD/FOCUS") {
+        return Effect.fail({
+          ...urgiisError("request " + url, "HTTP 404"),
+          kind: "missing",
+        });
+      }
+      return (makesReads >= 2 ? after : before).get(pathname) ?? "";
+    });
+    expect(cursor.completed).toEqual([{ code: yard.code, accepted: 5 }]);
+    expect(vehicles).toHaveLength(5);
+    expect(
+      reads.filter((u) => new URL(u).pathname === "/used-parts/FORD/"),
+    ).toHaveLength(1);
+    expect(
+      reads.filter((u) => new URL(u).pathname === "/used-parts/FORD/FOCUS"),
+    ).toHaveLength(2);
+  }
+
+  // 3. End-to-end through streamUrgiisRun with drifting yard (removes FIRST + MIDDLE makes) + healthy sibling yard.
+  {
+    const drifting = makeSyntheticTenant("drifting-multi");
+    const healthy = makeSyntheticTenant("healthy-multi");
+    const openingSpecs = makeThreeSpecs();
+    const afterSpecs = openingSpecs.filter((s) => s.makeSlug === "SAAB");
+    const before = buildSyntheticPages(drifting, openingSpecs);
+    const after = buildSyntheticPages(drifting, afterSpecs);
+    const healthyPages = buildSyntheticPages(healthy, [
+      {
+        makeSlug: "HONDA",
+        makeLabel: "HONDA",
+        modelSlug: "CIVIC",
+        modelLabel: "CIVIC",
+        count: 3,
+        serialStart: 500,
+        cards: 3,
+      },
+    ]);
+
+    let driftingMakesReads = 0;
+    const { cursor, reads, vehicles } = await runMultiYardCrawl(
+      [drifting, healthy],
+      (url, current) => {
+        const pathname = new URL(url).pathname;
+        if (current.code === healthy.code)
+          return healthyPages.get(pathname) ?? "";
+        if (pathname === drifting.makesPath) driftingMakesReads++;
+        if (
+          driftingMakesReads >= 2 &&
+          (pathname === "/used-parts/ACURA/ILX" ||
+            pathname === "/used-parts/FORD/FOCUS")
+        ) {
+          return Effect.fail({
+            ...urgiisError("request " + url, "HTTP 404"),
+            kind: "missing",
+          });
+        }
+        return (driftingMakesReads >= 2 ? after : before).get(pathname) ?? "";
+      },
+    );
+
+    expect(cursor.phase).toBe("complete");
+    expect(cursor.completed).toEqual([
+      { code: drifting.code, accepted: 2 },
+      { code: healthy.code, accepted: 3 },
+    ]);
+    expect(vehicles).toHaveLength(5);
+    expect(
+      reads.filter(
+        (u) =>
+          u.startsWith(drifting.origin) &&
+          new URL(u).pathname === "/used-parts/ACURA/",
+      ),
+    ).toHaveLength(1);
+    expect(
+      reads.filter(
+        (u) =>
+          u.startsWith(drifting.origin) &&
+          new URL(u).pathname === "/used-parts/FORD/",
+      ),
+    ).toHaveLength(1);
+  }
+});
+
+test("regression (P1-B): seller-attributed yard (Lentini) clears unused repairDetails when last detail page returns 404 three times via streamUrgiisRun", async () => {
+  const lentini = makeSyntheticTenant("lentini-missing-detail", {
+    attribution: {
+      kind: "seller",
+      additionalYards: [],
+      sellerYards: { NJ11: "lentini-missing-detail" },
+      minimumByYard: { "lentini-missing-detail": 1 },
+    },
+  });
+  const healthy = makeSyntheticTenant("healthy-sibling");
+
+  const makeDetailPage = (stock: string, vin: string) =>
+    `<html><head><title>Part</title></head><body><script>var urgid = '${lentini.urgid}';</script>${lentini.ownerClaims.join(" ")}<div id="iiscont"><input name="stockno" value="${stock}"><input name="yearin" value="2020"><input name="sellingurgid" value="NJ11"><ul><li class="iispartpagevin">VIN: ${vin}</li><li class="iis-lisku">SKU: NJ11001</li></ul></div></body></html>`;
+
+  const ilxSpec: SyntheticModel = {
+    makeSlug: "ACURA",
+    makeLabel: "ACURA",
+    modelSlug: "ILX",
+    modelLabel: "ILX",
+    count: 40,
+    serialStart: 1,
+    cards: 40,
+  };
+  const openingSpecs: SyntheticModel[] = [
+    ilxSpec,
+    {
+      makeSlug: "DODGE",
+      makeLabel: "DODGE",
+      modelSlug: "DURANGO",
+      modelLabel: "DURANGO",
+      count: 2,
+      serialStart: 100,
+      cards: 2,
+    },
+  ];
+  // Car ST101 sells during repair (leaving an unused repairDetails entry for ST101),
+  // and new KIA/K5 car ST500 appears whose detail page returns 404 three times.
+  const updatedSpecs: SyntheticModel[] = [
+    ilxSpec,
+    {
+      makeSlug: "DODGE",
+      makeLabel: "DODGE",
+      modelSlug: "DURANGO",
+      modelLabel: "DURANGO",
+      count: 1,
+      serialStart: 100,
+      cards: 1,
+    },
+    {
+      makeSlug: "KIA",
+      makeLabel: "KIA",
+      modelSlug: "K5",
+      modelLabel: "K5",
+      count: 1,
+      serialStart: 500,
+      cards: 1,
+    },
+  ];
+
+  const before = buildSyntheticPages(lentini, openingSpecs);
+  const after = buildSyntheticPages(lentini, updatedSpecs);
+  const healthyPages = buildSyntheticPages(healthy, [
+    {
+      makeSlug: "HONDA",
+      makeLabel: "HONDA",
+      modelSlug: "CIVIC",
+      modelLabel: "CIVIC",
+      count: 2,
+      serialStart: 700,
+      cards: 2,
+    },
+  ]);
+
+  let lentiniMakesReads = 0;
+  let missingDetailReads = 0;
+  const { cursor, vehicles } = await runMultiYardCrawl(
+    [lentini, healthy],
+    (url, current) => {
+      const pathname = new URL(url).pathname;
+      if (current.code === healthy.code)
+        return healthyPages.get(pathname) ?? "";
+      if (pathname === lentini.makesPath) lentiniMakesReads++;
+      if (pathname === "/used-parts/KIA/K5/ST500/2020") {
+        missingDetailReads++;
+        return Effect.fail({
+          ...urgiisError("request " + url, "HTTP 404"),
+          kind: "missing",
+        });
+      }
+      const detailMatch = pathname.match(
+        /^\/used-parts\/[^/]+\/[^/]+\/(ST(\d+))\/2020$/,
+      );
+      if (detailMatch?.[1] && detailMatch[2]) {
+        return makeDetailPage(detailMatch[1], validVin(Number(detailMatch[2])));
+      }
+      return (lentiniMakesReads >= 2 ? after : before).get(pathname) ?? "";
+    },
+  );
+
+  expect(missingDetailReads).toBe(3);
+  expect(cursor.phase).toBe("complete");
+  expect(cursor.completed).toEqual([
+    { code: lentini.code, accepted: 41 },
+    { code: healthy.code, accepted: 2 },
+  ]);
+  expect(vehicles).toHaveLength(43);
+  expect(vehicles.some((v) => v.vin === validVin(101))).toBe(false);
+  expect(vehicles.some((v) => v.vin === validVin(500))).toBe(false);
+});
+
+test("regression (P3-A): vanished model check retries transient HTTP 500 and missing supplier up to URGIIS_PAGE_ATTEMPTS", async () => {
+  const focusSpec: SyntheticModel = {
+    makeSlug: "FORD",
+    makeLabel: "FORD",
+    modelSlug: "FOCUS",
+    modelLabel: "FOCUS",
+    count: 5,
+    serialStart: 1,
+    cards: 5,
+  };
+  const fiestaSpec: SyntheticModel = {
+    makeSlug: "FORD",
+    makeLabel: "FORD",
+    modelSlug: "FIESTA",
+    modelLabel: "FIESTA",
+    count: 2,
+    serialStart: 100,
+    cards: 2,
+  };
+
+  // 1. Transient HTTP 500 on attempt 1 + missing supplier on attempt 2 + HTTP 404 on attempt 3 -> recovers cleanly!
+  {
+    const yard = makeSyntheticTenant("vanished-transient-ok");
+    const before = buildSyntheticPages(yard, [focusSpec, fiestaSpec]);
+    const after = buildSyntheticPages(yard, [focusSpec]);
+    const noSupplierPage = `<html><head><title>Retry</title></head><body><div id="iiscont"></div></body></html>`;
+
+    let fordMenuReads = 0;
+    let vanishedChecks = 0;
+    const { cursor, vehicles } = await runCrawl([yard], (url) => {
+      const pathname = new URL(url).pathname;
+      if (pathname === "/used-parts/FORD/") fordMenuReads++;
+      if (fordMenuReads >= 2 && pathname === "/used-parts/FORD/FIESTA") {
+        vanishedChecks++;
+        if (vanishedChecks === 1) {
+          return Effect.fail(urgiisError("request " + url, "HTTP 500"));
+        }
+        if (vanishedChecks === 2) {
+          return noSupplierPage;
+        }
+        return Effect.fail({
+          ...urgiisError("request " + url, "HTTP 404"),
+          kind: "missing",
+        });
+      }
+      return (fordMenuReads >= 2 ? after : before).get(pathname) ?? "";
+    });
+
+    expect(vanishedChecks).toBe(3);
+    expect(cursor.completed).toEqual([{ code: yard.code, accepted: 5 }]);
+    expect(vehicles).toHaveLength(5);
+  }
+
+  // 2. Three consecutive HTTP 500s on a vanished model check exhaust attempts and block cleanly.
+  {
+    const yard = makeSyntheticTenant("vanished-transient-exhausted");
+    const before = buildSyntheticPages(yard, [focusSpec, fiestaSpec]);
+    const after = buildSyntheticPages(yard, [focusSpec]);
+
+    let fordMenuReads = 0;
+    let vanishedChecks = 0;
+    const { cursor, vehicles } = await runCrawl([yard], (url) => {
+      const pathname = new URL(url).pathname;
+      if (pathname === "/used-parts/FORD/") fordMenuReads++;
+      if (fordMenuReads >= 2 && pathname === "/used-parts/FORD/FIESTA") {
+        vanishedChecks++;
+        return Effect.fail(urgiisError("request " + url, "HTTP 500"));
+      }
+      return (fordMenuReads >= 2 ? after : before).get(pathname) ?? "";
+    });
+
+    expect(vanishedChecks).toBe(3);
+    expect(vehicles).toHaveLength(0);
+    expect(cursor.completed).toEqual([
+      {
+        code: yard.code,
+        blocked: expect.stringContaining(
+          "vanished model /used-parts/FORD/FIESTA check failed in 3 separate chunks",
+        ),
+      },
+    ]);
+  }
 });

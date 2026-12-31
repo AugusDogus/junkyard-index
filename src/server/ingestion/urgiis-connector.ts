@@ -736,6 +736,7 @@ export function crawlUrgiisTenants<E, R>(
           );
         // Every change below replaces this frontier in one checkpoint.
         const frontier = cursor.entries;
+        const repairDetails = cursor.repairDetails;
         const place = (entry: UrgiisEntry) =>
           index < frontier.length
             ? frontier.map((e, i) => (i === index ? entry : e))
@@ -758,6 +759,7 @@ export function crawlUrgiisTenants<E, R>(
                 bytes,
               );
             const entries = place(deferred);
+            const nextPhase = phaseOf(entries);
             cursor = yield* boundary("deferred model checkpoint", () =>
               UrgiisCursor.checkpoint(
                 {
@@ -768,7 +770,9 @@ export function crawlUrgiisTenants<E, R>(
                   bytes: cursor.bytes + (bytes ?? 0),
                   failedReads: undefined,
                   revalidation: undefined,
-                  phase: phaseOf(entries),
+                  repairDetails:
+                    nextPhase === "opening" ? repairDetails : undefined,
+                  phase: nextPhase,
                 },
                 tenants,
               ),
@@ -794,6 +798,7 @@ export function crawlUrgiisTenants<E, R>(
             break;
           }
           const entries = place(outcome.entry);
+          const nextPhase = phaseOf(entries);
           cursor = yield* boundary("revalidated model checkpoint", () =>
             UrgiisCursor.checkpoint(
               {
@@ -802,7 +807,9 @@ export function crawlUrgiisTenants<E, R>(
                 asOf: now,
                 failedReads: undefined,
                 revalidation: undefined,
-                phase: phaseOf(entries),
+                repairDetails:
+                  nextPhase === "opening" ? repairDetails : undefined,
+                phase: nextPhase,
               },
               tenants,
             ),
@@ -1269,6 +1276,7 @@ export function crawlUrgiisTenants<E, R>(
                 readAt: failedAt,
               },
             ];
+            const nextPhase = phaseOf(entries);
             cursor = yield* boundary("missing car page checkpoint", () =>
               UrgiisCursor.checkpoint(
                 {
@@ -1278,7 +1286,9 @@ export function crawlUrgiisTenants<E, R>(
                   requests: opening.requests + 1,
                   bytes: opening.bytes + read,
                   failedReads: undefined,
-                  phase: phaseOf(entries),
+                  repairDetails:
+                    nextPhase === "opening" ? opening.repairDetails : undefined,
+                  phase: nextPhase,
                 },
                 tenants,
               ),
@@ -1327,6 +1337,7 @@ export function crawlUrgiisTenants<E, R>(
                   i === replaceIndex ? deferred : e,
                 )
               : [...opening.entries, deferred];
+          const nextPhase = phaseOf(entries);
           cursor = yield* boundary("deferred model checkpoint", () =>
             UrgiisCursor.checkpoint(
               {
@@ -1336,7 +1347,9 @@ export function crawlUrgiisTenants<E, R>(
                 requests: opening.requests + 1,
                 bytes: opening.bytes + bytes,
                 failedReads: undefined,
-                phase: phaseOf(entries),
+                repairDetails:
+                  nextPhase === "opening" ? opening.repairDetails : undefined,
+                phase: nextPhase,
               },
               tenants,
             ),
@@ -1458,10 +1471,34 @@ export function crawlUrgiisTenants<E, R>(
             result.pagesProcessed++;
             continue;
           }
-          yield* blockTenant(
-            `vanished model ${task.path} check failed: ${response.left.message}`,
-            0,
-          );
+          const retryBoatClosing403 =
+            tenant.transport === "boat" &&
+            response.left.kind === "blocked" &&
+            response.left.status === 403 &&
+            response.left.retryAfterMs <= 0 &&
+            !response.left.readerStopped;
+          if (
+            (response.left.kind === "blocked" && !retryBoatClosing403) ||
+            response.left.kind === "receipt" ||
+            response.left.kind === "identity"
+          ) {
+            yield* blockTenant(
+              `vanished model ${task.path} check failed: ${response.left.message}`,
+              0,
+            );
+            break;
+          }
+          yield* attempt < URGIIS_PAGE_ATTEMPTS
+            ? readAgain(
+                task.url,
+                attempt,
+                `vanished model ${task.path} check failed: ${response.left.message}`,
+                0,
+              )
+            : blockTenant(
+                `vanished model ${task.path} check failed in ${attempt} separate chunks: ${response.left.message}`,
+                0,
+              );
           break;
         }
         yield* failRead(response.left, 0);
@@ -1469,6 +1506,19 @@ export function crawlUrgiisTenants<E, R>(
         break;
       }
       const raw = response.right;
+      if (!iisDeclaresSupplier(raw, tenant) && attempt < URGIIS_PAGE_ATTEMPTS) {
+        // Production saw one such page each at Linder's and Chuckran; both
+        // declared their supplier on the next read. A page that still declares
+        // none on the last attempt fails the supplier check below: a model
+        // page then fails like an HTTP error, any other page blocks the tenant.
+        yield* readAgain(
+          task.url,
+          attempt,
+          "The page declares no supplier (var urgid), so it cannot be attributed.",
+          Buffer.byteLength(raw),
+        );
+        break;
+      }
       if (task.kind === "vanished") {
         const bytes = Buffer.byteLength(raw);
         const parsedVanished = yield* boundary(
@@ -1500,19 +1550,6 @@ export function crawlUrgiisTenants<E, R>(
         unsealed = false;
         result.pagesProcessed++;
         continue;
-      }
-      if (!iisDeclaresSupplier(raw, tenant) && attempt < URGIIS_PAGE_ATTEMPTS) {
-        // Production saw one such page each at Linder's and Chuckran; both
-        // declared their supplier on the next read. A page that still declares
-        // none on the last attempt fails the supplier check below: a model
-        // page then fails like an HTTP error, any other page blocks the tenant.
-        yield* readAgain(
-          task.url,
-          attempt,
-          "The page declares no supplier (var urgid), so it cannot be attributed.",
-          Buffer.byteLength(raw),
-        );
-        break;
       }
       const readAt = now;
       // Closing can schedule this retry even when the opening badge was one.

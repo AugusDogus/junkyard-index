@@ -1,3 +1,4 @@
+import { RuntimeContext } from "alchemy";
 import { Cause, Effect, Option, Schema } from "effect";
 import {
   URGIIS_TENANT_CODES,
@@ -85,6 +86,47 @@ export function selectUrgiisClosingDriftRetryTenants(
 
   return retryable;
 }
+
+/** Decides whether a failed/blocked URG single-tenant retry is still eligible
+ * for another hourly attempt. Uses the retry run's own yard issues when present
+ * for `tenantCode`, and falls back to the main run's latest diagnostics when
+ * the retry wrote no diagnostics file or recorded no yard issue for
+ * `tenantCode` (for example after an HTTP 503 or RPC error before closing). */
+export const canRetryUrgiisTenantFromDiagnostics = (params: {
+  readonly bucket: HandoffBucket;
+  readonly day: typeof IngestionDay.Type;
+  readonly tenantCode: UrgiisTenantCode;
+  readonly runId: string | undefined;
+}): Effect.Effect<boolean, unknown> =>
+  Effect.gen(function* () {
+    const tenantYards = new Set(tenantYardCodes(params.tenantCode));
+
+    const hasIssueForTenant = (issues: readonly ChunkYardIssue[]) =>
+      issues.some((issue) => issue.code === params.tenantCode || tenantYards.has(issue.code));
+
+    if (params.runId !== undefined) {
+      const retryDiag = yield* readRunDiagnostics(
+        params.bucket,
+        params.day,
+        "urgiis",
+        params.runId,
+      );
+
+      if (retryDiag !== null) {
+        const retryIssues = parseYardIssues(retryDiag);
+
+        if (hasIssueForTenant(retryIssues)) {
+          return retryIssues.some(
+            (issue) => classifyUrgiisClosingDriftRetry(issue) === params.tenantCode,
+          );
+        }
+      }
+    }
+
+    const latestDiag = yield* readRunDiagnostics(params.bucket, params.day, "urgiis");
+
+    return selectUrgiisClosingDriftRetryTenants(latestDiag).includes(params.tenantCode);
+  });
 
 /** After the main URG pass publishes: queues same-day hourly per-yard retries
  * for unsettled closing-drift tenants and returns the yard codes held back
@@ -207,7 +249,26 @@ export const mergeUrgiisSingleTenantTerminalCursor = (params: {
 
     yield* storeCheckpointState(params.bucket, merged.statePath, merged.packedState);
 
-    return yield* storeTerminalCursor(params.bucket, merged.cursorRecord);
+    const saved = yield* storeTerminalCursor(params.bucket, merged.cursorRecord);
+
+    if (saved && params.bucket.delete && singleStatePath !== merged.statePath) {
+      yield* params.bucket.delete(singleStatePath).pipe(
+        Effect.provide(RuntimeContext.phantom),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Failed to delete superseded single-yard URG state blob", {
+                tenantCode: params.tenantCode,
+                day: params.day,
+                runId: params.record.runId,
+                singleStatePath,
+                cause: Cause.pretty(cause).slice(0, 500),
+              }),
+        ),
+      );
+    }
+
+    return saved;
   }).pipe(
     Effect.catchCause((cause) =>
       Cause.hasInterruptsOnly(cause)

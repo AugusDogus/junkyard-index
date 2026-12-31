@@ -388,8 +388,20 @@ function checkpoint(
       (state.phase === "ready" && state.closed !== closingTasks.length)
     )
       throw new Error("IIS closing frontier is inconsistent");
+    const removedMakePaths =
+      state.phase === "closing" && state.closingDrift?.removedMakePaths.length
+        ? new Set(state.closingDrift.removedMakePaths)
+        : undefined;
+    const skippedClosingMenus = removedMakePaths
+      ? closingTasks
+          .slice(0, state.closed)
+          .filter((t) => t.kind === "menu" && removedMakePaths.has(t.make.path))
+          .length
+      : 0;
     const currentRequests =
-      state.entries.filter((e) => e.bytes > 0).length + state.closed;
+      state.entries.filter((e) => e.bytes > 0).length +
+      state.closed -
+      skippedClosingMenus;
     // Closing may schedule a retry for a carried empty with no current body.
     // Pending entries must be reread before closing or acceptance.
     if (

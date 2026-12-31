@@ -3,7 +3,8 @@ import { URGIIS_TENANTS } from "@junkyard-index/crawlers/urgiis-tenant";
 import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
 import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { describe, expect, test } from "bun:test";
-import { Effect, Layer, Schema } from "effect";
+import { Clock, Effect, Layer, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import { SqlClient } from "effect/sql";
 import { createSourceProgressStore } from "../ingestion-worker.ts";
 import { createAcceptedCensusBaseline } from "../migrations/accepted-census-baseline.ts";
@@ -70,6 +71,7 @@ import {
   URGIIS_MAX_YARD_RETRIES_PER_DAY,
   URGIIS_SHARED_GROUP_DEFER_DELAY_MS,
   URGIIS_YARD_RETRY_DELAY_MS,
+  canRetryUrgiisTenantFromDiagnostics,
   classifyUrgiisClosingDriftRetry,
   mergeUrgiisSingleTenantTerminalCursor,
   scheduleUrgiisYardRetries,
@@ -79,6 +81,13 @@ import {
 const DAY = Schema.decodeUnknownSync(IngestionDay)("2026-12-31");
 const DAY_START = Date.parse("2026-12-31T00:00:00.000Z");
 const isString = Schema.is(Schema.String);
+
+interface ExhaustedRecord {
+  readonly day: string;
+  readonly tenantCode: string;
+  readonly runId: string | undefined;
+  readonly pendingRetryTenants: readonly string[];
+}
 
 function createMemoryBucket(options?: { readonly failGetKey?: string }) {
   const objects = new Map<string, string>();
@@ -236,7 +245,7 @@ describe("IngestionPassRunner hourly URG per-yard retry progression", () => {
     let clockMs = DAY_START + 7 * 3600_000;
     const { storage, getAlarm } = memoryPassStorage();
     const ran: { tenant: string | undefined; attempt: number | undefined; at: number }[] = [];
-    const exhausted: { day: string; tenantCode: string; runId: string | undefined }[] = [];
+    const exhausted: ExhaustedRecord[] = [];
     let call = 0;
 
     const coordinator = await Effect.runPromise(
@@ -347,7 +356,9 @@ describe("IngestionPassRunner hourly URG per-yard retry progression", () => {
       attempt: URGIIS_MAX_YARD_RETRIES_PER_DAY,
     });
     expect((await Effect.runPromise(coordinator.getStatus())).queued).toHaveLength(0);
-    expect(exhausted).toEqual([{ day: DAY, tenantCode: "tilghmans", runId: "retry-r4" }]);
+    expect(exhausted).toEqual([
+      { day: DAY, tenantCode: "tilghmans", runId: "retry-r4", pendingRetryTenants: [] },
+    ]);
   });
 
   test("stops retrying immediately once a per-yard retry publishes cleanly", async () => {
@@ -405,7 +416,7 @@ describe("IngestionPassRunner hourly URG per-yard retry progression", () => {
     {
       let clockMs = DAY_START + 10 * 3600_000;
       const { storage, getAlarm } = memoryPassStorage();
-      const exhausted: { day: string; tenantCode: string; runId: string | undefined }[] = [];
+      const exhausted: ExhaustedRecord[] = [];
 
       const coordinator = await Effect.runPromise(
         createOperatorPassCoordinator({
@@ -435,13 +446,15 @@ describe("IngestionPassRunner hourly URG per-yard retry progression", () => {
       clockMs = at;
       await Effect.runPromise(coordinator.alarm());
 
-      expect(exhausted).toEqual([{ day: DAY, tenantCode: "tilghmans", runId: undefined }]);
+      expect(exhausted).toEqual([
+        { day: DAY, tenantCode: "tilghmans", runId: undefined, pendingRetryTenants: [] },
+      ]);
     }
 
     // 2. DO eviction mid-run on attempt 3 -> alarm recovery fires exhausted alert (and attempt 1 requeues attempt 2).
     {
       const clockMs = DAY_START + 12 * 3600_000;
-      const exhausted: { day: string; tenantCode: string; runId: string | undefined }[] = [];
+      const exhausted: ExhaustedRecord[] = [];
 
       const { storage } = memoryPassStorage({
         active: {
@@ -472,13 +485,15 @@ describe("IngestionPassRunner hourly URG per-yard retry progression", () => {
       );
 
       await Effect.runPromise(coordinator.alarm());
-      expect(exhausted).toEqual([{ day: DAY, tenantCode: "tilghmans", runId: undefined }]);
+      expect(exhausted).toEqual([
+        { day: DAY, tenantCode: "tilghmans", runId: undefined, pendingRetryTenants: [] },
+      ]);
     }
 
     // 3. 30-min busy large-slot drop -> routes into retry-or-exhausted and fires exhausted alert on attempt 3.
     {
       let clockMs = DAY_START + 14 * 3600_000;
-      const exhausted: { day: string; tenantCode: string; runId: string | undefined }[] = [];
+      const exhausted: ExhaustedRecord[] = [];
 
       const { storage, getAlarm } = memoryPassStorage({
         active: null,
@@ -529,14 +544,16 @@ describe("IngestionPassRunner hourly URG per-yard retry progression", () => {
 
       await Effect.runPromise(coordinator.alarm());
       expect(getAlarm()).toBeNull();
-      expect(exhausted).toEqual([{ day: DAY, tenantCode: "tilghmans", runId: "retry-busy" }]);
+      expect(exhausted).toEqual([
+        { day: DAY, tenantCode: "tilghmans", runId: "retry-busy", pendingRetryTenants: [] },
+      ]);
     }
 
     // 4. Midnight rollover returning not_due -> stops retrying and fires exhausted alert immediately.
     {
       let clockMs = DAY_START + 24 * 3600_000 + 60_000; // Next UTC day (2027-01-01T00:01Z)
       const { storage, getAlarm } = memoryPassStorage();
-      const exhausted: { day: string; tenantCode: string; runId: string | undefined }[] = [];
+      const exhausted: ExhaustedRecord[] = [];
 
       const coordinator = await Effect.runPromise(
         createOperatorPassCoordinator({
@@ -578,7 +595,12 @@ describe("IngestionPassRunner hourly URG per-yard retry progression", () => {
 
       expect((await Effect.runPromise(coordinator.getStatus())).queued).toHaveLength(0);
       expect(exhausted).toEqual([
-        { day: DAY, tenantCode: "tilghmans", runId: "retry-midnight-not-due" },
+        {
+          day: DAY,
+          tenantCode: "tilghmans",
+          runId: "retry-midnight-not-due",
+          pendingRetryTenants: [],
+        },
       ]);
     }
   });
@@ -784,6 +806,9 @@ describe("mergeUrgiisSingleTenantTerminalCursor", () => {
       ["eagle", eagleDoc.acceptedAt],
       ["tilghmans", newTil.acceptedAt],
     ]);
+    // Superseded single-yard state blob is deleted after a successful merge.
+    expect(objects.has(singleStatePath)).toBe(false);
+    expect(objects.has(savedCursor.checkpointStatePath)).toBe(true);
   });
 
   test("P1-3: returns false and preserves existing monolithic cursor/state untouched on cursor read error, state read error, missing state, and bad hash", async () => {
@@ -816,6 +841,7 @@ describe("mergeUrgiisSingleTenantTerminalCursor", () => {
       expect(ok).toBe(false);
       expect(objects.get("terminal-cursor/v1/urgiis.json")).toBe(monoCursorText);
       expect(objects.get(monoStatePath)).toBe(monoPacked);
+      expect(objects.has(singleStatePath)).toBe(true);
     }
 
     // 2. State read error
@@ -845,6 +871,7 @@ describe("mergeUrgiisSingleTenantTerminalCursor", () => {
       expect(ok).toBe(false);
       expect(objects.get("terminal-cursor/v1/urgiis.json")).toBe(monoCursorText);
       expect(objects.get(monoStatePath)).toBe(monoPacked);
+      expect(objects.has(singleStatePath)).toBe(true);
     }
 
     // 3. Missing monolithic state blob
@@ -1197,11 +1224,10 @@ describe("P2-5 & P2-6: real wiring tests (scheduleUrgiisYardRetries, unread-yard
         yield* sql`INSERT INTO inventory.source_pause(singleton, captured_at, owner_paused, flag_paused, authority)
           VALUES(true, 1000, '[]'::jsonb, '[]'::jsonb, 'native')`;
 
-        const nowMs = Date.now();
-
-        const today = Schema.decodeUnknownSync(IngestionDay)(
-          new Date(nowMs).toISOString().slice(0, 10),
-        );
+        const clock = yield* TestClock.make();
+        const nowMs = DAY_START + 8 * 3600_000;
+        const today = DAY;
+        yield* TestClock.setTime(nowMs).pipe(Effect.provideService(Clock.Clock, clock));
 
         const eagleYard = makeUrgiisYard("eagle");
         const fitzYard = makeUrgiisYard("fitz");
@@ -1255,16 +1281,25 @@ describe("P2-5 & P2-6: real wiring tests (scheduleUrgiisYardRetries, unread-yard
             runChunk: (_req: ChunkRequest) =>
               Effect.succeed(makeChunkResponse([eagleYard], eagleVehicles)),
           },
-        });
+        }).pipe(Effect.provideService(Clock.Clock, clock));
 
         expect(mainOutcome.status).toBe("published");
 
+        // Align PGlite's wall-clock committedAt with the deterministic TestClock so the
+        // retry pass is never sensitive to real wall-clock time or UTC midnight.
+        yield* sql`UPDATE inventory.source_census
+          SET receipt = jsonb_set(receipt, '{committedAt}', to_jsonb(${nowMs + 1_000}::bigint))
+          WHERE source = 'urgiis' AND day = ${today}::date`;
+
         // 1. P2-5: Scoped pass for fitz MUST REJECT if container returns eagle (out of scope)!
+        const retry1Ms = nowMs + URGIIS_YARD_RETRY_DELAY_MS;
+        yield* TestClock.setTime(retry1Ms).pipe(Effect.provideService(Clock.Clock, clock));
+
         const outOfScopeOutcome = yield* runSourceDailyIngestion({
           source: "urgiis",
           day: today,
           runId: "cf-urgiis-retry-fitz-rogue",
-          deadlineMs: nowMs + 600_000,
+          deadlineMs: retry1Ms + 600_000,
           republish: true,
           urgiisTenantCode: "fitz",
           scopedYardCodes: tenantYardCodes("fitz"),
@@ -1272,7 +1307,7 @@ describe("P2-5 & P2-6: real wiring tests (scheduleUrgiisYardRetries, unread-yard
             runChunk: () =>
               Effect.succeed(makeChunkResponse([eagleYard], eagleVehicles.slice(0, 2))),
           },
-        });
+        }).pipe(Effect.provideService(Clock.Clock, clock));
 
         expect(outOfScopeOutcome.status).toBe("rejected");
 
@@ -1281,11 +1316,14 @@ describe("P2-5 & P2-6: real wiring tests (scheduleUrgiisYardRetries, unread-yard
         }
 
         // 2. P2-6: Real scoped publish for fitz updates ONLY fitz and leaves eagle's 490 cars & publication untouched!
+        const retry2Ms = nowMs + 2 * URGIIS_YARD_RETRY_DELAY_MS;
+        yield* TestClock.setTime(retry2Ms).pipe(Effect.provideService(Clock.Clock, clock));
+
         const scopedOutcome = yield* runSourceDailyIngestion({
           source: "urgiis",
           day: today,
           runId: "cf-urgiis-retry-fitz-ok",
-          deadlineMs: nowMs + 600_000,
+          deadlineMs: retry2Ms + 600_000,
           republish: true,
           urgiisTenantCode: "fitz",
           scopedYardCodes: tenantYardCodes("fitz"),
@@ -1296,7 +1334,7 @@ describe("P2-5 & P2-6: real wiring tests (scheduleUrgiisYardRetries, unread-yard
               return Effect.succeed(makeChunkResponse([fitzYard], fitzNewVehicles));
             },
           },
-        });
+        }).pipe(Effect.provideService(Clock.Clock, clock));
 
         expect(scopedOutcome.status).toBe("published");
 
@@ -1324,7 +1362,289 @@ describe("P2-5 & P2-6: real wiring tests (scheduleUrgiisYardRetries, unread-yard
         `;
 
         expect(pubs.map((p) => p.yard)).toEqual([eagleYard.code, fitzYard.code].sort());
+      }).pipe(Effect.scoped, Effect.provide(PgliteClient.layer({}))),
+    );
+  });
+
+  test("regression (P2-A): exhausting one drifted yard while a second drifted yard is still queued alerts ONLY the exhausted yard", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`CREATE SCHEMA inventory`;
+        yield* sql`CREATE TABLE inventory.crawl_publication (source text, yard text, day date, PRIMARY KEY(source,yard,day))`;
+        yield* sql`CREATE TABLE inventory.vehicle (vin text PRIMARY KEY, source text, location_code text, missing_since_at bigint)`;
+
+        for (const yard of ["eagle-martinsburg", "tilghmans", "stroud"]) {
+          yield* sql`INSERT INTO inventory.crawl_publication VALUES ('urgiis', ${yard}, '2026-12-30'::date)`;
+          yield* sql`INSERT INTO inventory.vehicle VALUES (${`VIN-${yard}`}, 'urgiis', ${yard}, NULL)`;
+        }
+
+        yield* sql`INSERT INTO inventory.crawl_publication VALUES ('urgiis', 'eagle-martinsburg', ${DAY}::date)`;
+
+        const { bucket } = createMemoryBucket();
+        let clockMs = DAY_START + 10 * 3600_000;
+
+        yield* storeRunDiagnostics(bucket, {
+          version: 1,
+          source: "urgiis",
+          day: DAY,
+          runId: "cf-urgiis-main",
+          recordedAt: DAY_START + 7 * 3600_000,
+          outcome: "published",
+          yardIssues: [
+            {
+              code: "tilghmans",
+              disposition: "blocked",
+              reason:
+                "URG IIS closing graph drift (still changing after self-repair): Literal directory paths or labels changed; preserving prior inventory for hourly retry.",
+            },
+            {
+              code: "stroud",
+              disposition: "blocked",
+              reason:
+                "URG IIS closing graph drift (still changing after self-repair): models badges changed by 12, above the tenant limit 5; preserving prior inventory for hourly retry.",
+            },
+          ],
+          warnings: [],
+          errors: [],
+        });
+
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+        const sent: UnreadYardsWebhook["data"][] = [];
+        const { storage } = memoryPassStorage();
+
+        const coordinator = yield* createOperatorPassCoordinator({
+          storage,
+          now: () => Effect.succeed(clockMs),
+          runPass: (pass) =>
+            Effect.succeed({
+              status: "ok" as const,
+              outcomes: [
+                {
+                  source: "urgiis" as const,
+                  runId: `retry-${pass.urgiisRetry?.tenantCode}-${pass.urgiisRetry?.attempt}`,
+                  status: "rejected" as const,
+                  error: "Source urgiis completed with zero accepted yards.",
+                },
+              ],
+            }),
+          onUrgiisRetryExhausted: ({ day, runId, pendingRetryTenants }) => {
+            const skipYards = new Set(pendingRetryTenants.flatMap((code) => tenantYardCodes(code)));
+
+            return reportUnreadYards({
+              source: "urgiis",
+              day,
+              ...(runId !== undefined ? { runId } : undefined),
+              ...(skipYards.size > 0 ? { skipYards } : undefined),
+              bucket,
+              database: dbLayer,
+              send: (input) =>
+                Effect.sync(() => {
+                  sent.push(input.data);
+
+                  return true;
+                }),
+            }).pipe(Effect.asVoid);
+          },
+        });
+
+        // Enqueue tilghmans attempt 3 due now, and stroud attempt 3 due 1 hour later.
+        yield* coordinator.enqueue({
+          day: DAY,
+          sources: ["urgiis"],
+          republish: true,
+          urgiisRetry: { tenantCode: "tilghmans", attempt: URGIIS_MAX_YARD_RETRIES_PER_DAY },
+          notBefore: clockMs,
+        });
+
+        yield* coordinator.enqueue({
+          day: DAY,
+          sources: ["urgiis"],
+          republish: true,
+          urgiisRetry: { tenantCode: "stroud", attempt: URGIIS_MAX_YARD_RETRIES_PER_DAY },
+          notBefore: clockMs + URGIIS_YARD_RETRY_DELAY_MS,
+        });
+
+        // tilghmans exhausts attempt 3 while stroud attempt 3 is still queued.
+        yield* coordinator.alarm();
+
+        expect(sent).toHaveLength(1);
+        expect(sent[0]?.unread.map((u) => u.yard)).toEqual(["tilghmans"]);
+
+        // Later, stroud exhausts attempt 3 with no remaining pending retries -> alerts ONLY stroud.
+        clockMs += URGIIS_YARD_RETRY_DELAY_MS;
+        yield* coordinator.alarm();
+
+        expect(sent).toHaveLength(2);
+        expect(sent[1]?.unread.map((u) => u.yard)).toEqual(["stroud"]);
       }).pipe(Effect.provide(PgliteClient.layer({}))),
     );
+  });
+
+  test("regression (P2-B): canRetryUrgiisTenantFromDiagnostics falls back to main diagnostics when retry diagnostics has no yard issue (e.g. HTTP 503), but stops on non-retryable yard issue", async () => {
+    const { bucket } = createMemoryBucket();
+    let clockMs = DAY_START + 8 * 3600_000;
+
+    // Main run blocked tilghmans for retryable closing drift.
+    await Effect.runPromise(
+      storeRunDiagnostics(bucket, {
+        version: 1,
+        source: "urgiis",
+        day: DAY,
+        runId: "cf-urgiis-main",
+        recordedAt: DAY_START + 7 * 3600_000,
+        outcome: "published",
+        yardIssues: [
+          {
+            code: "tilghmans",
+            disposition: "blocked",
+            reason:
+              "URG IIS closing graph drift (still changing after self-repair): Literal directory paths or labels changed; preserving prior inventory for hourly retry.",
+          },
+        ],
+        warnings: [],
+        errors: [],
+      }),
+    );
+
+    // Retry attempt 1 writes its own diagnostics file with HTTP 503 and empty yardIssues.
+    await Effect.runPromise(
+      storeRunDiagnostics(
+        bucket,
+        {
+          version: 1,
+          source: "urgiis",
+          day: DAY,
+          runId: "cf-urgiis-retry-503",
+          recordedAt: clockMs,
+          outcome: "rejected",
+          yardIssues: [],
+          warnings: [],
+          errors: ["HTTP 503 Service Unavailable"],
+        },
+        { updateLatest: false },
+      ),
+    );
+
+    // Retry attempt 2 writes a non-retryable ownership-changed issue for tilghmans.
+    await Effect.runPromise(
+      storeRunDiagnostics(
+        bucket,
+        {
+          version: 1,
+          source: "urgiis",
+          day: DAY,
+          runId: "cf-urgiis-retry-ownership",
+          recordedAt: clockMs + URGIIS_YARD_RETRY_DELAY_MS,
+          outcome: "rejected",
+          yardIssues: [
+            {
+              code: "tilghmans",
+              disposition: "blocked",
+              reason: "Official yard ownership/address changed for tilghmans",
+            },
+          ],
+          warnings: [],
+          errors: [],
+        },
+        { updateLatest: false },
+      ),
+    );
+
+    // Direct helper checks: HTTP 503 with empty yardIssues falls back -> true;
+    // missing file falls back -> true; non-retryable yard issue stops -> false.
+    expect(
+      await Effect.runPromise(
+        canRetryUrgiisTenantFromDiagnostics({
+          bucket,
+          day: DAY,
+          tenantCode: "tilghmans",
+          runId: "cf-urgiis-retry-503",
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      await Effect.runPromise(
+        canRetryUrgiisTenantFromDiagnostics({
+          bucket,
+          day: DAY,
+          tenantCode: "tilghmans",
+          runId: "cf-urgiis-retry-missing",
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      await Effect.runPromise(
+        canRetryUrgiisTenantFromDiagnostics({
+          bucket,
+          day: DAY,
+          tenantCode: "tilghmans",
+          runId: "cf-urgiis-retry-ownership",
+        }),
+      ),
+    ).toBe(false);
+
+    // End-to-end through PassRunner: attempt 1 HTTP 503 keeps remaining hourly retry (queues attempt 2),
+    // then attempt 2 ownership change stops immediately and notifies exhaustion.
+    const { storage, getAlarm } = memoryPassStorage();
+    const exhausted: { day: string; tenantCode: string; runId: string | undefined }[] = [];
+    let call = 0;
+
+    const coordinator = await Effect.runPromise(
+      createOperatorPassCoordinator({
+        storage,
+        now: () => Effect.succeed(clockMs),
+        runPass: () =>
+          Effect.sync(() => {
+            call += 1;
+
+            return {
+              status: "ok" as const,
+              outcomes: [
+                {
+                  source: "urgiis" as const,
+                  runId: call === 1 ? "cf-urgiis-retry-503" : "cf-urgiis-retry-ownership",
+                  status: "rejected" as const,
+                  error: call === 1 ? "HTTP 503 Service Unavailable" : "Ownership changed",
+                },
+              ],
+            };
+          }),
+        canRetryUrgiisTenant: ({ day, tenantCode, runId }) =>
+          canRetryUrgiisTenantFromDiagnostics({ bucket, day, tenantCode, runId }),
+        onUrgiisRetryExhausted: ({ day, tenantCode, runId }) =>
+          Effect.sync(() => {
+            exhausted.push({ day, tenantCode, runId });
+          }),
+      }),
+    );
+
+    await Effect.runPromise(
+      coordinator.enqueue({
+        day: DAY,
+        sources: ["urgiis"],
+        republish: true,
+        urgiisRetry: { tenantCode: "tilghmans", attempt: 1 },
+        notBefore: clockMs,
+      }),
+    );
+
+    await Effect.runPromise(coordinator.alarm());
+    // Attempt 1 failed with HTTP 503 -> MUST NOT exhaust; attempt 2 is queued 1 hour later!
+    expect(exhausted).toHaveLength(0);
+    const queuedAfter503 = (await Effect.runPromise(coordinator.getStatus())).queued;
+    expect(queuedAfter503).toHaveLength(1);
+    expect(queuedAfter503[0]?.urgiisRetry).toEqual({ tenantCode: "tilghmans", attempt: 2 });
+    expect(getAlarm()).toBe(clockMs + URGIIS_YARD_RETRY_DELAY_MS);
+
+    // Attempt 2 hits non-retryable ownership change -> stops immediately and notifies exhaustion!
+    clockMs += URGIIS_YARD_RETRY_DELAY_MS;
+    await Effect.runPromise(coordinator.alarm());
+    expect((await Effect.runPromise(coordinator.getStatus())).queued).toHaveLength(0);
+    expect(exhausted).toEqual([
+      { day: DAY, tenantCode: "tilghmans", runId: "cf-urgiis-retry-ownership" },
+    ]);
   });
 });
