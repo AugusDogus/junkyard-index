@@ -7,7 +7,11 @@ import {
   urgiisCursorBase,
   verifyChecksum,
 } from "./urgiis-cursor";
-import { URGIIS_MAX_ACTIVE_TENANTS, UrgiisTenant } from "./urgiis-tenant";
+import {
+  URGIIS_ACTIVE_TENANTS,
+  URGIIS_MAX_CHECKPOINT_ACTIVE_TENANTS,
+  UrgiisTenant,
+} from "./urgiis-tenant";
 import { urgiisFingerprint } from "./urgiis-traversal";
 
 /** Native pages one chunk reads for each active tenant, bounded further by
@@ -34,7 +38,7 @@ const crawlingSchema = z
     emitted: z.number().int().min(0),
     active: z
       .array(z.object({ code: z.string(), cursor: z.unknown() }).strict())
-      .max(URGIIS_MAX_ACTIVE_TENANTS),
+      .max(URGIIS_MAX_CHECKPOINT_ACTIVE_TENANTS),
   })
   .strict();
 type CrawlingState = Omit<z.infer<typeof crawlingSchema>, "active"> & {
@@ -86,16 +90,68 @@ function crawling(
     tenants.slice(0, parsed.emitted).some((t) => !done.includes(t.code))
   )
     throw new Error("IIS checkpoint handed over an unfinished tenant");
-  const eligible = UrgiisTenant.active(tenants, done, parsed.startedAt);
-  const unrotatedEligible = UrgiisTenant.active(tenants, done);
+  const unfinished = UrgiisTenant.scheduleOrder(
+    tenants,
+    parsed.startedAt,
+  ).filter((t) => !done.includes(t.code));
+  const unrotatedUnfinished = tenants.filter((t) => !done.includes(t.code));
+  const activeCodeSet = new Set(parsed.active.map((a) => a.code));
+  const coolingNonBoatCount = parsed.active.filter(({ code, cursor }) => {
+    const tenant = unfinished.find((t) => t.code === code);
+    return (
+      tenant !== undefined &&
+      tenant.transport !== "boat" &&
+      typeof cursor === "object" &&
+      cursor !== null &&
+      "retryAt" in cursor &&
+      typeof cursor.retryAt === "number"
+    );
+  }).length;
+  // Accept legacy mixed HTTP+Boat prefixes, cooling-expanded non-Boat slots,
+  // and up to URGIIS_MAX_CHECKPOINT_ACTIVE_TENANTS Boat yards regardless of
+  // whether Kernel or Boat mode is configured. Non-Boat-first and per-mode
+  // concurrency caps apply only when scheduling new slots.
+  const firstBoatIndex = unfinished.findIndex((t) => t.transport === "boat");
+  const leadingNonBoatsAllActive =
+    firstBoatIndex >= 0 &&
+    unfinished
+      .slice(0, firstBoatIndex)
+      .every((t) => t.transport === "boat" || activeCodeSet.has(t.code));
+  const nonBoatSlots = Math.min(
+    URGIIS_MAX_CHECKPOINT_ACTIVE_TENANTS,
+    URGIIS_ACTIVE_TENANTS + coolingNonBoatCount,
+  );
+  const eligible = new Map<string, UrgiisTenant>();
+  for (const tenant of unfinished.slice(0, URGIIS_ACTIVE_TENANTS)) {
+    eligible.set(tenant.code, tenant);
+  }
+  if (parsed.startedAt !== null) {
+    for (const tenant of unrotatedUnfinished.slice(0, URGIIS_ACTIVE_TENANTS)) {
+      if (tenant.transport === "boat") eligible.set(tenant.code, tenant);
+    }
+  }
+  let addedNonBoats = 0;
+  for (const tenant of unfinished) {
+    if (tenant.transport === "boat") break;
+    eligible.set(tenant.code, tenant);
+    if (++addedNonBoats >= nonBoatSlots) break;
+  }
+  if (leadingNonBoatsAllActive) {
+    for (const tenant of unfinished
+      .filter((t) => t.transport === "boat")
+      .slice(0, URGIIS_MAX_CHECKPOINT_ACTIVE_TENANTS)) {
+      eligible.set(tenant.code, tenant);
+    }
+    if (parsed.startedAt !== null) {
+      for (const tenant of unrotatedUnfinished
+        .filter((t) => t.transport === "boat")
+        .slice(0, URGIIS_MAX_CHECKPOINT_ACTIVE_TENANTS)) {
+        eligible.set(tenant.code, tenant);
+      }
+    }
+  }
   const active = parsed.active.map(({ code, cursor }) => {
-    const tenant =
-      eligible.find((t) => t.code === code) ??
-      (parsed.startedAt !== null
-        ? unrotatedEligible.find(
-            (t) => t.code === code && t.transport === "boat",
-          )
-        : undefined);
+    const tenant = eligible.get(code);
     if (!tenant)
       throw new Error(`IIS checkpoint crawls ${code} out of tenant order`);
     const own = UrgiisCursor.parse(cursor, [tenant]);
@@ -220,7 +276,7 @@ export const UrgiisRunCursor = {
    * tenants were finished, and reported, by earlier chunks. */
   finished(before: UrgiisRunCursor, after: UrgiisRunCursor) {
     return after.requests - before.requests >
-      URGIIS_MAX_ACTIVE_TENANTS * URGIIS_CHUNK_PAGES
+      URGIIS_MAX_CHECKPOINT_ACTIVE_TENANTS * URGIIS_CHUNK_PAGES
       ? []
       : after.completed.filter(
           (done) => !before.completed.some((c) => c.code === done.code),

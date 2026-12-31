@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Clock, Duration, Effect } from "effect";
+import { Clock, Duration, Effect, Fiber, TestClock, TestContext } from "effect";
 import type { BoatReader } from "./boat-reader";
 import { IngestionSnapshotStore } from "./ingestion-snapshot-store";
 import { KernelUsageStoreContext } from "./kernel-usage-store";
@@ -440,3 +440,226 @@ test("non-Boat yards finish before Kernel opens a browser, and all eight Boat ya
   expect(out.blocked).toEqual({});
   expect(out.browsers).toBe(1);
 });
+
+for (const stalledCodes of [["k2"], ["k2", "k3"]] as const) {
+  test(`8-yard Kernel run with ${stalledCodes.length} stalled/blocked open(s) (${stalledCodes.join(", ")}) defers queued healthy yards without ever marking them blocked`, async () => {
+    const eightBoats = Array.from({ length: 8 }, (_, i) => `k${i + 1}`);
+    const tenants = yards(...eightBoats);
+    const serve = servedBy(tenants);
+    const store = IngestionSnapshotStore.memory();
+    const stalledSet = new Set<string>(stalledCodes);
+    const ledger = KernelUsageStoreContext.inMemory();
+    const state = KernelYardState.create();
+    let browsers = 0;
+
+    // 2026-12-29 UTC has daily rotation offset 0 for 8 Boat tenants so k1 is
+    // slot 1, k2 is slot 2, k3 is slot 3, and k4..k8 queue behind them.
+    const zeroOffsetDay = Date.UTC(2026, 11, 29, 4);
+    let stalledInFlight = 0;
+    let resolveStalledEntered: () => void = () => undefined;
+    const stalledEntered = new Promise<void>((resolve) => {
+      resolveStalledEntered = resolve;
+    });
+    const stalledFetch = async (input: string, init: RequestInit) => {
+      const path = new URL(input).pathname;
+      if (init.method === "DELETE") return new Response(null, { status: 204 });
+      if (path === "/browsers") {
+        return Response.json({
+          session_id: `b${++browsers}`,
+          cdp_ws_url: "wss://kernel.test/",
+        });
+      }
+      const request: unknown = JSON.parse(String(init.body));
+      const code = String(Object(request).code);
+      const landing = /page\.goto\("([^"]+)"/.exec(code)?.[1];
+      if (landing !== undefined) {
+        const tenant = tenantOf(tenants, landing);
+        if (stalledSet.has(tenant.code)) {
+          stalledInFlight++;
+          resolveStalledEntered();
+          return await new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener(
+              "abort",
+              () => reject(init.signal?.reason),
+              { once: true },
+            );
+          });
+        }
+        return Response.json({
+          success: true,
+          result: { status: 200, challenged: false },
+        });
+      }
+      const url = /\["(https:[^"]+)"/.exec(code)?.[1] ?? "";
+      return Response.json({
+        success: true,
+        result: {
+          status: 200,
+          url,
+          redirected: false,
+          headers: { "content-type": "text/html" },
+          body: serve(url),
+        },
+      });
+    };
+
+    const chunk1Reader = kernelYardReader(
+      { apiKey: "key", ledger, spent: async () => null },
+      {
+        state,
+        fetch: stalledFetch,
+        now: () => zeroOffsetDay,
+        sleep: async () => {},
+        log: () => {},
+      },
+    );
+
+    // Chunk 1: k1 opens in wave 1 (proving Kernel is alive), then wave 2 starts
+    // k3..k8 alongside k2. The stalled yard(s) hang inside openTurn until the
+    // 180s chunk deadline fires; all healthy queued yards must defer cleanly
+    // rather than getting classified as boat-timeout and blocked.
+    const chunk1 = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(
+          streamUrgiisRun({
+            tenants,
+            now: zeroOffsetDay,
+            maxPages: 3,
+            activeBoatTenants: 8,
+            loadCensus: async (path) =>
+              (await store.load(path)).checkpointState,
+            readPage: (url, tenant) =>
+              readUrgiisPage(url, tenant, {
+                kind: "boat",
+                reader: chunk1Reader,
+              }),
+            onBatch: () => Effect.void,
+          }),
+        );
+        yield* Effect.promise(() => stalledEntered);
+        // Let all remaining queued yards enter openTurn before the chunk limit.
+        yield* Effect.promise(() => Bun.sleep(10));
+        yield* TestClock.adjust("181 seconds");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    await chunk1Reader.settle();
+    expect(stalledInFlight).toBeGreaterThanOrEqual(1);
+    const blockedAfterChunk1 = chunk1.cursor.completed
+      .filter((c) => "blocked" in c)
+      .map((c) => c.code);
+    for (const code of blockedAfterChunk1) {
+      expect(stalledSet.has(code)).toBe(true);
+    }
+
+    // Subsequent chunks: stalled yard(s) fail open permanently while all
+    // healthy yards finish and accept every car without ever being blocked.
+    const chunk1StatePath = chunk1.checkpointState
+      ? await store.putCheckpointState({
+          runId: "queued-8-yard",
+          source: "urgiis",
+          state: chunk1.checkpointState,
+        })
+      : chunk1.cursor.statePath;
+    let cursor = UrgiisRunCursor.fromWire(
+      UrgiisRunCursor.serialize(
+        UrgiisRunCursor.parse(
+          { ...chunk1.cursor, statePath: chunk1StatePath },
+          tenants,
+        ),
+        tenants,
+      ),
+      tenants,
+    );
+    const healthyVehicles: CanonicalVehicle[] = [];
+    for (let step = 0; cursor.phase !== "complete" && step < 120; step++) {
+      const stepReader = kernelYardReader(
+        { apiKey: "key", ledger, spent: async () => null },
+        {
+          state,
+          fetch: async (input, init) => {
+            const path = new URL(input).pathname;
+            if (init.method === "DELETE")
+              return new Response(null, { status: 204 });
+            if (path === "/browsers") {
+              return Response.json({
+                session_id: `b${++browsers}`,
+                cdp_ws_url: "wss://kernel.test/",
+              });
+            }
+            const request: unknown = JSON.parse(String(init.body));
+            const code = String(Object(request).code);
+            const landing = /page\.goto\("([^"]+)"/.exec(code)?.[1];
+            if (landing !== undefined) {
+              const tenant = tenantOf(tenants, landing);
+              return Response.json({
+                success: true,
+                result: stalledSet.has(tenant.code)
+                  ? { status: 403, challenged: true }
+                  : { status: 200, challenged: false },
+              });
+            }
+            const url = /\["(https:[^"]+)"/.exec(code)?.[1] ?? "";
+            return Response.json({
+              success: true,
+              result: {
+                status: 200,
+                url,
+                redirected: false,
+                headers: { "content-type": "text/html" },
+                body: serve(url),
+              },
+            });
+          },
+          now: () => zeroOffsetDay + (step + 1) * 10_000,
+          sleep: async () => {},
+          log: () => {},
+        },
+      );
+      const next = await Effect.runPromise(
+        streamUrgiisRun({
+          tenants,
+          startCursor: cursor,
+          now: zeroOffsetDay,
+          maxPages: 3,
+          activeBoatTenants: 8,
+          loadCensus: async (path) => (await store.load(path)).checkpointState,
+          readPage: (url, tenant) =>
+            readUrgiisPage(url, tenant, { kind: "boat", reader: stepReader }),
+          onBatch: (batch) =>
+            Effect.sync(() => void healthyVehicles.push(...batch)),
+        }),
+      );
+      await stepReader.settle();
+      const statePath = next.checkpointState
+        ? await store.putCheckpointState({
+            runId: "queued-8-yard",
+            source: "urgiis",
+            state: next.checkpointState,
+          })
+        : next.cursor.statePath;
+      cursor = UrgiisRunCursor.fromWire(
+        UrgiisRunCursor.serialize(
+          UrgiisRunCursor.parse({ ...next.cursor, statePath }, tenants),
+          tenants,
+        ),
+        tenants,
+      );
+    }
+    await KernelYardState.release(state);
+    expect(cursor.phase).toBe("complete");
+    const acceptedCodes = cursor.completed
+      .filter((c) => "accepted" in c)
+      .map((c) => c.code);
+    const blockedCodes = cursor.completed
+      .filter((c) => "blocked" in c)
+      .map((c) => c.code);
+    expect(blockedCodes.sort()).toEqual([...stalledCodes].sort());
+    expect(acceptedCodes.sort()).toEqual(
+      eightBoats.filter((code) => !stalledSet.has(code)).sort(),
+    );
+    expect(healthyVehicles.length).toBe(
+      (eightBoats.length - stalledCodes.length) * CARS,
+    );
+  });
+}

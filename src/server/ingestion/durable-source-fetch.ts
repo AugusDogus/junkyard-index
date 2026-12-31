@@ -1123,7 +1123,7 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
     const [
       { captureUrgiisChunk },
       { urgiisChallengeReader, urgiisPageReader, urgiisSessions },
-      { streamUrgiisRun },
+      { releaseUrgiisChallengeReaderIfDone, streamUrgiisRun },
       { loadUrgiisPublishedCursor },
       { URGIIS_TENANTS },
     ] = await Promise.all([
@@ -1201,17 +1201,13 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
               }),
             ),
           );
-          const completedCodes = new Set(
-            chunkResult.cursor.completed.map((c) => c.code),
+          yield* Effect.promise(() =>
+            releaseUrgiisChallengeReaderIfDone(
+              chunkTenants,
+              chunkResult.cursor,
+              challengeReader,
+            ),
           );
-          const boatRemaining = chunkTenants.some(
-            (tenant) =>
-              tenant.transport === "boat" && !completedCodes.has(tenant.code),
-          );
-          const release = challengeReader?.release;
-          if (!boatRemaining && release) {
-            yield* Effect.promise(() => release().catch(() => undefined));
-          }
           return chunkResult;
         }),
       ),

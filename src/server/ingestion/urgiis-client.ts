@@ -1,6 +1,7 @@
 import { IisSupplierIdentityError } from "./iis-supplier-identity";
 import {
   ProviderChunkClock,
+  ProviderTurnDeferred,
   type ProviderChunkDeferral,
 } from "./provider-chunk-clock";
 import { sharedProviderHostRequest } from "./shared-provider-host";
@@ -29,7 +30,11 @@ import {
   type UrgiisChallengeReader,
 } from "./browser-providers";
 import { KernelUsage } from "./kernel-usage";
-import { kernelYardReader, YardReaderStopped } from "./kernel-yard-reader";
+import {
+  kernelYardReader,
+  YardReaderDeferred,
+  YardReaderStopped,
+} from "./kernel-yard-reader";
 import { Config, Database } from "./context";
 import {
   BrowserProfiles,
@@ -95,9 +100,10 @@ export interface UrgiisBoatReadBudget {
   /** Lifecycle of the current Boat read:
    * - `"unmanaged"`: non-Boat read or custom stub `readPage`
    * - `"before-read"`: inside `service.ready()` or waiting before `/read` starts
-   * - `"reading"`: `service.read()` has started
+   * - `"queued"`: waiting in a shared browser open queue before contacting the yard
+   * - `"reading"`: `service.read()` has started contacting the yard
    */
-  phase: "unmanaged" | "before-read" | "reading";
+  phase: "unmanaged" | "before-read" | "queued" | "reading";
   /** Checked after `service.ready()` resolves and before `/read` starts on an
    * opening Boat read. Returns `false` when too little chunk budget remains so
    * the read defers cleanly to the next chunk instead of being cut off at the
@@ -307,6 +313,8 @@ export function readUrgiisPage(
             ),
           )
         : Effect.succeed(source.reader);
+    const managesTimeout =
+      reader.kind === "boat" && reader.reader?.managesReadTimeout === true;
     const open: Effect.Effect<UrgiisSend, UrgiisError | ProviderChunkDeferral> =
       reader.kind === "native"
         ? Effect.succeed((target, init) =>
@@ -317,7 +325,9 @@ export function readUrgiisPage(
               Effect.map(
                 (service): UrgiisSend =>
                   (target, { signal }) => {
-                    if (boatBudget !== null) boatBudget.phase = "reading";
+                    if (boatBudget !== null && !service.managesReadTimeout) {
+                      boatBudget.phase = "reading";
+                    }
                     return service.read(
                       target,
                       tenant.origin + tenant.makesPath,
@@ -325,6 +335,13 @@ export function readUrgiisPage(
                         signal,
                         timeoutMs: tenant.requestTimeoutMs,
                         pacingMs: tenant.pacingMs,
+                        ...(boatBudget !== null && service.managesReadTimeout
+                          ? {
+                              onPhase: (phase) => {
+                                boatBudget.phase = phase;
+                              },
+                            }
+                          : {}),
                       },
                     );
                   },
@@ -346,9 +363,13 @@ export function readUrgiisPage(
         let requestTimeout: AbortSignal | undefined;
         return Effect.tryPromise({
           try: async (signal) => {
-            const timeout = AbortSignal.timeout(tenant.requestTimeoutMs);
+            const timeout = managesTimeout
+              ? undefined
+              : AbortSignal.timeout(tenant.requestTimeoutMs);
             requestTimeout = timeout;
-            const combined = AbortSignal.any([signal, timeout]);
+            const combined = timeout
+              ? AbortSignal.any([signal, timeout])
+              : signal;
             const headers =
               tenant.transport === "proxy"
                 ? BrowserProfiles.documentHeaders(
@@ -383,6 +404,14 @@ export function readUrgiisPage(
           catch: (cause): UrgiisError | ProviderChunkDeferral => {
             // Kernel has no room for a browser now: nothing was requested.
             if (ProviderChunkClock.isDeferral(cause)) return cause;
+            if (cause instanceof YardReaderDeferred) {
+              return new ProviderTurnDeferred({
+                host: tenant.origin,
+                stage: "allowance",
+                elapsedMs: 0,
+                queuedMs: 0,
+              });
+            }
             if (cause instanceof UrgiisReceiptUnavailable) {
               return {
                 ...urgiisError("ordinary receipt " + url, cause),

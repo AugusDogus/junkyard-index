@@ -138,8 +138,15 @@ export interface BoatReader {
       readonly signal: AbortSignal;
       readonly timeoutMs: number;
       readonly pacingMs: number;
+      /** Optional lifecycle callback for readers that serialize opens across
+       * yards, so waiting in the open queue is distinguished from an active
+       * read attempt. */
+      readonly onPhase?: (phase: "queued" | "reading") => void;
     },
   ) => Promise<DocumentResponse>;
+  /** True when the reader starts its own `timeoutMs` timer after any shared
+   * open-queue wait, so the caller passes only the outer abort signal. */
+  readonly managesReadTimeout?: boolean;
   /** Deletes any held remote browser once no more browser-backed yards remain
    * in the run, so idle browsers do not keep billing during hand-over or publish. */
   readonly release?: () => Promise<void>;

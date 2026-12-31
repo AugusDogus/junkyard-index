@@ -48,6 +48,22 @@ export class YardReaderStopped extends Error {
   }
 }
 
+/** The yard's request aborted or timed out while waiting in the shared browser
+ * open queue, before any request reached its site. The run retries it in the
+ * next chunk without blocking the yard. */
+export class YardReaderDeferred extends Error {
+  override readonly name = "YardReaderDeferred";
+  constructor(
+    readonly host: string,
+    readonly reason: string,
+    readonly retryAfterMs = 15_000,
+  ) {
+    super(
+      `${host} deferred before opening: ${reason}. No request reached the yard; the next chunk will retry it.`,
+    );
+  }
+}
+
 /** One read failed. Nothing was kept from it, so prior inventory stays. */
 export class KernelYardReaderError extends Error {
   override readonly name = "KernelYardReaderError";
@@ -87,6 +103,9 @@ const OPEN_GOTO_SECONDS = 25;
 const MAX_EXPIRED = 3;
 /** Opens of a yard that may fail in a row in one browser. */
 const MAX_FAILED_OPENS = 4;
+/** Fresh browsers that may fail before opening any yard in one UTC day before
+ * further fresh-boot failures stop the yard cleanly instead of looping. */
+const MAX_BAD_BOOTS = 3;
 /** How long yards wait while Kernel has no room for a browser, and how often it
  * is asked. URG publishes as one run, and the Worker drops a run's progress
  * after five passes in a row without any, each five minutes or more apart. So
@@ -166,6 +185,10 @@ interface Browser {
   /** Until when earlier chunks logged its cost. */
   loggedUntil: number;
   users: number;
+  /** True once at least one yard has cleared its landing check in this browser.
+   * A browser that fails before opening any yard is treated as a bad fresh boot
+   * rather than spending that first yard's per-host daily replacement. */
+  openedAnyYard: boolean;
   /** Replaced: deleted once no yard is using it. */
   retired: boolean;
 }
@@ -199,6 +222,13 @@ const marker = (kind: "replaced" | "stopped" | "busy", host: string) =>
   `kernel-yards:${kind}:${host}:`;
 const BROWSER_ROW = "kernel-yards:browser:";
 const BUSY_ROW = marker("busy", "all");
+
+const abortReason = (signal: AbortSignal): string => {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error && reason.message) return reason.message;
+  if (typeof reason === "string" && reason.length > 0) return reason;
+  return "aborted while waiting to open";
+};
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -248,6 +278,8 @@ export function kernelYardReader(
     const at = new Date(now());
     return Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate());
   };
+  const badBootPrefix = () =>
+    `kernel-yards:bad-boot:${new Date(today()).toISOString().slice(0, 10)}:`;
   const mark = async (prefix: string) => {
     const id = prefix + crypto.randomUUID();
     const startedAt = now();
@@ -313,10 +345,16 @@ export function kernelYardReader(
     });
     try {
       const { id } = await KernelSessions.create(config.apiKey, PROFILE, send);
+      let removed = false;
       return {
         id,
-        remove: () =>
-          KernelSessions.stop(config.apiKey, id, send).catch(() => undefined),
+        remove: () => {
+          if (removed) return Promise.resolve();
+          removed = true;
+          return KernelSessions.stop(config.apiKey, id, send).catch(
+            () => undefined,
+          );
+        },
         rowId,
         startedAt,
         tabs: new Map(),
@@ -324,6 +362,7 @@ export function kernelYardReader(
         lastUsedAt: now(),
         loggedUntil: startedAt,
         users: 0,
+        openedAnyYard: false,
         retired: false,
       };
     } catch (cause) {
@@ -372,9 +411,47 @@ export function kernelYardReader(
     state.browser = null;
   };
 
-  /** Gives `host` its one new browser of the day, or stops it. */
-  const replace = async (stuck: Browser, host: string, reason: string) => {
+  /** Gives `host` its one new browser of the day, or stops it. A freshly booted
+   * browser that failed before opening any yard spends the bounded daily
+   * bad-boot allowance instead of `host`'s per-host replacement, unless this
+   * very read already replaced a browser and failed immediately on the next. */
+  const replace = async (
+    stuck: Browser,
+    host: string,
+    reason: string,
+    replacedHere: boolean,
+  ) => {
     const rows = await ledger.listSince("urgiis", today());
+    if (!stuck.openedAnyYard) {
+      if (replacedHere) {
+        await mark(marker("stopped", host));
+        throw new YardReaderStopped(
+          host,
+          `${reason}, after it already had one new browser for this read`,
+        );
+      }
+      const prefix = badBootPrefix();
+      const badBoots = rows.filter(({ id }) => id.startsWith(prefix)).length;
+      if (badBoots >= MAX_BAD_BOOTS) {
+        await mark(marker("stopped", host));
+        throw new YardReaderStopped(
+          host,
+          `${reason}, after ${MAX_BAD_BOOTS} fresh browsers failed before opening any yard today`,
+        );
+      }
+      await mark(prefix);
+      log(
+        JSON.stringify({
+          event: "kernel_yard_browser_replaced",
+          host,
+          reason,
+          badBoot: true,
+          badBoots: badBoots + 1,
+        }),
+      );
+      retire(stuck);
+      return;
+    }
     if (rows.some(({ id }) => id.startsWith(marker("replaced", host)))) {
       await mark(marker("stopped", host));
       throw new YardReaderStopped(
@@ -414,10 +491,13 @@ export function kernelYardReader(
   };
 
   /** Runs `fn` inside `browser.openTurn`, releasing the queue even if `signal`
-   * aborts while waiting. */
+   * aborts while waiting. Aborting before acquiring the turn throws a
+   * non-terminal `YardReaderDeferred` because nothing was sent to the yard. */
   const withOpenTurn = async <T>(
     browser: Browser,
+    host: string,
     signal: AbortSignal,
+    onPhase: ((phase: "queued" | "reading") => void) | undefined,
     fn: () => Promise<T>,
   ): Promise<T> => {
     const wait = browser.openTurn;
@@ -427,19 +507,23 @@ export function kernelYardReader(
     });
     browser.openTurn = wait.then(() => next);
     try {
+      onPhase?.("queued");
       await new Promise<void>((resolve, reject) => {
         if (signal.aborted) {
-          reject(signal.reason);
+          reject(new YardReaderDeferred(host, abortReason(signal)));
           return;
         }
-        const onAbort = () => reject(signal.reason);
+        const onAbort = () =>
+          reject(new YardReaderDeferred(host, abortReason(signal)));
         signal.addEventListener("abort", onAbort, { once: true });
         void wait.then(() => {
           signal.removeEventListener("abort", onAbort);
           resolve();
         });
       });
-      signal.throwIfAborted();
+      if (signal.aborted) {
+        throw new YardReaderDeferred(host, abortReason(signal));
+      }
       return await fn();
     } finally {
       release();
@@ -448,15 +532,21 @@ export function kernelYardReader(
 
   /** The page, or why this browser cannot read the yard. `retired` means
    * another yard already retired this browser, so this yard retries on the
-   * replacement without spending its own daily replacement. */
+   * replacement without spending its own daily replacement. `replaced` means
+   * this yard replaced the browser itself inside this read. */
   const attempt = async (
     browser: Browser,
     url: string,
     landing: string,
     timeoutMs: number,
     signal: AbortSignal,
+    replacedHere: boolean,
+    onPhase: ((phase: "queued" | "reading") => void) | undefined,
   ): Promise<
-    Page | { readonly stuck: string } | { readonly retired: true }
+    | Page
+    | { readonly stuck: string }
+    | { readonly retired: true }
+    | { readonly replaced: true }
   > => {
     const { host } = new URL(url);
     const tab = browser.tabs.get(host) ?? {
@@ -470,61 +560,82 @@ export function kernelYardReader(
     // again, and one reload clears it.
     for (let reopened = false; ; reopened = true) {
       if (!tab.opened) {
-        const openedResult = await withOpenTurn(browser, signal, async () => {
-          if (browser.retired) return { retired: true as const };
-          if (tab.failedOpens >= MAX_FAILED_OPENS) {
-            await replace(
-              browser,
-              host,
-              `its makes page failed ${MAX_FAILED_OPENS} times in a row`,
-            );
-            return { retired: true as const };
-          }
-          tab.failedOpens++;
-          if (yard) yard.opens++;
-          const opened = OpenedSchema.parse(
-            await run(
-              "open",
-              browser,
-              host,
-              openCode(landing),
-              OPEN_SECONDS + 10,
-              signal,
-            ),
-          );
-          if (opened.challenged) {
-            if (!browser.retired) {
+        const openedResult = await withOpenTurn(
+          browser,
+          host,
+          signal,
+          onPhase,
+          async () => {
+            if (browser.retired) return { retired: true as const };
+            if (tab.failedOpens >= MAX_FAILED_OPENS) {
               await replace(
                 browser,
                 host,
-                "the Cloudflare check did not clear",
+                `its makes page failed ${MAX_FAILED_OPENS} times in a row`,
+                replacedHere,
               );
+              return { replaced: true as const };
             }
-            return { retired: true as const };
-          }
-          if (opened.status !== 200) {
-            return {
-              page: {
-                // A 404 or 410 here would say that the page being read is gone.
-                status:
-                  opened.status === 404 || opened.status === 410
-                    ? 502
-                    : Math.max(200, opened.status),
-                url: landing,
-                redirected: false,
-                headers: {},
-                body: "",
-              } satisfies Page,
-            };
-          }
-          tab.opened = true;
-          tab.failedOpens = 0;
-          if (yard) yard.opened = true;
-          return { page: null };
-        });
+            tab.failedOpens++;
+            if (yard) yard.opens++;
+            onPhase?.("reading");
+            const openSignal = AbortSignal.any([
+              signal,
+              AbortSignal.timeout(timeoutMs),
+            ]);
+            const opened = OpenedSchema.parse(
+              await run(
+                "open",
+                browser,
+                host,
+                openCode(landing),
+                OPEN_SECONDS + 10,
+                openSignal,
+              ),
+            );
+            if (opened.challenged) {
+              if (!browser.retired) {
+                await replace(
+                  browser,
+                  host,
+                  "the Cloudflare check did not clear",
+                  replacedHere,
+                );
+                return { replaced: true as const };
+              }
+              return { retired: true as const };
+            }
+            if (opened.status !== 200) {
+              return {
+                page: {
+                  // A 404 or 410 here would say that the page being read is gone.
+                  status:
+                    opened.status === 404 || opened.status === 410
+                      ? 502
+                      : Math.max(200, opened.status),
+                  url: landing,
+                  redirected: false,
+                  headers: {},
+                  body: "",
+                } satisfies Page,
+              };
+            }
+            tab.opened = true;
+            tab.failedOpens = 0;
+            browser.openedAnyYard = true;
+            if (yard) yard.opened = true;
+            return { page: null };
+          },
+        );
         if ("retired" in openedResult) return { retired: true };
+        if ("replaced" in openedResult) return { replaced: true };
         if (openedResult.page !== null) return openedResult.page;
       }
+      onPhase?.("reading");
+      const readSignal = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(timeoutMs),
+      ]);
       const page = PageSchema.parse(
         await run(
           "read",
@@ -532,7 +643,7 @@ export function kernelYardReader(
           host,
           readCode(url, timeoutMs),
           Math.ceil(timeoutMs / 1_000) + 5,
-          signal,
+          readSignal,
         ),
       );
       if (page.headers["cf-mitigated"] === undefined) return page;
@@ -547,6 +658,7 @@ export function kernelYardReader(
     landing: string,
     timeoutMs: number,
     signal: AbortSignal,
+    onPhase: ((phase: "queued" | "reading") => void) | undefined,
   ): Promise<Page> => {
     const { host } = new URL(url);
     const rows = await ledger.listSince("urgiis", today());
@@ -561,6 +673,7 @@ export function kernelYardReader(
       );
     const refused = await (allowed ??= config.spent(new Date(now())));
     if (refused !== null) throw new YardReaderStopped(host, refused);
+    let replacedHere = false;
     for (;;) {
       const browser = await current(host);
       browser.users++;
@@ -568,12 +681,29 @@ export function kernelYardReader(
       let stuck: string | null = null;
       let retryRetired = false;
       try {
-        const page = await attempt(browser, url, landing, timeoutMs, signal);
+        const page = await attempt(
+          browser,
+          url,
+          landing,
+          timeoutMs,
+          signal,
+          replacedHere,
+          onPhase,
+        );
         if ("retired" in page) {
+          retryRetired = true;
+        } else if ("replaced" in page) {
+          replacedHere = true;
           retryRetired = true;
         } else if (!("stuck" in page)) {
           return page;
+        } else if (browser.retired) {
+          retryRetired = true;
         } else {
+          // Retire synchronously before awaiting any ledger write so two
+          // expired pages racing outside `openTurn` cannot both spend a
+          // replacement marker on the same browser.
+          retire(browser);
           stuck = page.stuck;
         }
       } catch (cause) {
@@ -597,19 +727,24 @@ export function kernelYardReader(
         if (browser.retired && browser.users === 0) await browser.remove();
       }
       if (!retryRetired && stuck !== null) {
-        if (!browser.retired || stuck === "Kernel closed its browser") {
-          await replace(browser, host, stuck);
-          if (browser.retired && browser.users === 0) await browser.remove();
-        }
+        await replace(browser, host, stuck, replacedHere);
+        replacedHere = true;
+        if (browser.retired && browser.users === 0) await browser.remove();
       }
-      signal.throwIfAborted();
+      if (signal.aborted) {
+        if (retryRetired) {
+          throw new YardReaderDeferred(host, abortReason(signal));
+        }
+        signal.throwIfAborted();
+      }
     }
   };
 
   return {
+    managesReadTimeout: true,
     // The browser opens with the first read, in under a second.
     ready: async () => {},
-    read: async (url, landing, { signal, timeoutMs, pacingMs }) => {
+    read: async (url, landing, { signal, timeoutMs, pacingMs, onPhase }) => {
       const { origin, host } = new URL(url);
       if (new URL(landing).origin !== origin)
         throw new KernelYardReaderError(
@@ -629,12 +764,17 @@ export function kernelYardReader(
       };
       report.set(host, own);
       const reading = yard.turn.then(async () => {
-        signal.throwIfAborted();
+        if (signal.aborted) {
+          throw new YardReaderDeferred(host, abortReason(signal));
+        }
         const rest = yard.endedAt + pacingMs - now();
         if (rest > 0) await sleep(rest);
+        if (signal.aborted) {
+          throw new YardReaderDeferred(host, abortReason(signal));
+        }
         const startedAt = now();
         try {
-          const page = await readPage(url, landing, timeoutMs, signal);
+          const page = await readPage(url, landing, timeoutMs, signal, onPhase);
           own.pages++;
           return page;
         } finally {
