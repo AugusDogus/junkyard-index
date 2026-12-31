@@ -10,6 +10,7 @@ COPY edge/apps/marketing/package.json ./edge/apps/marketing/package.json
 COPY edge/apps/hosted/cloud/package.json ./edge/apps/hosted/cloud/package.json
 COPY edge/apps/hosted/cloud/web/package.json ./edge/apps/hosted/cloud/web/package.json
 COPY edge/packages/crawlers/package.json ./edge/packages/crawlers/package.json
+COPY edge/packages/email/package.json ./edge/packages/email/package.json
 COPY edge/packages/inventory/package.json ./edge/packages/inventory/package.json
 COPY edge/packages/oracles/package.json ./edge/packages/oracles/package.json
 COPY edge/packages/search/package.json ./edge/packages/search/package.json
