@@ -174,9 +174,9 @@ import { runCronStagingCleanup } from "./ingestion/staging-cleanup.ts";
 import type { RunDiagnostics } from "./ingestion/run-diagnostics.ts";
 import { reportUnreadYards } from "./ingestion/unread-yards.ts";
 import {
+  canRetryUrgiisTenantFromDiagnostics,
   mergeUrgiisSingleTenantTerminalCursor,
   scheduleUrgiisYardRetries as scheduleUrgiisYardRetriesInBucket,
-  selectUrgiisClosingDriftRetryTenants,
 } from "./ingestion/urgiis-yard-retry.ts";
 import {
   createOperatorPassCoordinator,
@@ -2249,15 +2249,21 @@ export default DailyIngestion.make(
                 Effect.map(summarizePassResult),
               ),
             canRetryUrgiisTenant: ({ day, tenantCode, runId }) =>
-              readRunDiagnostics(handoffBucket, day, "urgiis", runId, {
-                fallbackToLatest: true,
-              }).pipe(
-                Effect.map((diagText) =>
-                  selectUrgiisClosingDriftRetryTenants(diagText).includes(tenantCode),
-                ),
-              ),
-            onUrgiisRetryExhausted: ({ day, runId }) =>
-              reportQuietYards("urgiis", day, runId).pipe(Effect.provide(runtimeConfigLayer)),
+              canRetryUrgiisTenantFromDiagnostics({
+                bucket: handoffBucket,
+                day,
+                tenantCode,
+                runId,
+              }),
+            onUrgiisRetryExhausted: ({ day, runId, pendingRetryTenants }) => {
+              const skipYards = new Set(
+                pendingRetryTenants.flatMap((code) => tenantYardCodes(code)),
+              );
+
+              return reportQuietYards("urgiis", day, runId, skipYards).pipe(
+                Effect.provide(runtimeConfigLayer),
+              );
+            },
           });
 
           return {
