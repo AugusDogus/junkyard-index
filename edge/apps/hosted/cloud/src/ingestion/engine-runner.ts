@@ -22,6 +22,7 @@ import {
   type TransportRawResponse,
   type TransportRegistry,
 } from "@junkyard-index/crawlers/engine/transport";
+import { ACEPICKAPART_SOURCE } from "@junkyard-index/crawlers/sources/acepickapart";
 import { AERO_SOURCE } from "@junkyard-index/crawlers/sources/aero";
 import { ALLN1_SOURCE } from "@junkyard-index/crawlers/sources/alln1";
 import { ALSAUTO_SOURCE } from "@junkyard-index/crawlers/sources/alsauto";
@@ -242,6 +243,9 @@ export const UNIFIED_ENGINE_LIVE_SOURCES = [
   "oem",
   "pratt",
 
+  // HTTP Worker batch: Jupiter WP AJAX (1)
+  "acepickapart",
+
   // Proxy Container batch: VinPlus Proxy (4)
   "pickers",
   "littleton",
@@ -354,6 +358,7 @@ const UNIFIED_ENGINE_SOURCE_REGISTRY: Readonly<
   denton: registerEngineSource(DENTON_SOURCE),
   oem: registerEngineSource(OEM_SOURCE),
   pratt: registerEngineSource(PRATT_SOURCE),
+  acepickapart: registerEngineSource(ACEPICKAPART_SOURCE),
   pickers: registerEngineSource(PICKERS_SOURCE),
   littleton: registerEngineSource(LITTLETON_SOURCE),
   pipes: registerEngineSource(PIPES_SOURCE),

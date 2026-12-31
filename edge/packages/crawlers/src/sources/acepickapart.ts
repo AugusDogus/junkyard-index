@@ -1,6 +1,5 @@
 import {
   documentedOverride,
-  normalizeCanonicalColor,
   normalizeCanonicalMake,
   Schema,
   VehicleResult,
@@ -399,9 +398,7 @@ function usableText(value: string | null): string | null {
 function formatColor(raw: string | null): string | null {
   const value = usableText(raw);
 
-  return value === null
-    ? null
-    : normalizeCanonicalColor(value.toLowerCase().replace(/\b[a-z]/gu, (ch) => ch.toUpperCase()));
+  return value === null ? null : value.toLowerCase().replace(/\b[a-z]/gu, (ch) => ch.toUpperCase());
 }
 
 function formatEngine(raw: string | null): string | null {
@@ -540,7 +537,10 @@ export const ACEPICKAPART_SOURCE: SourceDefinition<AcepickapartRow, Acepickapart
 
     return VehicleResult.accepted({
       source: "acepickapart",
-      vin: row.stockNumber,
+      // Ace Pick-A-Part exposes stock numbers only (never VINs). Leaving vin
+      // empty forces vin-or-yard-id to mint ~nv1: keys even for pre-1981 cars
+      // whose 6-char stock numbers would otherwise match pre-1981 VIN length.
+      vin: "",
       year,
       make: canonicalMake,
       model,
