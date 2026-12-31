@@ -183,7 +183,7 @@ export const HOLLANDERSTORES_YARDS = [
     email: null,
     lat: 41.043881799632,
     lng: -74.373713342462,
-    websiteUrl: "https://milfordmotorsus.hollanderstores.com/",
+    websiteUrl: "https://milfordparts.hollanderstores.com/",
     minimum: 34,
   },
   {

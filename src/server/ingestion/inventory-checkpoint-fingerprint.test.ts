@@ -30,8 +30,8 @@ describe("inventory checkpoint fingerprint", () => {
         lone: "\ud800x\udc00",
       }),
     ).toBe("81724db4");
-    expect(HollanderstoresCursor.initial().scope).toBe("c26d1e7f");
-    expect(HollanderstoresCursor.initial().checksum).toBe("10175b25");
+    expect(HollanderstoresCursor.initial().scope).toBe("d4d8553b");
+    expect(HollanderstoresCursor.initial().checksum).toBe("bf50b724");
     // The HTP scope binds the supplier roster and census protocol, so a
     // roster or protocol change moves it (v4: opening and closing censuses
     // of the unsorted listing and slices).

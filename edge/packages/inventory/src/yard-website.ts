@@ -55,7 +55,7 @@ const configuredWebsites = new Map(
     "hollanderstores:sunlineparts": "https://sunlineparts.hollanderstores.com/",
     "hollanderstores:spilmanautopart": "https://spilmanautopart.hollanderstores.com/",
     "hollanderstores:robertsons": "https://robertsons.hollanderstores.com/",
-    "hollanderstores:milfordmotorsus": "https://milfordmotorsus.hollanderstores.com/",
+    "hollanderstores:milfordmotorsus": "https://milfordparts.hollanderstores.com/",
     "hollanderstores:terryvilleauto": "https://terryvilleauto.hollanderstores.com/",
     "hollanderstores:aabcoautoparts": "https://aabcoautoparts.hollanderstores.com/",
     "hollanderstores:flap": "https://flap.hollanderstores.com/",
