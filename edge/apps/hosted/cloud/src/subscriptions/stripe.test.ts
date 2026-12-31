@@ -151,13 +151,14 @@ test("checkout only uses the USD price and billing interval the buyer selected",
   }
 });
 
-test("webhooks authenticate raw bytes, timestamp and mode, then return only the customer ID", async () => {
+test("webhooks authenticate raw bytes, timestamp, mode, and platform account", async () => {
   const settings = billing(async () => Response.error());
 
-  const payload = (live: boolean) =>
+  const payload = (live: boolean, account?: string) =>
     JSON.stringify({
       livemode: live,
       type: "customer.subscription.updated",
+      ...(account ? { account } : undefined),
       data: { object: { customer: "cus_1", status: "active" } },
     });
 
@@ -177,10 +178,246 @@ test("webhooks authenticate raw bytes, timestamp and mode, then return only the 
 
   const now = Math.floor(Date.now() / 1000);
 
-  expect(await verify(payload(true), now)).toBe("cus_1");
+  expect(await verify(payload(true), now)).toEqual({
+    syncCustomerId: "cus_1",
+    alert: null,
+  });
   await expect(verify(payload(true) + " ", now, payload(true))).rejects.toThrow();
   await expect(verify(payload(false), now)).rejects.toThrow();
+  await expect(verify(payload(true, "acct_connected"), now)).rejects.toThrow();
   await expect(verify(payload(true), now - 301)).rejects.toThrow();
+});
+
+test("verifyStripeEvent extracts non-PII billing.stripe_alert payloads and preserves customer sync", async () => {
+  const settings = billing(async () => Response.error());
+  const now = Math.floor(Date.now() / 1000);
+
+  const verifyObject = (event: {
+    readonly id?: string;
+    readonly type: string;
+    readonly account?: string;
+    readonly object: unknown;
+  }) => {
+    const body = JSON.stringify({
+      ...(event.id ? { id: event.id } : undefined),
+      livemode: true,
+      type: event.type,
+      ...(event.account ? { account: event.account } : undefined),
+      data: { object: event.object },
+    });
+
+    const hash = createHmac("sha256", "whsec_fixture")
+      .update(String(now) + "." + body)
+      .digest("hex");
+
+    return Effect.runPromise(
+      verifyStripeEvent(settings, new TextEncoder().encode(body), "t=" + now + ",v1=" + hash),
+    );
+  };
+
+  // Connected account alert event must still be rejected.
+  await expect(
+    verifyObject({
+      id: "evt_acct_dispute",
+      type: "charge.dispute.created",
+      account: "acct_123",
+      object: { id: "dp_1", amount: 700, currency: "usd" },
+    }),
+  ).rejects.toThrow();
+
+  // invoice.payment_failed syncs customer AND builds alert without leaking PII.
+  const failedInvoice = await verifyObject({
+    id: "evt_inv_fail_1",
+    type: "invoice.payment_failed",
+    object: {
+      id: "in_1",
+      customer: "cus_1",
+      customer_email: "alice@example.invalid",
+      customer_name: "Alice Example",
+      customer_phone: "+15550109999",
+      customer_address: { line1: "123 Secret St" },
+      amount_due: 700,
+      currency: "usd",
+      status: "open",
+      billing_reason: "subscription_cycle",
+    },
+  });
+
+  expect(failedInvoice).toEqual({
+    syncCustomerId: "cus_1",
+    alert: {
+      event: "billing.stripe_alert",
+      key: "evt_inv_fail_1",
+      data: {
+        summary:
+          "Stripe invoice payment failed: $7.00 (in_1, customer cus_1, status open, reason subscription_cycle)",
+        eventId: "evt_inv_fail_1",
+        eventType: "invoice.payment_failed",
+        objectId: "in_1",
+        customerId: "cus_1",
+        amountCents: 700,
+        currency: "usd",
+        status: "open",
+        reason: "subscription_cycle",
+      },
+    },
+  });
+
+  // Dispute with no customer field and PII in evidence decodes safely with zero PII.
+  const dispute = await verifyObject({
+    id: "evt_dp_1",
+    type: "charge.dispute.created",
+    object: {
+      id: "dp_1",
+      amount: 6000,
+      currency: "usd",
+      status: "needs_response",
+      reason: "fraudulent",
+      evidence: {
+        customer_name: "Alice Example",
+        customer_email_address: "alice@example.invalid",
+        billing_address: "123 Secret St",
+      },
+    },
+  });
+
+  expect(dispute).toEqual({
+    syncCustomerId: null,
+    alert: {
+      event: "billing.stripe_alert",
+      key: "evt_dp_1",
+      data: {
+        summary: "Stripe dispute created: $60.00 (dp_1, status needs_response, reason fraudulent)",
+        eventId: "evt_dp_1",
+        eventType: "charge.dispute.created",
+        objectId: "dp_1",
+        customerId: null,
+        amountCents: 6000,
+        currency: "usd",
+        status: "needs_response",
+        reason: "fraudulent",
+      },
+    },
+  });
+
+  // Dispute updated/funds_withdrawn/closed with missing optional fields never fail decoding.
+  const minimalDisputeUpdate = await verifyObject({
+    id: "evt_dp_upd",
+    type: "charge.dispute.updated",
+    object: { id: "dp_1", status: null, reason: null },
+  });
+
+  expect(minimalDisputeUpdate).toEqual({
+    syncCustomerId: null,
+    alert: {
+      event: "billing.stripe_alert",
+      key: "evt_dp_upd",
+      data: {
+        summary: "Stripe dispute updated (dp_1)",
+        eventId: "evt_dp_upd",
+        eventType: "charge.dispute.updated",
+        objectId: "dp_1",
+        customerId: null,
+        amountCents: null,
+        currency: null,
+        status: null,
+        reason: null,
+      },
+    },
+  });
+
+  // Refund updated and bounty escrow tagging.
+  const bountyRefund = await verifyObject({
+    id: "evt_ref_bounty",
+    type: "charge.refund.updated",
+    object: {
+      id: "re_bounty_1",
+      amount: 8500,
+      currency: "usd",
+      status: "failed",
+      reason: "requested_by_customer",
+      failure_reason: "expired_or_canceled_card",
+      metadata: { jyi_bounty_id: "11111111-1111-4111-8111-111111111111" },
+    },
+  });
+
+  expect(bountyRefund).toEqual({
+    syncCustomerId: null,
+    alert: {
+      event: "billing.stripe_alert",
+      key: "evt_ref_bounty",
+      data: {
+        summary:
+          "Stripe refund updated [bounty]: $85.00 (re_bounty_1, status failed, reason expired_or_canceled_card)",
+        eventId: "evt_ref_bounty",
+        eventType: "charge.refund.updated",
+        objectId: "re_bounty_1",
+        customerId: null,
+        amountCents: 8500,
+        currency: "usd",
+        status: "failed",
+        reason: "expired_or_canceled_card",
+      },
+    },
+  });
+
+  // Partial charge refund tagged via bounty transfer_group and fallback key when event.id is absent.
+  const partialBountyChargeRefund = await verifyObject({
+    type: "charge.refunded",
+    object: {
+      id: "ch_bounty_1",
+      amount: 8500,
+      amount_refunded: 2500,
+      currency: "usd",
+      status: "succeeded",
+      refunded: false,
+      transfer_group: "bounty_11111111-1111-4111-8111-111111111111",
+    },
+  });
+
+  expect(partialBountyChargeRefund).toEqual({
+    syncCustomerId: null,
+    alert: {
+      event: "billing.stripe_alert",
+      key: "charge.refunded:ch_bounty_1",
+      data: {
+        summary:
+          "Stripe charge refunded [bounty]: $25.00 (ch_bounty_1, status succeeded, reason partial_refund)",
+        eventId: "unknown",
+        eventType: "charge.refunded",
+        objectId: "ch_bounty_1",
+        customerId: null,
+        amountCents: 2500,
+        currency: "usd",
+        status: "succeeded",
+        reason: "partial_refund",
+      },
+    },
+  });
+
+  // Existing sync-only events do not emit alerts.
+  for (const type of [
+    "invoice.paid",
+    "customer.subscription.updated",
+    "checkout.session.completed",
+  ]) {
+    expect(await verifyObject({ id: "evt_sync", type, object: { customer: "cus_1" } })).toEqual({
+      syncCustomerId: "cus_1",
+      alert: null,
+    });
+  }
+
+  // Unknown event returns null sync and null alert.
+  expect(
+    await verifyObject({
+      id: "evt_unknown",
+      type: "payment_intent.created",
+      object: { id: "pi_1" },
+    }),
+  ).toEqual({
+    syncCustomerId: null,
+    alert: null,
+  });
 });
 
 test("bind before checkout, retry with the same key, reconcile access and stop alerts on downgrade", async () => {

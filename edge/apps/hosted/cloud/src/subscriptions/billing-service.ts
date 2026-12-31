@@ -1,8 +1,9 @@
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { Config, Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { emitOpsWebhook } from "../telemetry/ops-webhook.ts";
 import { createBillingCheckout, createBillingPortal, polarOverview } from "./billing-overview.ts";
-import { stripeRequest, stripeSettings, verifyStripeEvent } from "./stripe.ts";
+import { type StripeBilling, stripeRequest, stripeSettings, verifyStripeEvent } from "./stripe.ts";
 import {
   hasPriorStripeSubscription,
   startStripeCheckout,
@@ -176,18 +177,30 @@ export const checkoutReturn = Effect.fnUntraced(function* (userId: string) {
 export const receiveStripeWebhook = Effect.fnUntraced(function* (
   body: ArrayBuffer,
   signature: string,
+  options?: {
+    readonly stripeTransport?: StripeBilling["transport"];
+    readonly opsWebhookTransport?: typeof fetch;
+  },
 ) {
-  const billing = yield* stripeSettings;
+  const loaded = yield* stripeSettings;
 
-  if (!billing) return 404;
+  if (!loaded) return 404;
 
-  const customer = yield* verifyStripeEvent(billing, new Uint8Array(body), signature).pipe(
+  const billing = options?.stripeTransport
+    ? { ...loaded, transport: options.stripeTransport }
+    : loaded;
+
+  const verified = yield* verifyStripeEvent(billing, new Uint8Array(body), signature).pipe(
     Effect.option,
   );
 
-  if (Option.isNone(customer)) return 400;
+  if (Option.isNone(verified)) return 400;
 
-  if (customer.value) yield* syncStripeCustomer(billing, customer.value);
+  if (verified.value.syncCustomerId)
+    yield* syncStripeCustomer(billing, verified.value.syncCustomerId);
+
+  if (verified.value.alert)
+    yield* emitOpsWebhook(verified.value.alert, options?.opsWebhookTransport);
 
   return 204;
 });
