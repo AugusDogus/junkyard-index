@@ -1,4 +1,12 @@
 import { kyselyAdapter } from "@better-auth/kysely-adapter";
+import {
+  linkSegment,
+  mutedBlock,
+  paragraphBlock,
+  primaryButtonBlock,
+  renderEmailLayout,
+  textSegment,
+} from "@junkyard-index/email";
 import { betterAuth } from "better-auth/minimal";
 import { oAuthProxy } from "better-auth/plugins/oauth-proxy";
 import { Config, Effect, Option, Redacted, Schema } from "effect";
@@ -125,10 +133,36 @@ export async function sendPasswordResetEmail(
         replyTo: ["support@junkyardindex.com"],
         subject: "Reset your password",
         text: "Reset your Junkyard Index password using this link:\n\n" + resetUrl,
-        html:
-          '<p>Reset your Junkyard Index password:</p><p><a href="' +
-          resetUrl.replaceAll('"', "&quot;") +
-          '">Reset Password</a></p>',
+        html: renderEmailLayout({
+          preview: "Reset your Junkyard Index password",
+          heading: "Reset your password",
+          blocks: [
+            paragraphBlock([
+              textSegment(
+                "We received a request to reset your password for your Junkyard Index account. Click the button below to set a new password.",
+              ),
+            ]),
+            primaryButtonBlock("Reset password", resetUrl, "left"),
+            mutedBlock([
+              textSegment(
+                "This link will expire in 1 hour. If you didn't request a password reset, you can safely ignore this email.",
+              ),
+            ]),
+          ],
+          footer: [
+            {
+              segments: [
+                textSegment(
+                  "If the button above doesn't work, copy and paste this link into your browser:",
+                ),
+              ],
+            },
+            {
+              breakAll: true,
+              segments: [linkSegment(resetUrl, resetUrl)],
+            },
+          ],
+        }),
       },
       transport,
     ).pipe(

@@ -199,7 +199,7 @@ test("email digest renders a quiet 1-line nearby bounty footer using net puller 
   );
   expect(single.message.text).not.toContain("$100");
   expect(single.message.html.indexOf("Headed to the yard?")).toBeLessThan(
-    single.message.html.indexOf("<hr/>"),
+    single.message.html.indexOf("<hr"),
   );
 
   const [multiple] = renderInbox("email", [{ id: "1", payload: alert }], [], "group", {
@@ -293,4 +293,74 @@ test("email and Discord alerts render Last checked <Mon D> for stale yards and s
   if (!hiddenEmail || hiddenEmail.channel !== "email") throw Error("Expected email.");
   expect(hiddenEmail.message.html).not.toContain(old.detailsUrl);
   expect(hiddenEmail.message.text).toContain("This yard's website is temporarily unavailable.");
+});
+
+test("10-car daily alert with long names, missing photos, and XSS stays well under Gmail 102 KB cap", () => {
+  const xss = `<script>alert("x" & 'y')</script>`;
+
+  const payload = decodeRenderAlert(
+    JSON.stringify({
+      searchId: "search-ten",
+      searchName: `Long Search ${xss} for Heavy-Duty 4WD Crew Cab Trucks`,
+      searchUrl: "https://junkyardindex.com/search?q=Ford+F-150",
+      query: `F-150 ${xss}`,
+      match: {
+        count: 14,
+        previewVehicles: Array.from({ length: 10 }, (_, index) => ({
+          ...old,
+          id: `v-${index}`,
+          vin: `1FTFW1ET0DFC0000${index}`,
+          year: 2011 + index,
+          make: "Ford",
+          model: "F-150",
+          trim: `XLT SuperCrew 4WD Long Bed ${index === 0 ? xss : ""}`.trim(),
+          color: "Oxford White",
+          stockNumber: `STK2600${index}`,
+          locationName: `International Self-Service Auto Salvage Supercenter #${index + 1}`,
+          locationCity: "Rancho Cordova",
+          state: "California",
+          stateAbbr: "CA",
+          row: String(14 + index),
+          space: String(2 + index),
+          imageUrl: index % 2 === 0 ? null : `https://photos.junkyardindex.com/sample/${index}.jpg`,
+          detailsUrl: `https://yard.example.invalid/car/${index}`,
+          availableDate: "2026-12-30",
+          yardConfirmedAt: Date.UTC(2026, 11, 30, 12, 0, 0),
+        })),
+      },
+    }),
+  );
+
+  const [email] = renderInbox("email", [{ id: "1", payload }], [], "group-10", {
+    origin: "https://junkyardindex.com",
+    unsubscribeKey: "k".repeat(32),
+    accountId: "user-10",
+    nearbyBounties: {
+      count: 2,
+      maxBountyCents: 12000,
+      maxPullerPayoutCents: 10200,
+      topBounty: null,
+      zip: "95670",
+      radiusMiles: 60,
+    },
+  });
+
+  if (!email || email.channel !== "email") throw Error("Expected email.");
+
+  const html = email.message.html;
+  expect(Buffer.byteLength(html, "utf8")).toBeLessThan(102_400);
+  expect(html).toContain("https://junkyardindex.com/icon.png");
+  expect(html).toContain("View results");
+  expect(html).toContain("No image");
+  expect(html).toContain("Row 14, Space 2");
+  expect(html).toContain("Available: Dec 30, 2026");
+  expect(html).toContain("Last checked Dec 30");
+  expect(html).toContain("Stock: STK26000");
+  expect(html).not.toContain("<script>");
+  expect(html).toContain("&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;");
+  expect(html).not.toContain("\u2014");
+  expect(email.message.headers["List-Unsubscribe"]).toMatch(
+    /^<https:\/\/junkyardindex\.com\/api\/unsubscribe\?id=search-ten&token=[0-9a-f]{64}>$/u,
+  );
+  expect(email.message.headers["List-Unsubscribe-Post"]).toBe("List-Unsubscribe=One-Click");
 });

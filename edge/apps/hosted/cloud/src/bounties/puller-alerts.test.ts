@@ -244,6 +244,49 @@ describe("formatNewBountyPullerAlertEmail", () => {
     );
     expect(email.text).toContain("https://junkyardindex.com/bounties?action=become-puller");
     expect(email.html).not.toContain("—");
+    expect(email.html).toContain("https://junkyardindex.com/icon.png");
+    expect(email.html).toContain("View request");
+    expect(Buffer.byteLength(email.html, "utf8")).toBeLessThan(102_400);
+  });
+
+  test("escapes XSS characters in puller, part, and yard names inside shared layout", () => {
+    const xss = `<script>alert("x" & 'y')</script>`;
+
+    const email = formatNewBountyPullerAlertEmail(
+      { ...sampleBounty, partName: `Headlight ${xss}` },
+      {
+        puller: {
+          userId: "puller-xss",
+          email: "sam@example.invalid",
+          displayName: `Sam ${xss}`,
+          stateAbbr: "NJ",
+          lat: 40.5,
+          lng: -74.55,
+          frequentYards: "Central",
+          canShip: true,
+          emailAlertsEnabled: true,
+        },
+        matchedYards: [
+          {
+            locationName: `Yard ${xss}`,
+            locationCity: "Franklin",
+            stateAbbr: "NJ",
+            distanceMiles: 5,
+            vehicleCount: 1,
+          },
+        ],
+        closestDistanceMiles: 5,
+        matchedByFavoriteYard: true,
+      },
+      1,
+    );
+
+    expect(email.html).not.toContain("<script>");
+    expect(email.html).toContain(
+      "&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;",
+    );
+    expect(email.html).not.toContain("\u2014");
+    expect(Buffer.byteLength(email.html, "utf8")).toBeLessThan(102_400);
   });
 });
 

@@ -160,6 +160,10 @@ test("a report reaches us once, says who to answer, and stays between them and u
       expect(email.text).toContain(BOUNTY);
       expect(email.text).toContain("Tracking says <lost>");
       expect(email.html).toContain("&lt;lost&gt;");
+      expect(email.html).toContain("https://junkyardindex.com/icon.png");
+      expect(email.html).toContain("Open bounty");
+      expect(email.html).not.toContain("\u2014");
+      expect(Buffer.byteLength(email.html, "utf8")).toBeLessThan(102_400);
       expect(emails[0]).not.toMatch(/78701|5550134|Rob Buyer/u);
 
       expect(alerts).toHaveLength(1);
@@ -265,6 +269,13 @@ test("a report never changes the deal, and the buyer can still confirm", () =>
       );
 
       expect(confirmed).toMatchObject({ ok: true, status: "completed" });
+      expect(emails).toHaveLength(2);
+      const deliveryEmail = JSON.parse(emails[1] ?? "");
+      expect(deliveryEmail.subject).toBe("Delivery confirmed: Headlight");
+      expect(deliveryEmail.html).toContain("https://junkyardindex.com/icon.png");
+      expect(deliveryEmail.html).toContain("View bounty");
+      expect(deliveryEmail.html).not.toContain("\u2014");
+      expect(Buffer.byteLength(deliveryEmail.html, "utf8")).toBeLessThan(102_400);
     }),
   ));
 

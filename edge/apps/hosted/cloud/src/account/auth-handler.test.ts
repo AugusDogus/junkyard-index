@@ -98,11 +98,36 @@ test("sendPasswordResetEmail sends via Nightmail and skips when API key is empty
 
   expect(calls).toHaveLength(1);
   expect(calls[0]?.url).toBe("https://nightmail.dev/v1/emails/send");
-  expect(JSON.parse(String(calls[0]?.init?.body))).toMatchObject({
+  const payload = JSON.parse(String(calls[0]?.init?.body));
+
+  expect(payload).toMatchObject({
     from: "Junkyard Index <alerts@junkyardindex.com>",
     to: ["driver@example.invalid"],
     replyTo: ["support@junkyardindex.com"],
     kind: "transactional",
     subject: "Reset your password",
+    text: "Reset your Junkyard Index password using this link:\n\nhttps://junkyardindex.com/auth/reset-password?token=abc",
   });
+  expect(payload.html).toContain("https://junkyardindex.com/icon.png");
+  expect(payload.html).toContain("Reset your password");
+  expect(payload.html).toContain("Reset password");
+  expect(payload.html).toContain("https://junkyardindex.com/auth/reset-password?token=abc");
+  expect(payload.html).toContain("This link will expire in 1 hour.");
+  expect(payload.html).not.toContain("\u2014");
+  expect(Buffer.byteLength(payload.html, "utf8")).toBeLessThan(102_400);
+
+  await sendPasswordResetEmail(
+    Redacted.make("nm_reset_key"),
+    "alerts@junkyardindex.com",
+    "driver@example.invalid",
+    `https://junkyardindex.com/auth/reset-password?token="><script>alert('x')</script>&a=1`,
+    undefined,
+    transport,
+  );
+
+  const escapedPayload = JSON.parse(String(calls[1]?.init?.body));
+  expect(escapedPayload.html).not.toContain("<script>");
+  expect(escapedPayload.html).toContain(
+    "&quot;&gt;&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;",
+  );
 });

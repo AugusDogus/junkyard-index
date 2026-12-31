@@ -1,4 +1,14 @@
 import {
+  factsBlock,
+  neutralCalloutBlock,
+  paragraphBlock,
+  primaryButtonBlock,
+  renderEmailLayout,
+  textSegment,
+  warningCalloutBlock,
+  type EmailFragment,
+} from "@junkyard-index/email";
+import {
   BountyStatus,
   EscrowStatus,
   formatUsd,
@@ -32,9 +42,6 @@ const ProblemRow = Schema.Struct({
   part_name: Schema.String,
   paid_cents: Schema.Int,
 });
-
-const escapeHtml = (text: string) =>
-  text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
 const whereTheMoneyIs: Readonly<Record<EscrowStatus, string>> = {
   unfunded: "not paid yet",
@@ -88,12 +95,20 @@ const notifyProblem = Effect.fnUntraced(function* (
 
   if (Option.isNone(mail)) return false;
 
+  const reasonLabel = problem.reason.replaceAll("_", " ");
+
+  const fromLabel =
+    problem.source === "dispute" ? "Stripe (the buyer's bank)" : `the ${problem.source}`;
+
+  const statusLabel = `${problem.status}, ${formatUsd(problem.paid_cents)} ${whereTheMoneyIs[problem.escrow_status]}`;
+  const bountyUrl = `https://junkyardindex.com/bounties?bounty=${problem.bounty_id}`;
+
   const lines = [
-    `Bounty: https://junkyardindex.com/bounties?bounty=${problem.bounty_id}`,
+    `Bounty: ${bountyUrl}`,
     `Part: ${problem.part_name}`,
-    `From: ${problem.source === "dispute" ? "Stripe (the buyer's bank)" : `the ${problem.source}`}`,
-    `Reason: ${problem.reason.replaceAll("_", " ")}`,
-    `Status: ${problem.status}, ${formatUsd(problem.paid_cents)} ${whereTheMoneyIs[problem.escrow_status]}`,
+    `From: ${fromLabel}`,
+    `Reason: ${reasonLabel}`,
+    `Status: ${statusLabel}`,
     ...(problem.details === null ? [] : ["", problem.details]),
     "",
     problem.source === "dispute"
@@ -103,15 +118,51 @@ const notifyProblem = Effect.fnUntraced(function* (
 
   const text = lines.join("\n");
 
+  const blocks: EmailFragment[] = [
+    factsBlock([
+      { label: "Part", value: problem.part_name },
+      { label: "From", value: fromLabel },
+      { label: "Reason", value: reasonLabel },
+      { label: "Status", value: statusLabel },
+    ]),
+  ];
+
+  if (problem.details !== null) {
+    blocks.push(neutralCalloutBlock(problem.details, { label: "Details", preWrap: true }));
+  }
+
+  if (problem.source === "dispute") {
+    blocks.push(warningCalloutBlock(disputeAdvice(problem)));
+  } else {
+    blocks.push(
+      paragraphBlock([
+        textSegment("Reply to this email to answer them. The other person has not been told."),
+      ]),
+    );
+  }
+
+  blocks.push(primaryButtonBlock("Open bounty", bountyUrl, "left"));
+
+  const html = renderEmailLayout({
+    preview: `${problem.part_name} (${reasonLabel})`,
+    heading: problem.source === "dispute" ? "Stripe payment dispute" : "Bounty problem reported",
+    blocks,
+    footer: [
+      {
+        segments: [textSegment("Internal owner alert from Junkyard Index Bounties.")],
+      },
+    ],
+  });
+
   return yield* sendNightmailEmail({
     apiKey: mail.value.nightmailApiKey,
     baseUrl: mail.value.baseUrl,
     from: `Junkyard Index Bounties <${mail.value.fromEmail}>`,
     to: [mail.value.contactEmail],
     replyTo: problem.reporter_email === null ? undefined : [problem.reporter_email],
-    subject: `Bounty problem: ${problem.reason.replaceAll("_", " ")} (${problem.part_name.replace(/\s+/gu, " ").slice(0, 80)})`,
+    subject: `Bounty problem: ${reasonLabel} (${problem.part_name.replace(/\s+/gu, " ").slice(0, 80)})`,
     text,
-    html: `<p style="white-space: pre-wrap;">${escapeHtml(text)}</p>`,
+    html,
     idempotencyKey: `bounty-problem:${once}`,
   }).pipe(
     Effect.timeout("5 seconds"),
