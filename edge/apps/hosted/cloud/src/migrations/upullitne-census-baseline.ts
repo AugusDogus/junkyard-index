@@ -31,6 +31,10 @@ const BOOTSTRAP_SHA256 = createHash("sha256")
 export const seedUpullitneCensusBaseline = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
+  // Clear pre-retirement arrival baselines so the first live YardConnect Pro
+  // crawl records existing yard stock as yard_backfill (0 alert emails).
+  yield* sql`DELETE FROM inventory.yard_arrival_baseline WHERE source = 'upullitne'`;
+
   yield* sql`INSERT INTO inventory.source_census_baseline (
     source, source_run_id, published_at, accepted, yard_counts, sha256
   ) VALUES (

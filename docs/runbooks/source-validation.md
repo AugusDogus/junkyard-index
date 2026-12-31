@@ -75,9 +75,11 @@ snapshot eventually. The default remains **30 days**.
 
 ### Rejected frozen sources
 
-`upullitne` keeps 30 days and remains retired. Its newest August 5 arrival at
-the November 15 diagnosis is 101 days old. Its vehicles are withdrawn by the
-retired-source path below.
+`upullitne` keeps 30 days. Its legacy TAP feed was retired after the November 15
+diagnosis found a 101-day-old newest arrival (August 5), and its vehicles were
+withdrawn by the retired-source path. It was un-retired on December 31, 2026
+once migrated to the live YardConnect Pro crawler (`UPULLITNE_SOURCE`), which
+publishes current yard arrivals.
 
 `brandywine` also keeps 30 days, with **no exception and no retirement**. The
 complete committed `brandywine-test-fixtures/reference.json.gz` oracle has 1,807
