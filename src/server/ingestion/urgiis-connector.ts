@@ -66,10 +66,12 @@ import {
   URGIIS_MAX_CLOSING_REPAIRS,
   type UrgiisDirectoryEntry,
   applyUrgiisClosingRepair,
+  findClosingCapBreach,
+  reuseUrgiisRepairDetail,
   urgiisClosingEvidence,
   urgiisClosingRepairMenus,
+  urgiisClosingVanishedModels,
   urgiisMenuControlsChanged,
-  urgiisPriorChangedMakePaths,
 } from "./urgiis-closing";
 import {
   ProviderChunkClock,
@@ -917,41 +919,49 @@ export function crawlUrgiisTenants<E, R>(
         result.pagesProcessed++;
         continue;
       }
+      type WorkingCursor = Exclude<UrgiisCursor, { phase: "complete" }>;
+      const startClosingRepair = (
+        baseState: WorkingCursor,
+        fetchedMenus: readonly UrgiisEntry[],
+      ) => ({
+        ...baseState,
+        closed: 0,
+        badgeDrift: { makes: 0, models: 0 },
+        closingModels: undefined,
+        closingChangedMenus: undefined,
+        closingDrift: undefined,
+        closingRepair: {
+          stage: "makes" as const,
+          pendingMenus: [],
+          fetchedMenus: [...fetchedMenus],
+        },
+      });
       const closingTasks = tasks.filter(
         (t) => t.kind === "owner" || t.kind === "makes" || t.kind === "menu",
       );
       if (
         cursor.phase === "closing" &&
         !cursor.closingRepair &&
-        cursor.closingDrift?.removedMakePaths?.length
+        cursor.closingDrift?.removedMakePaths.length
       ) {
-        const closingDrift = cursor.closingDrift;
-        const removed = new Set(closingDrift.removedMakePaths);
-        let skipped = cursor.closed;
+        const removed = new Set(cursor.closingDrift.removedMakePaths);
+        const closingCursor = cursor;
+        let skipped = closingCursor.closed;
         while (skipped < closingTasks.length) {
           const candidate = closingTasks[skipped];
           if (candidate?.kind === "menu" && removed.has(candidate.make.path))
             skipped++;
           else break;
         }
-        if (skipped !== cursor.closed) {
+        if (skipped !== closingCursor.closed) {
           cursor = yield* boundary("closing removed make skip checkpoint", () =>
             UrgiisCursor.checkpoint(
               skipped >= closingTasks.length
-                ? {
-                    ...cursor,
-                    closed: 0,
-                    badgeDrift: { makes: 0, models: 0 },
-                    closingModels: undefined,
-                    closingDrift: undefined,
-                    closingRepair: {
-                      stage: "makes",
-                      driftMakePaths: closingDrift.makePaths,
-                      pendingMenus: [],
-                      fetchedMenus: [],
-                    },
-                  }
-                : { ...cursor, closed: skipped },
+                ? startClosingRepair(
+                    closingCursor,
+                    closingCursor.closingChangedMenus ?? [],
+                  )
+                : { ...closingCursor, closed: skipped },
               tenants,
             ),
           );
@@ -961,16 +971,26 @@ export function crawlUrgiisTenants<E, R>(
       }
       const activeRepair =
         cursor.phase === "closing" ? cursor.closingRepair : undefined;
-      const repairTask: UrgiisTask | undefined = activeRepair
+      type ActiveTask =
+        | UrgiisTask
+        | { kind: "vanished"; url: string; path: string };
+      const repairTask: ActiveTask | undefined = activeRepair
         ? activeRepair.stage === "makes"
           ? { kind: "makes", url: tenant.origin + tenant.makesPath }
-          : activeRepair.pendingMenus[0]
+          : activeRepair.stage === "menus" && activeRepair.pendingMenus[0]
             ? {
                 kind: "menu",
                 url: tenant.origin + activeRepair.pendingMenus[0].path,
                 make: activeRepair.pendingMenus[0],
               }
-            : undefined
+            : activeRepair.stage === "vanished" &&
+                activeRepair.pendingVanished?.[0]
+              ? {
+                  kind: "vanished",
+                  url: tenant.origin + activeRepair.pendingVanished[0],
+                  path: activeRepair.pendingVanished[0],
+                }
+              : undefined
         : undefined;
       const repairIndex = cursor.entries.findIndex(
         (e) => e.kind === "model" && e.freshness.kind === "repair",
@@ -978,7 +998,7 @@ export function crawlUrgiisTenants<E, R>(
       const pendingIndex = cursor.entries.findIndex(
         (e) => e.kind === "model" && e.freshness.kind === "retry",
       );
-      const nextTask =
+      const nextTask: ActiveTask | undefined =
         cursor.phase === "closing"
           ? (repairTask ?? closingTasks[cursor.closed])
           : tasks[cursor.entries.length];
@@ -998,7 +1018,7 @@ export function crawlUrgiisTenants<E, R>(
         : retrying
           ? pendingIndex
           : -1;
-      const task = repairing
+      const task: ActiveTask | undefined = repairing
         ? tasks[repairIndex]
         : retrying
           ? tasks[pendingIndex]
@@ -1020,7 +1040,7 @@ export function crawlUrgiisTenants<E, R>(
       const startRevalidation = (cause: string, bytes: number) =>
         Effect.gen(function* () {
           const plan =
-            cursor.phase === "opening"
+            cursor.phase === "opening" && task.kind !== "vanished"
               ? urgiisRevalidationCars(
                   task,
                   cursor.entries,
@@ -1054,23 +1074,39 @@ export function crawlUrgiisTenants<E, R>(
           );
           return true;
         });
-      const carried =
-        cursor.phase === "opening" && !retrying && !repairing
-          ? urgiisCarry(task, cursor.entries, previousTenant, now, carry)
+      const reusedRepairDetail =
+        cursor.phase === "opening" &&
+        !retrying &&
+        !repairing &&
+        task.kind === "detail" &&
+        cursor.repairDetails?.length
+          ? reuseUrgiisRepairDetail(task, cursor.entries, cursor.repairDetails)
           : undefined;
+      const carried =
+        reusedRepairDetail ??
+        (cursor.phase === "opening" &&
+        !retrying &&
+        !repairing &&
+        task.kind !== "vanished"
+          ? urgiisCarry(task, cursor.entries, previousTenant, now, carry)
+          : undefined);
       if (carried) {
         const entries = [...cursor.entries, carried];
+        const nextPhase = phaseOf(entries);
+        const remainingDetails =
+          nextPhase !== "opening"
+            ? undefined
+            : reusedRepairDetail && cursor.repairDetails
+              ? cursor.repairDetails.filter((d) => d.entry.url !== carried.url)
+              : cursor.repairDetails;
         cursor = {
           ...cursor,
           entries,
+          repairDetails: remainingDetails?.length
+            ? remainingDetails
+            : undefined,
           asOf: Math.max(now, cursor.asOf ?? now),
-          phase:
-            entries.length === urgiisTasks(entries, tenant).length &&
-            !entries.some(
-              (e) => e.kind === "model" && e.freshness.kind === "retry",
-            )
-              ? "closing"
-              : "opening",
+          phase: nextPhase,
         };
         unsealed = true;
         continue;
@@ -1104,6 +1140,7 @@ export function crawlUrgiisTenants<E, R>(
       const carriesFailedModel =
         task.kind === "model" &&
         cursor.phase === "opening" &&
+        !repairing &&
         !endsStreak &&
         (urgiisDefer(task, cursor.entries, previousTenant, now, carry) !==
           undefined ||
@@ -1253,8 +1290,19 @@ export function crawlUrgiisTenants<E, R>(
             );
             return;
           }
+          // During closing self-repair, never fall back to yesterday's census:
+          // a car moved into this model today would be silently dropped.
+          if (repairing) {
+            return yield* attempt < URGIIS_PAGE_ATTEMPTS
+              ? readAgain(task.url, attempt, error.message, bytes)
+              : blockTenant(
+                  `${task.url} failed during closing self-repair in ${attempt} separate chunks. ${error.message}`,
+                  bytes,
+                );
+          }
           const deferred =
             opening &&
+            task.kind !== "vanished" &&
             urgiisDefer(task, opening.entries, previousTenant, failedAt, carry);
           // Evidence too old to defer gets its chunk rereads first: a page that
           // recovers costs one request, its recheck one per car.
@@ -1299,16 +1347,160 @@ export function crawlUrgiisTenants<E, R>(
             `${tenant.code}: ${task.url} failed after retries (${error.message}); retaining model donors read at ${new Date(deferred.freshness.readAt).toISOString()}. Retry next run; publication stops at seven days.`,
           );
         });
+      const finishRepair = (
+        baseState: WorkingCursor,
+        freshMakes: UrgiisDirectoryEntry,
+        fetchedMenus: readonly UrgiisDirectoryEntry[],
+        readAt: number,
+      ) =>
+        Effect.gen(function* () {
+          const applied = yield* boundary("closing repair splice", () =>
+            applyUrgiisClosingRepair(
+              baseState.entries,
+              tenant,
+              freshMakes,
+              fetchedMenus,
+              readAt,
+            ),
+          );
+          const nextPhase = phaseOf(applied.entries);
+          cursor = yield* boundary("closing repair checkpoint", () =>
+            UrgiisCursor.checkpoint(
+              {
+                ...baseState,
+                entries: applied.entries,
+                phase: nextPhase,
+                closed: 0,
+                closingRepairs: (baseState.closingRepairs ?? 0) + 1,
+                closingRepair: undefined,
+                closingDrift: undefined,
+                closingChangedMenus: undefined,
+                badgeDrift: { makes: 0, models: 0 },
+                closingModels: undefined,
+                repairDetails:
+                  nextPhase === "opening" && applied.repairDetails.length > 0
+                    ? applied.repairDetails
+                    : undefined,
+              },
+              tenants,
+            ),
+          );
+          const parts = [
+            applied.addedModels.length
+              ? `added ${applied.addedModels.length}`
+              : "",
+            applied.changedModels.length
+              ? `changed ${applied.changedModels.length}`
+              : "",
+            applied.removedModels.length
+              ? `removed ${applied.removedModels.length}`
+              : "",
+          ].filter(Boolean);
+          result.warnings.push(
+            `${tenant.code}: closing graph changed; repaired ${fetchedMenus.length} menu(s) and scheduled ${applied.addedModels.length + applied.changedModels.length} model reread(s) (${parts.join(", ") || "directory order updated"}) before repeating closing check (round ${(baseState.closingRepairs ?? 0) + 1} of ${URGIIS_MAX_CLOSING_REPAIRS}).`,
+          );
+        });
+      const advanceVanishedRepair = (
+        baseState: WorkingCursor,
+        readAt: number,
+      ) =>
+        Effect.gen(function* () {
+          const repair =
+            baseState.phase === "closing" ? baseState.closingRepair : undefined;
+          if (
+            !repair ||
+            repair.stage !== "vanished" ||
+            repair.makes?.kind !== "makes"
+          )
+            return yield* blockTenant(
+              urgiisError(
+                "closing graph drift",
+                "Closing self-repair vanished check lost its repair state",
+              ).message,
+              0,
+            );
+          const remaining = (repair.pendingVanished ?? []).slice(1);
+          if (remaining.length === 0) {
+            const fetchedMenus = repair.fetchedMenus.filter(
+              (m): m is UrgiisDirectoryEntry => m.kind === "menu",
+            );
+            yield* finishRepair(baseState, repair.makes, fetchedMenus, readAt);
+          } else {
+            cursor = yield* boundary("closing repair vanished checkpoint", () =>
+              UrgiisCursor.checkpoint(
+                {
+                  ...baseState,
+                  closingRepair: {
+                    ...repair,
+                    pendingVanished: remaining,
+                  },
+                },
+                tenants,
+              ),
+            );
+          }
+        });
       if (Option.isNone(read)) break;
       const response = read.value;
       if (response._tag === "Left") {
         const paused = yield* pauseFor(response.left);
         if (paused) return paused;
+        if (task.kind === "vanished") {
+          if (response.left.kind === "missing") {
+            const base = {
+              ...cursor,
+              failedReads: undefined,
+              asOf: now,
+              requests: cursor.requests + 1,
+            };
+            yield* advanceVanishedRepair(base, now);
+            unsealed = false;
+            result.pagesProcessed++;
+            continue;
+          }
+          yield* blockTenant(
+            `vanished model ${task.path} check failed: ${response.left.message}`,
+            0,
+          );
+          break;
+        }
         yield* failRead(response.left, 0);
         // Persist this failed-page frontier before any further network work.
         break;
       }
       const raw = response.right;
+      if (task.kind === "vanished") {
+        const bytes = Buffer.byteLength(raw);
+        const parsedVanished = yield* boundary(
+          "parse vanished " + task.url,
+          () => iisCards(raw, tenant, "model"),
+        ).pipe(Effect.either);
+        if (parsedVanished._tag === "Left") {
+          yield* blockTenant(
+            `vanished model ${task.path} check failed: ${parsedVanished.left.message}`,
+            bytes,
+          );
+          break;
+        }
+        if (parsedVanished.right.records.length > 0) {
+          yield* blockTenant(
+            `vanished model ${task.path} still serves ${parsedVanished.right.records.length} car(s); preserving prior inventory`,
+            bytes,
+          );
+          break;
+        }
+        const base = {
+          ...cursor,
+          failedReads: undefined,
+          asOf: now,
+          requests: cursor.requests + 1,
+          bytes: cursor.bytes + bytes,
+        };
+        yield* advanceVanishedRepair(base, now);
+        unsealed = false;
+        result.pagesProcessed++;
+        continue;
+      }
       if (!iisDeclaresSupplier(raw, tenant) && attempt < URGIIS_PAGE_ATTEMPTS) {
         // Production saw one such page each at Linder's and Chuckran; both
         // declared their supplier on the next read. A page that still declares
@@ -1373,6 +1565,32 @@ export function crawlUrgiisTenants<E, R>(
             },
           },
         );
+        break;
+      }
+      if (
+        repairing &&
+        entry.kind === "model" &&
+        entry.freshness.kind === "retry"
+      ) {
+        const bytes = Buffer.byteLength(raw);
+        yield* attempt < URGIIS_PAGE_ATTEMPTS
+          ? readAgain(
+              task.url,
+              attempt,
+              "Model page returned an explicit empty result during closing self-repair.",
+              bytes,
+            )
+          : blockTenant(
+              `${task.url} returned an explicit empty result during closing self-repair in ${attempt} separate chunks; preserving prior inventory.`,
+              bytes,
+              {
+                extraRetry: {
+                  url: task.url,
+                  readAt: new Date(entry.freshness.readAt).toISOString(),
+                  badge: task.kind === "model" ? task.model.count : 0,
+                },
+              },
+            );
         break;
       }
       if (
@@ -1441,59 +1659,53 @@ export function crawlUrgiisTenants<E, R>(
       };
       if (state.phase === "closing" && state.closingRepair) {
         const repair = state.closingRepair;
-        const finishRepair = (
+        const advanceAfterMenus = (
           freshMakes: UrgiisDirectoryEntry,
           fetchedMenus: readonly UrgiisDirectoryEntry[],
         ) =>
           Effect.gen(function* () {
-            const applied = yield* boundary("closing repair splice", () =>
-              applyUrgiisClosingRepair(
-                state.entries,
-                tenant,
-                freshMakes,
-                fetchedMenus,
-                readAt,
-              ),
+            const vanished = yield* boundary(
+              "closing repair vanished models",
+              () =>
+                urgiisClosingVanishedModels(
+                  state.entries,
+                  tenant,
+                  freshMakes,
+                  fetchedMenus,
+                ),
             );
-            cursor = yield* boundary("closing repair checkpoint", () =>
-              UrgiisCursor.checkpoint(
-                {
-                  ...base,
-                  entries: applied.entries,
-                  phase: phaseOf(applied.entries),
-                  closed: 0,
-                  closingRepairs: (state.closingRepairs ?? 0) + 1,
-                  closingRepair: undefined,
-                  closingDrift: undefined,
-                  badgeDrift: { makes: 0, models: 0 },
-                  closingModels: undefined,
-                },
-                tenants,
-              ),
-            );
-            const parts = [
-              applied.addedModels.length
-                ? `added ${applied.addedModels.length}`
-                : "",
-              applied.changedModels.length
-                ? `changed ${applied.changedModels.length}`
-                : "",
-              applied.removedModels.length
-                ? `removed ${applied.removedModels.length}`
-                : "",
-            ].filter(Boolean);
-            result.warnings.push(
-              `${tenant.code}: closing graph changed; repaired ${fetchedMenus.length} menu(s) and scheduled ${applied.addedModels.length + applied.changedModels.length} model reread(s) (${parts.join(", ") || "directory order updated"}) before repeating closing check (round ${(state.closingRepairs ?? 0) + 1} of ${URGIIS_MAX_CLOSING_REPAIRS}).`,
-            );
+            if (vanished.length > 0) {
+              cursor = yield* boundary("closing repair vanished queue", () =>
+                UrgiisCursor.checkpoint(
+                  {
+                    ...base,
+                    closingRepair: {
+                      stage: "vanished",
+                      makes: freshMakes,
+                      pendingMenus: [],
+                      fetchedMenus: [...fetchedMenus],
+                      pendingVanished: vanished,
+                    },
+                  },
+                  tenants,
+                ),
+              );
+            } else {
+              yield* finishRepair(base, freshMakes, fetchedMenus, readAt);
+            }
           });
         if (repair.stage === "makes" && entry.kind === "makes") {
+          const existingMenus = repair.fetchedMenus.filter(
+            (m): m is UrgiisDirectoryEntry => m.kind === "menu",
+          );
           const pendingMenus = urgiisClosingRepairMenus(
             state.entries,
+            tenant,
             entry,
-            repair.driftMakePaths,
+            existingMenus,
           );
           if (pendingMenus.length === 0) {
-            yield* finishRepair(entry, []);
+            yield* advanceAfterMenus(entry, existingMenus);
           } else {
             cursor = yield* boundary("closing repair makes checkpoint", () =>
               UrgiisCursor.checkpoint(
@@ -1501,10 +1713,9 @@ export function crawlUrgiisTenants<E, R>(
                   ...base,
                   closingRepair: {
                     stage: "menus",
-                    driftMakePaths: repair.driftMakePaths,
                     makes: entry,
                     pendingMenus,
-                    fetchedMenus: [],
+                    fetchedMenus: existingMenus,
                   },
                 },
                 tenants,
@@ -1516,15 +1727,34 @@ export function crawlUrgiisTenants<E, R>(
           entry.kind === "menu" &&
           repair.makes?.kind === "makes"
         ) {
+          const openingMenu = state.entries.find(
+            (e) => e.kind === "menu" && e.url === entry.url,
+          );
+          const capBreach = findClosingCapBreach(
+            openingMenu,
+            entry,
+            state.entries,
+          );
+          if (capBreach) {
+            yield* blockTenant(
+              urgiisError(
+                "closing graph drift",
+                `${capBreach}; inspect the captures; prior inventory is preserved`,
+              ).message,
+              Buffer.byteLength(raw),
+            );
+            break;
+          }
           const fetchedMenus = [
             ...repair.fetchedMenus.filter(
-              (m): m is UrgiisDirectoryEntry => m.kind === "menu",
+              (m): m is UrgiisDirectoryEntry =>
+                m.kind === "menu" && m.url !== entry.url,
             ),
             entry,
           ];
           const remaining = repair.pendingMenus.slice(1);
           if (remaining.length === 0) {
-            yield* finishRepair(repair.makes, fetchedMenus);
+            yield* advanceAfterMenus(repair.makes, fetchedMenus);
           } else {
             cursor = yield* boundary("closing repair menu checkpoint", () =>
               UrgiisCursor.checkpoint(
@@ -1532,7 +1762,6 @@ export function crawlUrgiisTenants<E, R>(
                   ...base,
                   closingRepair: {
                     stage: "menus",
-                    driftMakePaths: repair.driftMakePaths,
                     makes: repair.makes,
                     pendingMenus: remaining,
                     fetchedMenus,
@@ -1564,28 +1793,32 @@ export function crawlUrgiisTenants<E, R>(
         );
         const canRepair =
           (state.closingRepairs ?? 0) < URGIIS_MAX_CLOSING_REPAIRS;
+        const nextChangedMenus =
+          canRepair &&
+          entry.kind === "menu" &&
+          urgiisMenuControlsChanged(opening, entry)
+            ? [
+                ...(state.closingChangedMenus ?? []).filter(
+                  (m) => m.url !== entry.url,
+                ),
+                entry,
+              ]
+            : state.closingChangedMenus;
         if (closing.kind === "drift") {
           if (!closing.repairable || !canRepair) {
             const label =
               closing.repairable && !canRepair
                 ? "closing graph drift (still changing after self-repair)"
                 : "closing graph drift";
+            const detail =
+              closing.repairable && !canRepair
+                ? `${closing.message}; preserving prior inventory for hourly retry`
+                : `${closing.message}; inspect the captures; prior inventory is preserved`;
             yield* blockTenant(
-              urgiisError(
-                label,
-                `${closing.message}; inspect the captures before tomorrow's fresh tenant crawl`,
-              ).message,
+              urgiisError(label, detail).message,
               Buffer.byteLength(raw),
             );
             break;
-          }
-          const makePaths = new Set(state.closingDrift?.makePaths ?? []);
-          if (!state.closingDrift) {
-            for (const path of urgiisPriorChangedMakePaths(
-              state.entries,
-              state.closingModels,
-            ))
-              makePaths.add(path);
           }
           const removedMakePaths = new Set(
             state.closingDrift?.removedMakePaths ?? [],
@@ -1595,76 +1828,36 @@ export function crawlUrgiisTenants<E, R>(
             for (const before of opening.controls) {
               if (!present.has(before.path)) removedMakePaths.add(before.path);
             }
-          } else if (entry.kind === "menu" && task.kind === "menu") {
-            makePaths.add(task.make.path);
           }
-          const nextDrift = {
-            makePaths: [...makePaths],
-            ...(removedMakePaths.size > 0
-              ? { removedMakePaths: [...removedMakePaths] }
-              : {}),
-            reason: state.closingDrift?.reason ?? closing.message,
-          };
           const finishedSweep = state.closed + 1 === closingTasks.length;
           cursor = yield* boundary("closing drift checkpoint", () =>
             UrgiisCursor.checkpoint(
               finishedSweep
-                ? {
-                    ...base,
-                    closed: 0,
-                    badgeDrift: { makes: 0, models: 0 },
-                    closingModels: undefined,
-                    closingDrift: undefined,
-                    closingRepair: {
-                      stage: "makes",
-                      driftMakePaths: nextDrift.makePaths,
-                      pendingMenus: [],
-                      fetchedMenus: [],
-                    },
-                  }
+                ? startClosingRepair(base, nextChangedMenus ?? [])
                 : {
                     ...base,
                     closed: state.closed + 1,
                     closingModels: undefined,
-                    closingDrift: nextDrift,
+                    closingChangedMenus: nextChangedMenus,
+                    closingDrift: {
+                      removedMakePaths: [...removedMakePaths],
+                    },
                   },
               tenants,
             ),
           );
         } else if (state.closingDrift) {
-          const makePaths = new Set(state.closingDrift.makePaths);
-          if (
-            entry.kind === "menu" &&
-            task.kind === "menu" &&
-            urgiisMenuControlsChanged(opening, entry)
-          ) {
-            makePaths.add(task.make.path);
-          }
           const finishedSweep = state.closed + 1 === closingTasks.length;
           cursor = yield* boundary("closing drift sweep checkpoint", () =>
             UrgiisCursor.checkpoint(
               finishedSweep
-                ? {
-                    ...base,
-                    closed: 0,
-                    badgeDrift: { makes: 0, models: 0 },
-                    closingModels: undefined,
-                    closingDrift: undefined,
-                    closingRepair: {
-                      stage: "makes",
-                      driftMakePaths: [...makePaths],
-                      pendingMenus: [],
-                      fetchedMenus: [],
-                    },
-                  }
+                ? startClosingRepair(base, nextChangedMenus ?? [])
                 : {
                     ...base,
                     closed: state.closed + 1,
                     closingModels: undefined,
-                    closingDrift: {
-                      ...state.closingDrift,
-                      makePaths: [...makePaths],
-                    },
+                    closingChangedMenus: nextChangedMenus,
+                    closingDrift: state.closingDrift,
                   },
               tenants,
             ),
@@ -1695,6 +1888,7 @@ export function crawlUrgiisTenants<E, R>(
                 closed: 0,
                 badgeDrift: { makes: 0, models: 0 },
                 closingModels: undefined,
+                closingChangedMenus: undefined,
               },
               tenants,
             ),
@@ -1706,6 +1900,7 @@ export function crawlUrgiisTenants<E, R>(
           unsealed = false;
           continue;
         } else {
+          const finishedClosing = state.closed + 1 === closingTasks.length;
           cursor = yield* boundary("closing checkpoint", () =>
             UrgiisCursor.checkpoint(
               {
@@ -1715,11 +1910,11 @@ export function crawlUrgiisTenants<E, R>(
                   entry.kind === "menu"
                     ? [...(state.closingModels ?? []), ...entry.controls]
                     : state.closingModels,
+                closingChangedMenus: finishedClosing
+                  ? undefined
+                  : nextChangedMenus,
                 closed: state.closed + 1,
-                phase:
-                  state.closed + 1 === closingTasks.length
-                    ? "ready"
-                    : "closing",
+                phase: finishedClosing ? "ready" : "closing",
               },
               tenants,
             ),
@@ -1730,22 +1925,15 @@ export function crawlUrgiisTenants<E, R>(
           replaceIndex >= 0
             ? state.entries.map((e, i) => (i === replaceIndex ? entry : e))
             : [...state.entries, entry];
-        const nextTasks = urgiisTasks(entries, tenant);
+        const nextPhase = phaseOf(entries);
         cursor = yield* boundary("opening checkpoint", () =>
           UrgiisCursor.checkpoint(
             {
               ...base,
               entries,
-              phase:
-                entries.length === nextTasks.length &&
-                !entries.some(
-                  (e) =>
-                    e.kind === "model" &&
-                    (e.freshness.kind === "retry" ||
-                      e.freshness.kind === "repair"),
-                )
-                  ? "closing"
-                  : "opening",
+              repairDetails:
+                nextPhase === "opening" ? state.repairDetails : undefined,
+              phase: nextPhase,
             },
             tenants,
           ),

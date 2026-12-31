@@ -886,6 +886,19 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     });
   });
 
+  const allowedScopedYards =
+    params.scopedYardCodes !== undefined ? new Set<string>(params.scopedYardCodes) : null;
+
+  const findOutOfScopeYard = (codes: Iterable<string>): string | undefined => {
+    if (allowedScopedYards === null) return undefined;
+
+    for (const code of codes) {
+      if (!allowedScopedYards.has(code)) return code;
+    }
+
+    return undefined;
+  };
+
   const executeAttempt = Effect.gen(function* () {
     let collector = createRunDiagnosticCollector();
     let madeProgressThisAttempt = false;
@@ -2991,6 +3004,24 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       if (chunk.source !== source)
         return yield* stop("rejected", "The chunk belongs to a different ingestion source.");
 
+      if (allowedScopedYards !== null) {
+        const outOfScopeYard =
+          findOutOfScopeYard(chunk.yards.map((yard) => yard.code)) ??
+          findOutOfScopeYard(chunk.keptYards?.map((yard) => yard.code) ?? []) ??
+          findOutOfScopeYard(chunk.vehicles.map((vehicle) => vehicle.locationCode)) ??
+          findOutOfScopeYard(
+            chunk.observedVins
+              .map((row) => row.locationCode)
+              .filter((code) => code !== UNPLACED_LOCATION),
+          );
+
+        if (outOfScopeYard !== undefined)
+          return yield* stop(
+            "rejected",
+            `Scoped ${source} pass returned yard ${outOfScopeYard} outside allowed scope (${[...allowedScopedYards].join(", ")}).`,
+          );
+      }
+
       if (chunk.batchContinuation !== undefined && chunk.status === "complete")
         return yield* stop(
           "rejected",
@@ -3608,6 +3639,19 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
     const yards = [...yardsByCode.values()].sort((a, b) => a.code.localeCompare(b.code));
     yardsByCode.clear();
     const acceptedCodes = new Set(yards.map((y) => y.code));
+
+    if (allowedScopedYards !== null) {
+      const outOfScopeYard =
+        findOutOfScopeYard(acceptedCodes) ??
+        findOutOfScopeYard(vinYardIndex.values()) ??
+        findOutOfScopeYard(keptByYard.keys());
+
+      if (outOfScopeYard !== undefined)
+        return yield* stop(
+          "rejected",
+          `Scoped ${source} pass attempted to publish yard ${outOfScopeYard} outside allowed scope (${[...allowedScopedYards].join(", ")}).`,
+        );
+    }
 
     const [firstYard] = yards;
 

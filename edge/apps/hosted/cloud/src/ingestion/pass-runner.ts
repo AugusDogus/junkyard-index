@@ -11,6 +11,7 @@ import {
 } from "./schedule.ts";
 import {
   URGIIS_MAX_YARD_RETRIES_PER_DAY,
+  URGIIS_SHARED_GROUP_DEFER_DELAY_MS,
   URGIIS_YARD_RETRY_DELAY_MS,
 } from "./urgiis-yard-retry.ts";
 
@@ -25,14 +26,20 @@ const MAX_OUTCOME_ERROR_LEN = 300;
 
 const UrgiisTenantCodeSchema = Schema.Literals(URGIIS_TENANT_CODES);
 
+const UrgiisRetrySchema = Schema.Struct({
+  tenantCode: UrgiisTenantCodeSchema,
+  attempt: Schema.Number,
+});
+
+type UrgiisRetry = typeof UrgiisRetrySchema.Type;
+
 export interface OperatorPassRequest {
   readonly day: typeof IngestionDay.Type;
   readonly sources?: readonly IngestionSource[];
   readonly maxSources?: number;
   readonly republish: boolean;
   readonly notBefore?: number;
-  readonly urgiisTenantCode?: UrgiisTenantCode;
-  readonly urgiisRetryAttempt?: number;
+  readonly urgiisRetry?: UrgiisRetry;
 }
 
 export interface DrainStateSnapshot {
@@ -73,6 +80,7 @@ const OperatorPassResultSummarySchema = Schema.Struct({
   processedCount: Schema.optionalKey(Schema.Number),
   heldLargeSources: Schema.optionalKey(Schema.Array(IngestionSource)),
   drained: Schema.optionalKey(Schema.Boolean),
+  sharedGroupDeferred: Schema.optionalKey(Schema.Boolean),
   outcomes: Schema.Array(OperatorPassOutcomeSummarySchema),
 });
 
@@ -85,8 +93,7 @@ const QueuedOperatorPassSchema = Schema.Struct({
   sources: Schema.optionalKey(Schema.Array(IngestionSource)),
   maxSources: Schema.optionalKey(Schema.Number),
   republish: Schema.Boolean,
-  urgiisTenantCode: Schema.optionalKey(UrgiisTenantCodeSchema),
-  urgiisRetryAttempt: Schema.optionalKey(Schema.Number),
+  urgiisRetry: Schema.optionalKey(UrgiisRetrySchema),
   enqueuedAt: Schema.Number,
   notBefore: Schema.optionalKey(Schema.Number),
   resumedFromPassId: Schema.optionalKey(Schema.NonEmptyString),
@@ -103,8 +110,7 @@ const RunningOperatorPassSchema = Schema.Struct({
   sources: Schema.optionalKey(Schema.Array(IngestionSource)),
   maxSources: Schema.optionalKey(Schema.Number),
   republish: Schema.Boolean,
-  urgiisTenantCode: Schema.optionalKey(UrgiisTenantCodeSchema),
-  urgiisRetryAttempt: Schema.optionalKey(Schema.Number),
+  urgiisRetry: Schema.optionalKey(UrgiisRetrySchema),
   enqueuedAt: Schema.Number,
   startedAt: Schema.Number,
   resumedFromPassId: Schema.optionalKey(Schema.NonEmptyString),
@@ -120,8 +126,7 @@ const CompletedOperatorPassSchema = Schema.Struct({
   sources: Schema.optionalKey(Schema.Array(IngestionSource)),
   maxSources: Schema.optionalKey(Schema.Number),
   republish: Schema.Boolean,
-  urgiisTenantCode: Schema.optionalKey(UrgiisTenantCodeSchema),
-  urgiisRetryAttempt: Schema.optionalKey(Schema.Number),
+  urgiisRetry: Schema.optionalKey(UrgiisRetrySchema),
   enqueuedAt: Schema.Number,
   startedAt: Schema.Number,
   finishedAt: Schema.Number,
@@ -135,8 +140,7 @@ const FailedOperatorPassSchema = Schema.Struct({
   sources: Schema.optionalKey(Schema.Array(IngestionSource)),
   maxSources: Schema.optionalKey(Schema.Number),
   republish: Schema.Boolean,
-  urgiisTenantCode: Schema.optionalKey(UrgiisTenantCodeSchema),
-  urgiisRetryAttempt: Schema.optionalKey(Schema.Number),
+  urgiisRetry: Schema.optionalKey(UrgiisRetrySchema),
   enqueuedAt: Schema.Number,
   startedAt: Schema.Number,
   finishedAt: Schema.Number,
@@ -257,6 +261,7 @@ export function summarizePassResult(result: {
   readonly processedCount?: number;
   readonly heldLargeSources?: readonly IngestionSource[];
   readonly drained?: boolean;
+  readonly sharedGroupDeferred?: boolean;
   readonly outcomes: readonly SourceRunOutcome[];
 }): OperatorPassResultSummary {
   const outcomes: OperatorPassOutcomeSummary[] = result.outcomes.map((outcome) => ({
@@ -279,6 +284,9 @@ export function summarizePassResult(result: {
       ? { heldLargeSources: [...result.heldLargeSources] }
       : undefined),
     ...(result.drained !== undefined ? { drained: result.drained } : undefined),
+    ...(result.sharedGroupDeferred !== undefined
+      ? { sharedGroupDeferred: result.sharedGroupDeferred }
+      : undefined),
     outcomes,
   };
 }
@@ -359,15 +367,140 @@ export const createOperatorPassCoordinator = (params: {
       entry: RecentOperatorPass,
     ): RecentOperatorPass[] => [entry, ...recent].slice(0, MAX_RECENT_OPERATOR_PASSES);
 
+    type ExhaustedUrgiisRetry = {
+      readonly day: typeof IngestionDay.Type;
+      readonly tenantCode: UrgiisTenantCode;
+      readonly runId: string | undefined;
+    };
+
+    const makeUrgiisRetryQueuedPass = (
+      day: typeof IngestionDay.Type,
+      retry: UrgiisRetry,
+      nowMs: number,
+      delayMs: number,
+      resumedFromPassId: string,
+    ): QueuedOperatorPass => ({
+      passId: makeId(day, nowMs),
+      status: "queued",
+      day,
+      sources: ["urgiis"],
+      republish: true,
+      urgiisRetry: retry,
+      enqueuedAt: nowMs,
+      notBefore: nowMs + delayMs,
+      resumedFromPassId,
+    });
+
+    /** Single decision path for every unpublished URG per-yard retry ending:
+     * checkpoint resume, shared-group peer deferral, throw, DO eviction,
+     * 30-minute large-slot timeout, midnight rollover / `not_due`, or blocked. */
+    const resolveUnpublishedUrgiisRetry = (info: {
+      readonly pass: RunningOperatorPass;
+      readonly nowMs: number;
+      readonly result?: OperatorPassResultSummary;
+    }): Effect.Effect<
+      | { readonly kind: "done" }
+      | { readonly kind: "requeue"; readonly pass: QueuedOperatorPass }
+      | { readonly kind: "exhausted"; readonly exhausted: ExhaustedUrgiisRetry }
+    > =>
+      Effect.gen(function* () {
+        const retry = info.pass.urgiisRetry;
+
+        if (retry === undefined) return { kind: "done" as const };
+
+        const { tenantCode, attempt } = retry;
+        const urgOutcome = info.result?.outcomes.find((o) => o.source === "urgiis");
+
+        if (urgOutcome?.status === "published") return { kind: "done" as const };
+
+        const sameUtcDay = new Date(info.nowMs).toISOString().slice(0, 10) === info.pass.day;
+
+        if (
+          sameUtcDay &&
+          urgOutcome?.status === "held" &&
+          isCheckpointResumeError(urgOutcome.error ?? null)
+        ) {
+          const cooldownMs =
+            parseCheckpointCooldownMs(urgOutcome.error ?? null) ?? CHECKPOINT_RESUME_DELAY_MS;
+
+          return {
+            kind: "requeue" as const,
+            pass: makeUrgiisRetryQueuedPass(
+              info.pass.day,
+              retry,
+              info.nowMs,
+              cooldownMs,
+              info.pass.passId,
+            ),
+          };
+        }
+
+        if (sameUtcDay && info.result?.sharedGroupDeferred === true) {
+          return {
+            kind: "requeue" as const,
+            pass: makeUrgiisRetryQueuedPass(
+              info.pass.day,
+              retry,
+              info.nowMs,
+              URGIIS_SHARED_GROUP_DEFER_DELAY_MS,
+              info.pass.passId,
+            ),
+          };
+        }
+
+        if (
+          sameUtcDay &&
+          attempt < URGIIS_MAX_YARD_RETRIES_PER_DAY &&
+          (params.canRetryUrgiisTenant === undefined ||
+            (yield* params
+              .canRetryUrgiisTenant({
+                day: info.pass.day,
+                tenantCode,
+                runId: urgOutcome?.runId,
+                attempt,
+                nowMs: info.nowMs,
+              })
+              .pipe(Effect.catchCause(() => Effect.succeed(false)))))
+        ) {
+          return {
+            kind: "requeue" as const,
+            pass: makeUrgiisRetryQueuedPass(
+              info.pass.day,
+              { tenantCode, attempt: attempt + 1 },
+              info.nowMs,
+              URGIIS_YARD_RETRY_DELAY_MS,
+              info.pass.passId,
+            ),
+          };
+        }
+
+        return {
+          kind: "exhausted" as const,
+          exhausted: {
+            day: info.pass.day,
+            tenantCode,
+            runId: urgOutcome?.runId,
+          },
+        };
+      });
+
+    const notifyExhaustedUrgiisRetry = (
+      exhausted: ExhaustedUrgiisRetry | null,
+    ): Effect.Effect<void> =>
+      exhausted !== null && params.onUrgiisRetryExhausted
+        ? params.onUrgiisRetryExhausted(exhausted).pipe(Effect.catchCause(() => Effect.void))
+        : Effect.void;
+
     const enqueue = (request: OperatorPassRequest): Effect.Effect<EnqueueOperatorPassResult> =>
       mutex.withPermits(1)(
         Effect.gen(function* () {
           const state = yield* readState();
 
-          if (request.urgiisTenantCode !== undefined) {
+          if (request.urgiisRetry !== undefined) {
+            const tenantCode = request.urgiisRetry.tenantCode;
+
             const existingIdx = state.queued.findIndex(
-              (item) =>
-                item.day === request.day && item.urgiisTenantCode === request.urgiisTenantCode,
+              (item) => item.day === request.day && item.urgiisRetry?.tenantCode === tenantCode,
             );
 
             if (existingIdx >= 0) {
@@ -380,31 +513,6 @@ export const createOperatorPassCoordinator = (params: {
                   queuePosition: existingIdx,
                 };
               }
-            }
-
-            if (
-              state.active !== null &&
-              state.active.day === request.day &&
-              state.active.urgiisTenantCode === request.urgiisTenantCode
-            ) {
-              return {
-                accepted: true as const,
-                pass: {
-                  passId: state.active.passId,
-                  status: "queued" as const,
-                  day: state.active.day,
-                  ...(state.active.sources !== undefined
-                    ? { sources: state.active.sources }
-                    : undefined),
-                  republish: state.active.republish,
-                  urgiisTenantCode: state.active.urgiisTenantCode,
-                  ...(state.active.urgiisRetryAttempt !== undefined
-                    ? { urgiisRetryAttempt: state.active.urgiisRetryAttempt }
-                    : undefined),
-                  enqueuedAt: state.active.enqueuedAt,
-                },
-                queuePosition: 0,
-              };
             }
           }
 
@@ -427,11 +535,8 @@ export const createOperatorPassCoordinator = (params: {
             ...(request.sources !== undefined ? { sources: [...request.sources] } : undefined),
             ...(request.maxSources !== undefined ? { maxSources: request.maxSources } : undefined),
             republish: request.republish,
-            ...(request.urgiisTenantCode !== undefined
-              ? { urgiisTenantCode: request.urgiisTenantCode }
-              : undefined),
-            ...(request.urgiisRetryAttempt !== undefined
-              ? { urgiisRetryAttempt: request.urgiisRetryAttempt }
+            ...(request.urgiisRetry !== undefined
+              ? { urgiisRetry: request.urgiisRetry }
               : undefined),
             enqueuedAt: nowMs,
             ...(request.notBefore !== undefined ? { notBefore: request.notBefore } : undefined),
@@ -558,6 +663,8 @@ export const createOperatorPassCoordinator = (params: {
       Effect.gen(function* () {
         if (isExecutingLocally) return;
 
+        let interruptedExhausted: ExhaustedUrgiisRetry | null = null;
+
         const startedPass = yield* mutex.withPermits(1)(
           Effect.gen(function* () {
             if (isExecutingLocally) return null;
@@ -566,6 +673,7 @@ export const createOperatorPassCoordinator = (params: {
             const nowMs = yield* params.now();
             const effectiveDrainUntil = effectiveDrainUntilOf(state.drainUntil, nowMs);
             let recent = state.recent;
+            let queued = state.queued;
 
             let stateDirty =
               state.drainUntil !== undefined &&
@@ -574,7 +682,8 @@ export const createOperatorPassCoordinator = (params: {
 
             // If storage still holds an `active` pass while `isExecutingLocally`
             // is false, the previous DO isolate was evicted or crashed mid-pass.
-            // Record the interruption honestly instead of silently re-running it.
+            // Record the interruption honestly and route any URG per-yard retry
+            // through the unified retry-or-exhausted path so alerts are never lost.
             if (state.active !== null) {
               const interrupted: RecentOperatorPass = {
                 passId: state.active.passId,
@@ -587,11 +696,8 @@ export const createOperatorPassCoordinator = (params: {
                   ? { maxSources: state.active.maxSources }
                   : undefined),
                 republish: state.active.republish,
-                ...(state.active.urgiisTenantCode !== undefined
-                  ? { urgiisTenantCode: state.active.urgiisTenantCode }
-                  : undefined),
-                ...(state.active.urgiisRetryAttempt !== undefined
-                  ? { urgiisRetryAttempt: state.active.urgiisRetryAttempt }
+                ...(state.active.urgiisRetry !== undefined
+                  ? { urgiisRetry: state.active.urgiisRetry }
                   : undefined),
                 enqueuedAt: state.active.enqueuedAt,
                 startedAt: state.active.startedAt,
@@ -601,6 +707,17 @@ export const createOperatorPassCoordinator = (params: {
 
               recent = prependRecent(recent, interrupted);
               stateDirty = true;
+
+              const recovery = yield* resolveUnpublishedUrgiisRetry({
+                pass: state.active,
+                nowMs,
+              });
+
+              if (recovery.kind === "requeue") {
+                queued = [...queued, recovery.pass];
+              } else if (recovery.kind === "exhausted") {
+                interruptedExhausted = recovery.exhausted;
+              }
             }
 
             // Refuse to start new passes while drain is active; re-arm for
@@ -609,13 +726,13 @@ export const createOperatorPassCoordinator = (params: {
               if (stateDirty) {
                 yield* writeState({
                   active: null,
-                  queued: state.queued,
+                  queued,
                   recent,
                   drainUntil: effectiveDrainUntil,
                 });
               }
 
-              const targetAlarm = nextAlarmTime(state.queued, effectiveDrainUntil, nowMs);
+              const targetAlarm = nextAlarmTime(queued, effectiveDrainUntil, nowMs);
 
               if (targetAlarm !== null) {
                 yield* params.storage.setAlarm(targetAlarm);
@@ -624,7 +741,7 @@ export const createOperatorPassCoordinator = (params: {
               return null;
             }
 
-            if (state.queued.length === 0) {
+            if (queued.length === 0) {
               if (stateDirty) {
                 yield* writeState({ active: null, queued: [], recent, drainUntil: null });
               }
@@ -635,7 +752,7 @@ export const createOperatorPassCoordinator = (params: {
             // Pick the earliest queued pass whose `notBefore` backoff has elapsed
             // so newly enqueued passes (e.g. small sources) are never starved
             // behind another pass waiting on a checkpoint resume or busy large slot.
-            const readyIndex = state.queued.findIndex(
+            const readyIndex = queued.findIndex(
               (pass) => pass.notBefore === undefined || nowMs >= pass.notBefore,
             );
 
@@ -643,13 +760,13 @@ export const createOperatorPassCoordinator = (params: {
               if (stateDirty) {
                 yield* writeState({
                   active: null,
-                  queued: state.queued,
+                  queued,
                   recent,
                   drainUntil: null,
                 });
               }
 
-              const targetAlarm = nextAlarmTime(state.queued, null, nowMs);
+              const targetAlarm = nextAlarmTime(queued, null, nowMs);
 
               if (targetAlarm !== null) {
                 yield* params.storage.setAlarm(targetAlarm);
@@ -658,11 +775,11 @@ export const createOperatorPassCoordinator = (params: {
               return null;
             }
 
-            const next = state.queued[readyIndex];
+            const next = queued[readyIndex];
 
             if (!next) return null;
 
-            const remaining = state.queued.filter((_, index) => index !== readyIndex);
+            const remaining = queued.filter((_, index) => index !== readyIndex);
 
             const running: RunningOperatorPass = {
               passId: next.passId,
@@ -671,12 +788,7 @@ export const createOperatorPassCoordinator = (params: {
               ...(next.sources !== undefined ? { sources: next.sources } : undefined),
               ...(next.maxSources !== undefined ? { maxSources: next.maxSources } : undefined),
               republish: next.republish,
-              ...(next.urgiisTenantCode !== undefined
-                ? { urgiisTenantCode: next.urgiisTenantCode }
-                : undefined),
-              ...(next.urgiisRetryAttempt !== undefined
-                ? { urgiisRetryAttempt: next.urgiisRetryAttempt }
-                : undefined),
+              ...(next.urgiisRetry !== undefined ? { urgiisRetry: next.urgiisRetry } : undefined),
               enqueuedAt: next.enqueuedAt,
               startedAt: nowMs,
               ...(next.resumedFromPassId !== undefined
@@ -697,6 +809,8 @@ export const createOperatorPassCoordinator = (params: {
             return running;
           }),
         );
+
+        yield* notifyExhaustedUrgiisRetry(interruptedExhausted);
 
         if (startedPass === null) return;
 
@@ -738,11 +852,8 @@ export const createOperatorPassCoordinator = (params: {
                     ? { maxSources: startedPass.maxSources }
                     : undefined),
                   republish: startedPass.republish,
-                  ...(startedPass.urgiisTenantCode !== undefined
-                    ? { urgiisTenantCode: startedPass.urgiisTenantCode }
-                    : undefined),
-                  ...(startedPass.urgiisRetryAttempt !== undefined
-                    ? { urgiisRetryAttempt: startedPass.urgiisRetryAttempt }
+                  ...(startedPass.urgiisRetry !== undefined
+                    ? { urgiisRetry: startedPass.urgiisRetry }
                     : undefined),
                   enqueuedAt: startedPass.enqueuedAt,
                   startedAt: startedPass.startedAt,
@@ -751,6 +862,7 @@ export const createOperatorPassCoordinator = (params: {
 
                 let nextQueued = fresh.queued;
                 let nextRecent = fresh.recent;
+                let requeuedForContinuation = false;
 
                 const heldLargeSources =
                   outcome.ok && outcome.result.heldLargeSources !== undefined
@@ -793,11 +905,8 @@ export const createOperatorPassCoordinator = (params: {
                         ? { maxSources: startedPass.maxSources }
                         : undefined),
                       republish: startedPass.republish,
-                      ...(startedPass.urgiisTenantCode !== undefined
-                        ? { urgiisTenantCode: startedPass.urgiisTenantCode }
-                        : undefined),
-                      ...(startedPass.urgiisRetryAttempt !== undefined
-                        ? { urgiisRetryAttempt: startedPass.urgiisRetryAttempt }
+                      ...(startedPass.urgiisRetry !== undefined
+                        ? { urgiisRetry: startedPass.urgiisRetry }
                         : undefined),
                       enqueuedAt: finishedAt,
                       notBefore: finishedAt + CHECKPOINT_RESUME_DELAY_MS,
@@ -805,6 +914,7 @@ export const createOperatorPassCoordinator = (params: {
                     };
 
                     nextQueued = [requeuedPass, ...fresh.queued];
+                    requeuedForContinuation = true;
                   }
                 } else if (heldLargeSources.length > 0) {
                   const processedCount = outcome.result.processedCount ?? 0;
@@ -834,11 +944,8 @@ export const createOperatorPassCoordinator = (params: {
                         ? { maxSources: startedPass.maxSources }
                         : undefined),
                       republish: startedPass.republish,
-                      ...(startedPass.urgiisTenantCode !== undefined
-                        ? { urgiisTenantCode: startedPass.urgiisTenantCode }
-                        : undefined),
-                      ...(startedPass.urgiisRetryAttempt !== undefined
-                        ? { urgiisRetryAttempt: startedPass.urgiisRetryAttempt }
+                      ...(startedPass.urgiisRetry !== undefined
+                        ? { urgiisRetry: startedPass.urgiisRetry }
                         : undefined),
                       enqueuedAt: finishedAt,
                       notBefore: Math.min(holdUntil, finishedAt + HELD_LARGE_SLOT_RETRY_DELAY_MS),
@@ -850,6 +957,7 @@ export const createOperatorPassCoordinator = (params: {
                     };
 
                     nextQueued = [...fresh.queued, followUpPass];
+                    requeuedForContinuation = true;
                   } else {
                     const holdStartedAt = startedPass.holdStartedAt ?? finishedAt;
 
@@ -878,11 +986,8 @@ export const createOperatorPassCoordinator = (params: {
                           ? { maxSources: startedPass.maxSources }
                           : undefined),
                         republish: startedPass.republish,
-                        ...(startedPass.urgiisTenantCode !== undefined
-                          ? { urgiisTenantCode: startedPass.urgiisTenantCode }
-                          : undefined),
-                        ...(startedPass.urgiisRetryAttempt !== undefined
-                          ? { urgiisRetryAttempt: startedPass.urgiisRetryAttempt }
+                        ...(startedPass.urgiisRetry !== undefined
+                          ? { urgiisRetry: startedPass.urgiisRetry }
                           : undefined),
                         enqueuedAt: startedPass.enqueuedAt,
                         notBefore: Math.min(holdUntil, finishedAt + HELD_LARGE_SLOT_RETRY_DELAY_MS),
@@ -896,6 +1001,7 @@ export const createOperatorPassCoordinator = (params: {
                       };
 
                       nextQueued = [...fresh.queued, waitingPass];
+                      requeuedForContinuation = true;
                     }
                   }
                 } else {
@@ -906,87 +1012,19 @@ export const createOperatorPassCoordinator = (params: {
                   });
                 }
 
-                let exhaustedUrgiisRetry: {
-                  readonly day: typeof IngestionDay.Type;
-                  readonly tenantCode: UrgiisTenantCode;
-                  readonly runId: string | undefined;
-                } | null = null;
+                let exhaustedUrgiisRetry: ExhaustedUrgiisRetry | null = null;
 
-                if (
-                  startedPass.urgiisTenantCode !== undefined &&
-                  startedPass.urgiisRetryAttempt !== undefined &&
-                  outcome.ok &&
-                  outcome.result.drained !== true &&
-                  heldLargeSources.length === 0
-                ) {
-                  const tenantCode = startedPass.urgiisTenantCode;
-                  const attempt = startedPass.urgiisRetryAttempt;
-                  const urgOutcome = outcome.result.outcomes.find((o) => o.source === "urgiis");
+                if (!requeuedForContinuation && startedPass.urgiisRetry !== undefined) {
+                  const decision = yield* resolveUnpublishedUrgiisRetry({
+                    pass: startedPass,
+                    nowMs: finishedAt,
+                    ...(outcome.ok ? { result: outcome.result } : undefined),
+                  });
 
-                  const sameUtcDay =
-                    new Date(finishedAt).toISOString().slice(0, 10) === startedPass.day;
-
-                  if (urgOutcome?.status === "published") {
-                    // Single-tenant retry published cleanly; no further retry needed.
-                  } else if (
-                    sameUtcDay &&
-                    urgOutcome?.status === "held" &&
-                    isCheckpointResumeError(urgOutcome.error ?? null)
-                  ) {
-                    const cooldownMs =
-                      parseCheckpointCooldownMs(urgOutcome.error ?? null) ??
-                      CHECKPOINT_RESUME_DELAY_MS;
-
-                    nextQueued = [
-                      ...nextQueued,
-                      {
-                        passId: makeId(startedPass.day, finishedAt),
-                        status: "queued",
-                        day: startedPass.day,
-                        sources: ["urgiis"],
-                        republish: true,
-                        urgiisTenantCode: tenantCode,
-                        urgiisRetryAttempt: attempt,
-                        enqueuedAt: finishedAt,
-                        notBefore: finishedAt + cooldownMs,
-                        resumedFromPassId: startedPass.passId,
-                      },
-                    ];
-                  } else if (
-                    sameUtcDay &&
-                    attempt < URGIIS_MAX_YARD_RETRIES_PER_DAY &&
-                    (params.canRetryUrgiisTenant === undefined ||
-                      (yield* params
-                        .canRetryUrgiisTenant({
-                          day: startedPass.day,
-                          tenantCode,
-                          runId: urgOutcome?.runId,
-                          attempt,
-                          nowMs: finishedAt,
-                        })
-                        .pipe(Effect.catchCause(() => Effect.succeed(false)))))
-                  ) {
-                    nextQueued = [
-                      ...nextQueued,
-                      {
-                        passId: makeId(startedPass.day, finishedAt),
-                        status: "queued",
-                        day: startedPass.day,
-                        sources: ["urgiis"],
-                        republish: true,
-                        urgiisTenantCode: tenantCode,
-                        urgiisRetryAttempt: attempt + 1,
-                        enqueuedAt: finishedAt,
-                        notBefore: finishedAt + URGIIS_YARD_RETRY_DELAY_MS,
-                        resumedFromPassId: startedPass.passId,
-                      },
-                    ];
-                  } else {
-                    exhaustedUrgiisRetry = {
-                      day: startedPass.day,
-                      tenantCode,
-                      runId: urgOutcome?.runId,
-                    };
+                  if (decision.kind === "requeue") {
+                    nextQueued = [...nextQueued, decision.pass];
+                  } else if (decision.kind === "exhausted") {
+                    exhaustedUrgiisRetry = decision.exhausted;
                   }
                 }
 
@@ -1006,11 +1044,7 @@ export const createOperatorPassCoordinator = (params: {
                   yield* params.storage.setAlarm(targetAlarm);
                 }
 
-                if (exhaustedUrgiisRetry !== null && params.onUrgiisRetryExhausted) {
-                  yield* params
-                    .onUrgiisRetryExhausted(exhaustedUrgiisRetry)
-                    .pipe(Effect.catchCause(() => Effect.void));
-                }
+                yield* notifyExhaustedUrgiisRetry(exhaustedUrgiisRetry);
               }),
             ),
           ),

@@ -287,10 +287,8 @@ test("URG IIS accumulates model badge drift across resumed closing menus, repair
     makesBoth,
     menu.replace(">1<", ">3<"),
     otherMenu.replace(">1<", ">3<"),
-    // Self-repair round 1: makes + 2 changed menus + 2 changed models
+    // Self-repair round 1: makes + 2 changed models (fresh menus kept from closing sweep)
     makesBoth.replaceAll(">1<", ">3<"),
-    menu.replace(">1<", ">3<"),
-    otherMenu.replace(">1<", ">3<"),
     page,
     otherPage,
     // Repeated closing check: badges drift again (3 -> 5 each, total 4 > 3)
@@ -379,8 +377,8 @@ test("URG IIS blocks immediately on ownership change and 500-card cap, and block
     ["menu", menu.replace(">1<", ">5<"), menu.replace(">1<", ">9<")],
     [
       "menu",
-      menu.replace(model.label, "OTHER"),
-      menu.replace(model.label, "OTHER2"),
+      menu.replace(`>${model.label}<`, ">OTHER<"),
+      menu.replace(`>${model.label}<`, ">OTHER2<"),
     ],
   ] as const) {
     let makesReads = 0;
@@ -410,7 +408,7 @@ test("URG IIS blocks immediately on ownership change and 500-card cap, and block
               menuReads++;
               if (kind !== "menu") return Effect.succeed(menu);
               if (menuReads === 1) return Effect.succeed(menu);
-              if (menuReads <= 3) return Effect.succeed(firstDrift);
+              if (menuReads <= 2) return Effect.succeed(firstDrift);
               return Effect.succeed(secondDrift);
             }
             return Effect.succeed(page);
