@@ -166,6 +166,8 @@ export type OpsWebhookInput =
         readonly eventType: string;
         readonly objectId: string;
         readonly customerId: string | null;
+        readonly chargeId: string | null;
+        readonly paymentIntentId: string | null;
         readonly amountCents: number | null;
         readonly currency: string | null;
         readonly status: string | null;

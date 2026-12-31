@@ -220,39 +220,58 @@ const StripeAlertEventType = Schema.Literals([
 type StripeAlertType = typeof StripeAlertEventType.Type;
 
 const SafeToken = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_.-]{1,128}$/u));
-const SafeCustomerId = Schema.String.check(Schema.isPattern(/^cus_[a-zA-Z0-9_]{1,128}$/u));
 const SafeCurrency = Schema.String.check(Schema.isPattern(/^[a-zA-Z]{3}$/u));
+const SafeCustomerId = Schema.String.check(Schema.isPattern(/^cus_[a-zA-Z0-9_]{1,128}$/u));
+const SafeChargeId = Schema.String.check(Schema.isPattern(/^(?:ch|py)_[a-zA-Z0-9_]{1,128}$/u));
+const SafePaymentIntentId = Schema.String.check(Schema.isPattern(/^pi_[a-zA-Z0-9_]{1,128}$/u));
 
-const ObjectIdField = Schema.Struct({ id: SafeToken });
+const tolerant = <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S) =>
+  Schema.NullOr(schema).pipe(
+    Schema.catchDecoding(() => Effect.succeed(Option.some(null))),
+    Schema.optionalKey,
+  );
 
-const CustomerIdField = Schema.Struct({
-  customer: Schema.Union([SafeCustomerId, Schema.Struct({ id: SafeCustomerId })]),
+const expandedId = (schema: Schema.Codec<string>) =>
+  Schema.Union([schema, Schema.Struct({ id: schema })]);
+
+const unwrapId = (value: string | { readonly id: string } | null | undefined): string | null =>
+  value == null ? null : Schema.is(Schema.String)(value) ? value : value.id;
+
+const StripeAlertObject = Schema.Struct({
+  id: tolerant(SafeToken),
+  customer: tolerant(expandedId(SafeCustomerId)),
+  charge: tolerant(expandedId(SafeChargeId)),
+  payment_intent: tolerant(expandedId(SafePaymentIntentId)),
+  amount: tolerant(Schema.Int),
+  amount_refunded: tolerant(Schema.Int),
+  amount_due: tolerant(Schema.Int),
+  amount_remaining: tolerant(Schema.Int),
+  total: tolerant(Schema.Int),
+  currency: tolerant(SafeCurrency),
+  status: tolerant(SafeToken),
+  refunded: tolerant(Schema.Boolean),
+  actionable: tolerant(Schema.Boolean),
+  reason: tolerant(SafeToken),
+  failure_reason: tolerant(SafeToken),
+  failure_code: tolerant(SafeToken),
+  billing_reason: tolerant(SafeToken),
+  fraud_type: tolerant(SafeToken),
+  outcome: tolerant(Schema.Struct({ reason: tolerant(SafeToken) })),
+  metadata: tolerant(Schema.Struct({ jyi_bounty_id: tolerant(SafeToken) })),
+  transfer_group: tolerant(SafeToken),
 });
 
-const AmountField = Schema.Struct({ amount: Schema.Int });
-const AmountRefundedField = Schema.Struct({ amount_refunded: Schema.Int });
-const AmountDueField = Schema.Struct({ amount_due: Schema.Int });
-const AmountRemainingField = Schema.Struct({ amount_remaining: Schema.Int });
-const TotalField = Schema.Struct({ total: Schema.Int });
-const CurrencyField = Schema.Struct({ currency: SafeCurrency });
-const StatusField = Schema.Struct({ status: SafeToken });
-const RefundedField = Schema.Struct({ refunded: Schema.Boolean });
-const ReasonField = Schema.Struct({ reason: SafeToken });
-const FailureReasonField = Schema.Struct({ failure_reason: SafeToken });
-const FailureCodeField = Schema.Struct({ failure_code: SafeToken });
-const BillingReasonField = Schema.Struct({ billing_reason: SafeToken });
-const FraudTypeField = Schema.Struct({ fraud_type: SafeToken });
-const ActionableField = Schema.Struct({ actionable: Schema.Boolean });
-const OutcomeReasonField = Schema.Struct({ outcome: Schema.Struct({ reason: SafeToken }) });
-
-const BountyMetadataField = Schema.Struct({
-  metadata: Schema.Struct({
-    jyi_bounty_id: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString)),
-    jyi_flow: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString)),
+const StripeEventEnvelope = Schema.fromJsonString(
+  Schema.Struct({
+    id: Schema.optionalKey(Schema.NonEmptyString),
+    type: Schema.NonEmptyString,
+    livemode: Schema.Boolean,
+    account: Schema.optional(Schema.NonEmptyString),
+    data: Schema.Struct({ object: Schema.Unknown }),
   }),
-});
+);
 
-const TransferGroupField = Schema.Struct({ transfer_group: Schema.NonEmptyString });
+type StripeEvent = typeof StripeEventEnvelope.Type;
 
 const ALERT_LABELS: Record<StripeAlertType, string> = {
   "charge.dispute.created": "Stripe dispute created",
@@ -281,6 +300,8 @@ const formatAlertSummary = (input: {
   readonly eventType: StripeAlertType;
   readonly objectId: string;
   readonly customerId: string | null;
+  readonly chargeId: string | null;
+  readonly paymentIntentId: string | null;
   readonly amountCents: number | null;
   readonly currency: string | null;
   readonly status: string | null;
@@ -292,16 +313,125 @@ const formatAlertSummary = (input: {
     : ALERT_LABELS[input.eventType];
 
   const amount = formatAlertAmount(input.amountCents, input.currency);
-  const head = amount ? `${prefix}: ${amount}` : prefix;
+
+  const amountLabel =
+    amount && input.eventType === "charge.refunded" ? `${amount} total refunded` : amount;
+
+  const head = amountLabel ? `${prefix}: ${amountLabel}` : prefix;
 
   const details = [
     input.objectId,
+    ...(input.chargeId && input.chargeId !== input.objectId ? [`charge ${input.chargeId}`] : []),
+    ...(input.paymentIntentId ? [`payment_intent ${input.paymentIntentId}`] : []),
     ...(input.customerId ? [`customer ${input.customerId}`] : []),
     ...(input.status ? [`status ${input.status}`] : []),
     ...(input.reason ? [`reason ${input.reason}`] : []),
   ];
 
   return `${head} (${details.join(", ")})`;
+};
+
+const stripeAlert = (event: StripeEvent): StripeAlertWebhookInput | null => {
+  const parsedType = Schema.decodeUnknownOption(StripeAlertEventType)(event.type);
+
+  if (Option.isNone(parsedType)) return null;
+
+  const eventType = parsedType.value;
+  const obj = Option.getOrNull(Schema.decodeUnknownOption(StripeAlertObject)(event.data.object));
+
+  const eventId = Option.getOrElse(
+    Schema.decodeUnknownOption(SafeToken)(event.id),
+    () => "unknown",
+  );
+
+  const objectId = obj?.id ?? "unknown";
+  const customerId = unwrapId(obj?.customer);
+  const chargeId = unwrapId(obj?.charge);
+  const paymentIntentId = unwrapId(obj?.payment_intent);
+  const currency = obj?.currency?.toLowerCase() ?? null;
+  const rawStatus = obj?.status ?? null;
+  const rawReason = obj?.reason ?? null;
+  const refunded = obj?.refunded ?? null;
+  const actionable = obj?.actionable ?? null;
+
+  const { amountCents, status, reason } = Match.value(eventType).pipe(
+    Match.when("charge.refunded", () => ({
+      amountCents: obj?.amount_refunded ?? null,
+      status:
+        rawStatus ?? (refunded === null ? null : refunded ? "refunded" : "partially_refunded"),
+      reason: rawReason ?? (refunded === false ? "partial_refund" : null),
+    })),
+    Match.when("charge.refund.updated", () => ({
+      amountCents: obj?.amount ?? null,
+      status: rawStatus,
+      reason: obj?.failure_reason ?? rawReason,
+    })),
+    Match.when("refund.failed", () => ({
+      amountCents: obj?.amount ?? null,
+      status: rawStatus ?? "failed",
+      reason: obj?.failure_reason ?? rawReason,
+    })),
+    Match.when("invoice.payment_failed", () => ({
+      amountCents: obj?.amount_due ?? obj?.amount_remaining ?? obj?.total ?? null,
+      status: rawStatus,
+      reason: obj?.billing_reason ?? rawReason,
+    })),
+    Match.when("charge.failed", () => ({
+      amountCents: obj?.amount ?? null,
+      status: rawStatus ?? "failed",
+      reason: obj?.failure_code ?? obj?.outcome?.reason ?? rawReason,
+    })),
+    Match.when("radar.early_fraud_warning.created", () => ({
+      amountCents: obj?.amount ?? null,
+      status:
+        rawStatus ?? (actionable === null ? null : actionable ? "actionable" : "not_actionable"),
+      reason: obj?.fraud_type ?? rawReason,
+    })),
+    Match.whenOr(
+      "charge.dispute.created",
+      "charge.dispute.updated",
+      "charge.dispute.funds_withdrawn",
+      "charge.dispute.closed",
+      () => ({
+        amountCents: obj?.amount ?? null,
+        status: rawStatus,
+        reason: rawReason,
+      }),
+    ),
+    Match.exhaustive,
+  );
+
+  const bountyEscrow =
+    Boolean(obj?.metadata?.jyi_bounty_id) || (obj?.transfer_group?.startsWith("bounty_") ?? false);
+
+  return {
+    event: "billing.stripe_alert",
+    key: eventId !== "unknown" ? eventId : `${eventType}:${objectId}`,
+    data: {
+      summary: formatAlertSummary({
+        eventType,
+        objectId,
+        customerId,
+        chargeId,
+        paymentIntentId,
+        amountCents,
+        currency,
+        status,
+        reason,
+        bountyEscrow,
+      }),
+      eventId,
+      eventType,
+      objectId,
+      customerId,
+      chargeId,
+      paymentIntentId,
+      amountCents,
+      currency,
+      status,
+      reason,
+    },
+  };
 };
 
 export const verifyStripeEvent = Effect.fnUntraced(function* (
@@ -330,222 +460,14 @@ export const verifyStripeEvent = Effect.fnUntraced(function* (
   )
     return yield* new StripeUnavailable({ operation: "verify webhook signature" });
 
-  const event = yield* Schema.decodeUnknownEffect(
-    Schema.fromJsonString(
-      Schema.Struct({
-        id: Schema.optionalKey(Schema.NonEmptyString),
-        type: Schema.NonEmptyString,
-        livemode: Schema.Boolean,
-        account: Schema.optional(Schema.NonEmptyString),
-        data: Schema.Struct({ object: Schema.Unknown }),
-      }),
-    ),
-  )(new TextDecoder().decode(body));
+  const event = yield* Schema.decodeUnknownEffect(StripeEventEnvelope)(
+    new TextDecoder().decode(body),
+  );
 
   if (event.livemode !== billing.live || event.account)
     return yield* new StripeUnavailable({ operation: "verify event account and mode" });
 
-  const alertType = Schema.decodeUnknownOption(StripeAlertEventType)(event.type);
-  const rawObject = event.data.object;
-
-  const alert: StripeAlertWebhookInput | null = Option.isSome(alertType)
-    ? (() => {
-        const eventType = alertType.value;
-
-        const eventId = Option.getOrElse(
-          Schema.decodeUnknownOption(SafeToken)(event.id),
-          () => "unknown",
-        );
-
-        const objectId = Option.getOrElse(
-          Option.map(Schema.decodeUnknownOption(ObjectIdField)(rawObject), (row) => row.id),
-          () => "unknown",
-        );
-
-        const customerId = Option.getOrNull(
-          Option.map(Schema.decodeUnknownOption(CustomerIdField)(rawObject), (row) =>
-            Schema.is(SafeCustomerId)(row.customer) ? row.customer : row.customer.id,
-          ),
-        );
-
-        const amount = Option.getOrNull(
-          Option.map(Schema.decodeUnknownOption(AmountField)(rawObject), (row) => row.amount),
-        );
-
-        const amountRefunded = Option.getOrNull(
-          Option.map(
-            Schema.decodeUnknownOption(AmountRefundedField)(rawObject),
-            (row) => row.amount_refunded,
-          ),
-        );
-
-        const amountDue = Option.getOrNull(
-          Option.map(
-            Schema.decodeUnknownOption(AmountDueField)(rawObject),
-            (row) => row.amount_due,
-          ),
-        );
-
-        const amountRemaining = Option.getOrNull(
-          Option.map(
-            Schema.decodeUnknownOption(AmountRemainingField)(rawObject),
-            (row) => row.amount_remaining,
-          ),
-        );
-
-        const total = Option.getOrNull(
-          Option.map(Schema.decodeUnknownOption(TotalField)(rawObject), (row) => row.total),
-        );
-
-        const currency = Option.getOrNull(
-          Option.map(Schema.decodeUnknownOption(CurrencyField)(rawObject), (row) =>
-            row.currency.toLowerCase(),
-          ),
-        );
-
-        const rawStatus = Option.getOrNull(
-          Option.map(Schema.decodeUnknownOption(StatusField)(rawObject), (row) => row.status),
-        );
-
-        const refunded = Option.getOrNull(
-          Option.map(Schema.decodeUnknownOption(RefundedField)(rawObject), (row) => row.refunded),
-        );
-
-        const actionable = Option.getOrNull(
-          Option.map(
-            Schema.decodeUnknownOption(ActionableField)(rawObject),
-            (row) => row.actionable,
-          ),
-        );
-
-        const rawReason = Option.getOrNull(
-          Option.map(Schema.decodeUnknownOption(ReasonField)(rawObject), (row) => row.reason),
-        );
-
-        const failureReason = Option.getOrNull(
-          Option.map(
-            Schema.decodeUnknownOption(FailureReasonField)(rawObject),
-            (row) => row.failure_reason,
-          ),
-        );
-
-        const failureCode = Option.getOrNull(
-          Option.map(
-            Schema.decodeUnknownOption(FailureCodeField)(rawObject),
-            (row) => row.failure_code,
-          ),
-        );
-
-        const outcomeReason = Option.getOrNull(
-          Option.map(
-            Schema.decodeUnknownOption(OutcomeReasonField)(rawObject),
-            (row) => row.outcome.reason,
-          ),
-        );
-
-        const billingReason = Option.getOrNull(
-          Option.map(
-            Schema.decodeUnknownOption(BillingReasonField)(rawObject),
-            (row) => row.billing_reason,
-          ),
-        );
-
-        const fraudType = Option.getOrNull(
-          Option.map(
-            Schema.decodeUnknownOption(FraudTypeField)(rawObject),
-            (row) => row.fraud_type,
-          ),
-        );
-
-        const refundedStatus =
-          refunded === null ? null : refunded ? "refunded" : "partially_refunded";
-
-        const actionableStatus =
-          actionable === null ? null : actionable ? "actionable" : "not_actionable";
-
-        const { amountCents, status, reason } = Match.value(eventType).pipe(
-          Match.when("charge.refunded", () => ({
-            amountCents: amountRefunded ?? amount,
-            status: rawStatus ?? refundedStatus,
-            reason: rawReason ?? (refunded === false ? "partial_refund" : null),
-          })),
-          Match.when("charge.refund.updated", () => ({
-            amountCents: amount,
-            status: rawStatus,
-            reason: failureReason ?? rawReason,
-          })),
-          Match.when("refund.failed", () => ({
-            amountCents: amount,
-            status: rawStatus ?? "failed",
-            reason: failureReason ?? rawReason,
-          })),
-          Match.when("invoice.payment_failed", () => ({
-            amountCents: amountDue ?? amountRemaining ?? total,
-            status: rawStatus,
-            reason: billingReason ?? rawReason,
-          })),
-          Match.when("charge.failed", () => ({
-            amountCents: amount,
-            status: rawStatus ?? "failed",
-            reason: failureCode ?? outcomeReason ?? rawReason,
-          })),
-          Match.when("radar.early_fraud_warning.created", () => ({
-            amountCents: amount,
-            status: rawStatus ?? actionableStatus,
-            reason: fraudType ?? rawReason,
-          })),
-          Match.whenOr(
-            "charge.dispute.created",
-            "charge.dispute.updated",
-            "charge.dispute.funds_withdrawn",
-            "charge.dispute.closed",
-            () => ({
-              amountCents: amount,
-              status: rawStatus,
-              reason: rawReason,
-            }),
-          ),
-          Match.exhaustive,
-        );
-
-        const bountyMetadata = Schema.decodeUnknownOption(BountyMetadataField)(rawObject);
-        const transferGroup = Schema.decodeUnknownOption(TransferGroupField)(rawObject);
-
-        const bountyEscrow =
-          (Option.isSome(bountyMetadata) &&
-            (Boolean(bountyMetadata.value.metadata.jyi_bounty_id) ||
-              bountyMetadata.value.metadata.jyi_flow === "bounty_escrow")) ||
-          (Option.isSome(transferGroup) &&
-            transferGroup.value.transfer_group.startsWith("bounty_"));
-
-        const key = eventId !== "unknown" ? eventId : `${eventType}:${objectId}`;
-
-        return {
-          event: "billing.stripe_alert",
-          key,
-          data: {
-            summary: formatAlertSummary({
-              eventType,
-              objectId,
-              customerId,
-              amountCents,
-              currency,
-              status,
-              reason,
-              bountyEscrow,
-            }),
-            eventId,
-            eventType,
-            objectId,
-            customerId,
-            amountCents,
-            currency,
-            status,
-            reason,
-          },
-        } satisfies StripeAlertWebhookInput;
-      })()
-    : null;
+  const alert = stripeAlert(event);
 
   const syncsCustomer =
     event.type.startsWith("customer.subscription.") ||
