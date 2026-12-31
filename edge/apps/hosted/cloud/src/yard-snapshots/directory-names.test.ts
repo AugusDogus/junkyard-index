@@ -149,8 +149,8 @@ test(
         const store = withContentEtags(memorySnapshotStore());
         const fords = cars(...Array.from({ length: 6 }, () => ["Ford", "F-150"] as const));
 
-        const rivians = cars(...Array.from({ length: 6 }, () => ["Rivian", "R1T"] as const)).map(
-          (car, i) => ({ ...car, vin: `7FC000000000000${10 + i}` }),
+        const rivians = cars(...Array.from({ length: 30 }, () => ["Rivian", "R1T"] as const)).map(
+          (car, i) => ({ ...car, vin: `7FC000000000000${String(10 + i).padStart(2, "0")}` }),
         );
 
         const path = yield* publish("1", "Elkridge", fords);
