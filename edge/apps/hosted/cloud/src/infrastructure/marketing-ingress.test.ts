@@ -1,3 +1,4 @@
+import { openGraphImagePath, socialCardPath } from "@junkyard-index/marketing/social-card";
 import { expect, test } from "bun:test";
 import { Stage } from "alchemy/Stage";
 import { ConfigProvider, Effect, Schema } from "effect";
@@ -121,7 +122,11 @@ test("only public pages can be restored by Back, never account or invite pages",
 });
 
 test("only successful public build assets can be reused across buyer visits", () => {
-  for (const path of ["/assets/search-Ab12Cd34.js", "/_astro/public.CeBtUAEK.css"]) {
+  for (const path of [
+    "/assets/search-Ab12Cd34.js",
+    "/_astro/public.CeBtUAEK.css",
+    socialCardPath,
+  ]) {
     expect(buyerCacheControl("production", path, 200)).toBe("public, max-age=31536000, immutable");
     expect(buyerCacheControl("verification", path, 200)).toBe("private, no-store");
     expect(buyerCacheControl("private", path, 200)).toBe("private, no-store");
@@ -129,7 +134,12 @@ test("only successful public build assets can be reused across buyer visits", ()
     expect(buyerCacheControl("production", path, 503)).toBe("private, no-store");
   }
 
-  for (const path of ["/search", "/api/dashboard/viewer", "/assets/search.js"]) {
+  for (const path of [
+    "/search",
+    "/api/dashboard/viewer",
+    "/assets/search.js",
+    openGraphImagePath,
+  ]) {
     expect(buyerCacheControl("production", path, 200)).toBe("private, no-store");
   }
 });

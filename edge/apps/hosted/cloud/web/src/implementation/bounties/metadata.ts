@@ -1,3 +1,5 @@
+import { socialCardUrl } from "@junkyard-index/marketing/social-card";
+
 const siteOrigin = "https://junkyardindex.com";
 const title = "Parts-Puller Bounty Board | Junkyard Index";
 
@@ -5,7 +7,7 @@ const description =
   "Post a salvage part bounty or earn pull bounties at local self-service yards. Every bounty automatically matches live vehicles across hundreds of salvage yards.";
 
 const canonical = `${siteOrigin}/bounties`;
-const image = `${siteOrigin}/opengraph-image`;
+const image = socialCardUrl;
 const imageAlt = "Junkyard Index: post or claim local salvage part pull bounties";
 
 const structuredData = JSON.stringify({

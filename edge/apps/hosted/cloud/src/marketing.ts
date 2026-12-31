@@ -11,6 +11,11 @@ import {
   type PartsAffiliateConfig,
 } from "@junkyard-index/marketing/parts-affiliate";
 import { planAction, type PricingViewer } from "@junkyard-index/marketing/pricing-plans";
+import {
+  openGraphImagePath,
+  socialCardAssetPath,
+  socialCardPath,
+} from "@junkyard-index/marketing/social-card";
 import { decodeEdgeGeoEnvelope, extractEdgeGeo } from "./telemetry/edge-geo.ts";
 import { donorPhotos } from "./photos/bucket.ts";
 import { photoPrefix } from "./photos/donor-photo.ts";
@@ -156,13 +161,14 @@ const retiredCompareRoutes = new Set([
   "/compare/car-part-vs-junkyard-index",
 ]);
 
-const routes = new Set([
+export const marketingRoutes = new Set([
   ...documents,
   ...retiredCompareRoutes,
   "/",
   "/yards",
   "/status",
-  "/opengraph-image",
+  openGraphImagePath,
+  socialCardPath,
   "/robots.txt",
   "/llms.txt",
   "/.well-known/openai-apps-challenge",
@@ -171,6 +177,10 @@ const routes = new Set([
   "/icon.png",
   "/apple-icon.png",
 ]);
+
+export function resolveSocialCardAssetPath(path: string): string | null {
+  return path === openGraphImagePath || path === socialCardPath ? socialCardAssetPath : null;
+}
 
 const nonPersonAgent =
   /(?:^|[^u]|(?:^|[^c])u)bot(?:\b|[/_])|crawl|spider|slurp|facebookexternalhit|embedly|whatsapp|preview|inspectiontool|lighthouse|headless|curl\/|wget\/|python-|scrapy|okhttp|java\/|go-http-client|axios\/|node-fetch|undici/i;
@@ -639,7 +649,7 @@ const serve = Effect.fnUntraced(function* (
         });
     }
 
-    if (!interactiveWriteRoute && !isBuyerRead(route, routes)) {
+    if (!interactiveWriteRoute && !isBuyerRead(route, marketingRoutes)) {
       if (
         path.startsWith("/api/") ||
         path.startsWith("/internal/") ||
@@ -1493,7 +1503,10 @@ const serve = Effect.fnUntraced(function* (
   }
 
   let destination = path === "/home" ? "/" : undefined;
-  let missing = !routes.has(path) && !path.startsWith("/_astro/") && !path.startsWith("/assets/");
+
+  let missing =
+    !marketingRoutes.has(path) && !path.startsWith("/_astro/") && !path.startsWith("/assets/");
+
   const slug = legacyInventorySlug(path);
 
   if (path === "/cars/sitemap.xml") return yield* serveCarSitemap(snapshots, request.method);
@@ -1631,10 +1644,12 @@ const serve = Effect.fnUntraced(function* (
     if (page) return page;
   }
 
+  const socialAsset = resolveSocialCardAssetPath(path);
+
   if (destination) url.pathname = "/home/index.html";
   else if (missing) url.pathname = "/404.html";
   else if (documents.has(path)) url.pathname = `${path}/index.html`;
-  else if (path === "/opengraph-image") url.pathname = "/social-card.png";
+  else if (socialAsset !== null) url.pathname = socialAsset;
 
   const response = yield* fetchBinding(assets, url, request.method);
 
@@ -1790,7 +1805,7 @@ export default Marketing.make(
         let result = HttpServerResponse.setHeader(
           response,
           "cache-control",
-          buyerCacheControl(stage, url.pathname, response.status),
+          buyerCacheControl(stage, requestPath, response.status),
         );
 
         if (stage === "verification") {

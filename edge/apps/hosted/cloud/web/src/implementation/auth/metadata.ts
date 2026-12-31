@@ -1,3 +1,4 @@
+import { socialCardUrl } from "@junkyard-index/marketing/social-card";
 import { AuthPage } from "../../contracts/auth-page.ts";
 
 export function authHead(page: AuthPage) {
@@ -7,7 +8,7 @@ export function authHead(page: AuthPage) {
     "Search salvage yard inventory across major yard networks, save searches, and get alerts when new vehicles arrive.";
 
   const canonical = AuthPage.site + "/auth/" + page;
-  const image = AuthPage.site + "/opengraph-image";
+  const image = socialCardUrl;
   const alt = "Junkyard Index: search salvage yard inventory across yard networks";
 
   return {
