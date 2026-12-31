@@ -5061,8 +5061,8 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
         const sql = yield* SqlClient.SqlClient;
         const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
 
-        const firstPass = yield* runPass(dbLayer, "2026-12-30");
-        const secondPass = yield* runPass(dbLayer, "2026-12-30");
+        const firstPass = yield* runPass(dbLayer, DAY);
+        const secondPass = yield* runPass(dbLayer, DAY);
 
         const [countRow] = yield* sql<{ readonly total: number }>`
           SELECT count(*)::int AS total FROM inventory.vehicle
@@ -5097,9 +5097,7 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
       model: "RAM1500",
       location_code: "terrehaute",
     });
-    expect(result.r2Keys.filter((k) => k.startsWith("engine-parts/2026-12-30/paulthin/"))).toEqual(
-      [],
-    );
+    expect(result.r2Keys.filter((k) => k.startsWith(`engine-parts/${DAY}/paulthin/`))).toEqual([]);
     expect(legacyCalls).toEqual([]);
     expect(containerCalls).toEqual([]);
     expect(httpFetchUrls).toEqual([PAULTHIN_SEARCH_URL, VPIC_URL]);
