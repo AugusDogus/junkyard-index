@@ -158,6 +158,21 @@ export type OpsWebhookInput =
       };
     }
   | {
+      readonly event: "billing.stripe_alert";
+      readonly key: string;
+      readonly data: {
+        readonly summary: string;
+        readonly eventId: string;
+        readonly eventType: string;
+        readonly objectId: string;
+        readonly customerId: string | null;
+        readonly amountCents: number | null;
+        readonly currency: string | null;
+        readonly status: string | null;
+        readonly reason: string | null;
+      };
+    }
+  | {
       readonly event: "mail.inbound";
       readonly key: string;
       readonly data: {
