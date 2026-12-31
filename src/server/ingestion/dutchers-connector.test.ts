@@ -562,7 +562,7 @@ describe("Dutcher heavy division complete native census", () => {
   });
 
   test.each([200, 403])(
-    "waits four completed seconds before another GET after HTTP %i",
+    "waits 1.5 completed seconds before another GET after HTTP %i",
     async (status) => {
       const respond = Object.assign(
         async () =>
@@ -582,11 +582,11 @@ describe("Dutcher heavy division complete native census", () => {
                 yield* Effect.either(fetchDutchersPage(DUTCHERS_STORE, gate));
               }),
             );
-            yield* TestClock.adjust("3999 millis");
+            yield* TestClock.adjust("1499 millis");
             expect(fetcher).toHaveBeenCalledTimes(1);
             yield* TestClock.adjust("1 millis");
             expect(fetcher).toHaveBeenCalledTimes(2);
-            yield* TestClock.adjust("4 seconds");
+            yield* TestClock.adjust("1500 millis");
             yield* Fiber.join(fiber);
           }).pipe(Effect.provide(TestContext.TestContext)),
         );
@@ -643,7 +643,7 @@ describe("Dutcher heavy division complete native census", () => {
           const fiber = yield* Effect.fork(
             Effect.either(fetchDutchersPage(DUTCHERS_SCOPE, gate)),
           );
-          yield* TestClock.adjust("4 seconds");
+          yield* TestClock.adjust("1500 millis");
           return yield* Fiber.join(fiber);
         }).pipe(Effect.provide(TestContext.TestContext)),
       );
@@ -688,7 +688,7 @@ describe("Dutcher heavy division complete native census", () => {
               fetchDutchersPage(htpListingUrl(DUTCHERS_STORE_REF, 7), gate),
             ),
           );
-          yield* TestClock.adjust("4 seconds");
+          yield* TestClock.adjust("1500 millis");
           return yield* Fiber.join(fiber);
         }).pipe(Effect.provide(TestContext.TestContext)),
       );

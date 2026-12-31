@@ -14,6 +14,7 @@ import {
   dutchersSnapshot,
   type DutchersCanonicalVehicle,
 } from "./dutchers-snapshot";
+import { HEAVYTRUCKPARTS_REQUEST_GAP_MS } from "./heavytruckparts-host-slot";
 import { HtpStoreCensus } from "./heavytruckparts-store-census";
 import {
   DUTCHERS_SCOPE,
@@ -232,7 +233,10 @@ export function streamDutchersInventoryWithRequestGate<E, R>(
 }
 export function streamDutchersInventory<E, R>(options: DutchersOptions<E, R>) {
   return Effect.scoped(
-    RateLimiter.make({ limit: 1, interval: "4 seconds" }).pipe(
+    RateLimiter.make({
+      limit: 1,
+      interval: HEAVYTRUCKPARTS_REQUEST_GAP_MS,
+    }).pipe(
       Effect.flatMap((gate) =>
         streamDutchersInventoryWithRequestGate(options, gate),
       ),
