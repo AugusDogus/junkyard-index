@@ -58,18 +58,23 @@ A yard whose check does not clear in Kernel is read through
 (`backup-yard-browser.ts`): its own browser, the service's own identity and its
 US residential proxy. The other yards stay in Kernel's browser.
 
+- Only the check moves a yard: one that does not clear, or that its pages keep
+  meeting. A site that is down stays with Kernel's rules below.
 - It gets one try. If the check does not clear there either, or its pages keep
-  meeting it, the yard stops for the day and keeps its cars.
-- A pass opens one backup browser for the yard, at most eight a day. Pacing and
-  pages are the same as in Kernel.
+  meeting it, the yard stops for the day and keeps its cars. It also stops at its
+  fourth failed open or read there in a day (`kernel-yards:backup-failed:<host>:`).
+- A pass opens one backup browser for the yard, at most eight a day. It opens
+  while the other yards go on reading. Pacing and pages are the same as in Kernel.
 - The key is `BROWSER_USE_API_KEY`. Without it, or when Browser Use does not give
-  a browser, the yard gets a new Kernel browser as described below. The same
-  goes for a browser that Kernel closed, which is not the yard's refusal.
+  a browser, the yard follows Kernel's rules below, also after it had moved. After
+  three such refusals in a day (`kernel-yards:backup-refused:all:`) Browser Use is
+  not asked again. A browser that Kernel closed is replaced at Kernel.
 - It costs $0.06 an hour and $5 a GB. Opening a yard moves 4 to 6.2 MB, about
   $0.03 (measured December 31, 2026: Stroud, United and Junior Sinn each opened
   twice out of twice, and all 24 car pages parsed). It counts against URG's caps
   below: its ledger row (`kernel-yards:backup-browser:<host>:`) lasts as long as
-  its cost would buy of a Kernel browser.
+  its cost would buy of a Kernel browser. A browser that may be running but that
+  nobody could stop counts for its whole 20 minutes.
 - The Worker's release at the end of a pass stops it too. If that is lost, it
   ends by itself after 20 minutes.
 - Logs: `kernel_yard_backup` when a yard moves, `kernel_yard_backup_failed` when
