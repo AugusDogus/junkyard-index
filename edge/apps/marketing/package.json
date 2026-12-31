@@ -11,6 +11,7 @@
     "./model-catalog": "./src/content/model-catalog.ts",
     "./yards-file": "./src/content/yards-file.ts",
     "./site-page": "./src/content/site-page.ts",
+    "./social-card": "./src/content/social-card.ts",
     "./font-preloads": "./src/fonts/preloads.ts",
     "./buyer-events": "./src/telemetry/buyer-events.ts",
     "./parts-affiliate": "./src/telemetry/parts-affiliate.ts",

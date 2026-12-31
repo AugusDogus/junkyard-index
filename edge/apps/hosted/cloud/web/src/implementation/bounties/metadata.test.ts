@@ -1,3 +1,4 @@
+import { socialCardUrl } from "@junkyard-index/marketing/social-card";
 import { describe, expect, test } from "bun:test";
 import { bountiesHead } from "./metadata.ts";
 
@@ -17,7 +18,11 @@ describe("bountiesHead", () => {
     });
     expect(head.meta).toContainEqual({
       property: "og:image",
-      content: "https://junkyardindex.com/opengraph-image",
+      content: socialCardUrl,
+    });
+    expect(head.meta).toContainEqual({
+      name: "twitter:image",
+      content: socialCardUrl,
     });
     expect(head.meta).toContainEqual({
       name: "twitter:card",

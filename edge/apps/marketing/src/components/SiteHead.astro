@@ -1,6 +1,7 @@
 ---
 import { brandFontUrls } from "../fonts/preloads.ts";
 import { siteOrigin } from "../content/site-origin.ts";
+import { socialCardUrl } from "../content/social-card.ts";
 
 interface Props {
   pageTitle?: string;
@@ -15,7 +16,7 @@ const { pageTitle, canonicalPath, robots = "index, follow" } = Astro.props;
 const title = pageTitle ? `${pageTitle} | ${siteName}` : siteName;
 const canonical = canonicalPath === "/" ? siteOrigin : canonicalPath && new URL(canonicalPath, siteOrigin).href;
 const description = Astro.props.description ?? "Search salvage yard inventory across major yard networks, save searches, and get alerts when new vehicles arrive.";
-const image = `${siteOrigin}/opengraph-image`;
+const image = socialCardUrl;
 const imageAlt = "Junkyard Index: search salvage yard inventory across yard networks";
 ---
 

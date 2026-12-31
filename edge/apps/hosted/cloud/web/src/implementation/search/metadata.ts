@@ -1,10 +1,12 @@
+import { socialCardUrl } from "@junkyard-index/marketing/social-card";
+
 const title = "Search Junkyard Inventory by Make, Model & VIN | Junkyard Index";
 
 const description =
   "Search live salvage yard inventory across LKQ Pick Your Part, Pick-n-Pull, Pull-A-Part, and regional yards. Filter by year, make, model, VIN, distance, and arrival date.";
 
 const canonical = "https://junkyardindex.com/search";
-const image = "https://junkyardindex.com/opengraph-image";
+const image = socialCardUrl;
 const imageAlt = "Junkyard Index: search salvage yard inventory across yard networks";
 
 export function searchHead(parameterized: boolean) {

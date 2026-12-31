@@ -1,14 +1,26 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import {
+  openGraphImagePath,
+  socialCardAssetPath,
+  socialCardPath,
+} from "@junkyard-index/marketing/social-card";
 import { describe, expect, test } from "bun:test";
 import { ConfigProvider, Effect } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { InventoryReader } from "./infrastructure/api-worker.ts";
+import { isBuyerRead } from "./infrastructure/marketing-ingress.ts";
 import {
   deserializeRequest,
   serializeResponse,
   type SerializedRequest,
 } from "./infrastructure/rpc-http.ts";
-import { forwardInternalPhotoRequest } from "./marketing.ts";
+import { fetchSiteAsset } from "./infrastructure/site-asset.ts";
+import {
+  forwardInternalPhotoRequest,
+  marketingRoutes,
+  resolveSocialCardAssetPath,
+} from "./marketing.ts";
 import {
   readMirroredPhoto,
   storeMirroredPhoto,
@@ -260,5 +272,46 @@ describe("Marketing internal mirrored photo forwarding", () => {
 
     expect(publicPhotoRes).toBeNull();
     expect(apiCalls).toHaveLength(1);
+  });
+});
+
+describe("Marketing social card routing", () => {
+  test("admits both /opengraph-image and versioned socialCardPath and serves the updated social-card.png bytes", async () => {
+    const expectedBytes = new Uint8Array(
+      readFileSync(new URL("../../../marketing/public/social-card.png", import.meta.url)),
+    );
+
+    const assets = {
+      fetch: async (request: Request) => {
+        const pathname = new URL(request.url).pathname;
+
+        if (pathname === socialCardAssetPath) {
+          return new Response(expectedBytes, {
+            status: 200,
+            headers: { "content-type": "image/png" },
+          });
+        }
+
+        return new Response("Not Found", { status: 404 });
+      },
+    };
+
+    expect(resolveSocialCardAssetPath("/pricing")).toBeNull();
+
+    for (const route of [openGraphImagePath, socialCardPath]) {
+      expect(marketingRoutes.has(route)).toBe(true);
+      expect(isBuyerRead(route, marketingRoutes)).toBe(true);
+
+      const resolved = resolveSocialCardAssetPath(route);
+      expect(resolved).toBe(socialCardAssetPath);
+
+      const res = await Effect.runPromise(
+        fetchSiteAsset(assets, new URL(ORIGIN), resolved ?? route, "GET"),
+      );
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("image/png");
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(expectedBytes);
+    }
   });
 });

@@ -1,4 +1,5 @@
 import { isSiteAssetPath } from "./dashboard-asset.ts";
+import { socialCardPath } from "@junkyard-index/marketing/social-card";
 import { photoPrefix } from "../photos/donor-photo.ts";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { protectedRoute } from "../account/guest-route.ts";
@@ -60,7 +61,9 @@ export function buyerCacheControl(
     return "public, max-age=60, s-maxage=60";
   }
 
-  return stage === "production" && status === 200 && isSiteAssetPath(path)
+  return stage === "production" &&
+    status === 200 &&
+    (isSiteAssetPath(path) || path === socialCardPath)
     ? "public, max-age=31536000, immutable"
     : "private, no-store";
 }

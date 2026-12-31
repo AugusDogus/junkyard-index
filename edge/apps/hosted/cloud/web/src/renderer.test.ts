@@ -1,3 +1,4 @@
+import { socialCardUrl } from "@junkyard-index/marketing/social-card";
 import { AuthPage } from "./contracts/auth-page.ts";
 import { expect, test } from "bun:test";
 import server from "@junkyard-index/hosted-cloud-web/server";
@@ -73,6 +74,8 @@ test("a malformed browse snapshot leaves the search document usable and indexabl
 
   expect(response.status).toBe(200);
   expect(html).toContain('name="robots" content="index, follow"');
+  expect(html).toContain(`property="og:image" content="${socialCardUrl}"`);
+  expect(html).toContain(`name="twitter:image" content="${socialCardUrl}"`);
   expect(html).toContain("Search salvage yard inventory");
   expect(html).not.toContain("Browse salvage yard inventory");
   expect(html).not.toContain("https://example.test/invalid");
@@ -884,9 +887,8 @@ test("bounties SSR emits complete canonical SEO, social cards, structured data, 
     'property="og:title" content="Parts-Puller Bounty Board | Junkyard Index"',
   );
   expect(cleanHtml).toContain('property="og:url" content="https://junkyardindex.com/bounties"');
-  expect(cleanHtml).toContain(
-    'property="og:image" content="https://junkyardindex.com/opengraph-image"',
-  );
+  expect(cleanHtml).toContain(`property="og:image" content="${socialCardUrl}"`);
+  expect(cleanHtml).toContain(`name="twitter:image" content="${socialCardUrl}"`);
   expect(cleanHtml).toContain('name="twitter:card" content="summary_large_image"');
   expect(cleanHtml).toContain('type="application/ld+json"');
 
@@ -926,9 +928,12 @@ test("bounties SSR emits complete canonical SEO, social cards, structured data, 
 
 test("a page preloads its own code, not every route's", async () => {
   const response = await render("/auth/sign-in", async () => new Response(null, { status: 404 }));
+  const html = await response.text();
 
   // Before loaders moved in with their pages, this was 31 files.
-  const preloads = (await response.text()).match(/rel="modulepreload"/gu) ?? [];
+  const preloads = html.match(/rel="modulepreload"/gu) ?? [];
   expect(preloads.length).toBeGreaterThan(0);
   expect(preloads.length).toBeLessThan(20);
+  expect(html).toContain(`property="og:image" content="${socialCardUrl}"`);
+  expect(html).toContain(`name="twitter:image" content="${socialCardUrl}"`);
 });
