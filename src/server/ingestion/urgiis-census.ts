@@ -81,6 +81,7 @@ function validate(
     if (
       (entry.kind === "model" &&
         (entry.freshness.kind === "retry" ||
+          entry.freshness.kind === "repair" ||
           entry.freshness.readAt > census.acceptedAt)) ||
       (entry.kind === "detail" && entry.readAt > census.acceptedAt)
     )
@@ -269,7 +270,8 @@ export function urgiisModelFailureStreak(entries: readonly UrgiisEntry[]) {
       entry.freshness.kind === "revalidated"
     )
       break;
-    if (entry.freshness.kind !== "carried") streak++;
+    if (entry.freshness.kind !== "carried" && entry.freshness.kind !== "repair")
+      streak++;
   }
   return streak;
 }

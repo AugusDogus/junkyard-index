@@ -2,7 +2,11 @@ import { z } from "zod";
 import { UrgiisControlSchema } from "./urgiis-schema";
 import { UrgiisTenant } from "./urgiis-tenant";
 import { URGIIS_TENANTS } from "./urgiis-configuration";
-import { UrgiisBadgeDriftSchema, urgiisBadgeLimit } from "./urgiis-closing";
+import {
+  URGIIS_MAX_CLOSING_REPAIRS,
+  UrgiisBadgeDriftSchema,
+  urgiisBadgeLimit,
+} from "./urgiis-closing";
 import {
   UrgiisEntrySchema,
   freezeUrgiisEvidence,
@@ -74,6 +78,33 @@ const working = {
   // Older v1 checkpoints required exact badge equality, so omitted drift is zero.
   badgeDrift: UrgiisBadgeDriftSchema.optional(),
   closingModels: z.array(UrgiisControlSchema).max(10000).optional(),
+  // Completed closing self-repair rounds for this tenant (omitted = 0).
+  closingRepairs: z
+    .number()
+    .int()
+    .min(0)
+    .max(URGIIS_MAX_CLOSING_REPAIRS)
+    .optional(),
+  // Repairable drift collected during closing round 0 before entering repair.
+  closingDrift: z
+    .object({
+      makePaths: z.array(z.string().max(2000)).max(1024),
+      removedMakePaths: z.array(z.string().max(2000)).max(1024).optional(),
+      reason: z.string().min(1).max(2000),
+    })
+    .strict()
+    .optional(),
+  // Active single closing self-repair pass refreshing `makes` and changed menus.
+  closingRepair: z
+    .object({
+      stage: z.enum(["makes", "menus"]),
+      driftMakePaths: z.array(z.string().max(2000)).max(1024),
+      makes: UrgiisEntrySchema.optional(),
+      pendingMenus: z.array(UrgiisControlSchema).max(1024),
+      fetchedMenus: z.array(UrgiisEntrySchema).max(1024),
+    })
+    .strict()
+    .optional(),
   // The frontier page's failed reads so far; the next chunk reads it again.
   failedReads: z
     .object({
@@ -219,7 +250,9 @@ function checkpoint(
       (state.phase === "opening"
         ? (state.entries.length >= tasks.length &&
             !state.entries.some(
-              (e) => e.kind === "model" && e.freshness.kind === "retry",
+              (e) =>
+                e.kind === "model" &&
+                (e.freshness.kind === "retry" || e.freshness.kind === "repair"),
             )) ||
           state.closed !== 0
         : state.entries.length !== tasks.length ||
@@ -234,10 +267,28 @@ function checkpoint(
     if (
       state.phase !== "opening" &&
       state.entries.some(
-        (e) => e.kind === "model" && e.freshness.kind === "retry",
+        (e) =>
+          e.kind === "model" &&
+          (e.freshness.kind === "retry" || e.freshness.kind === "repair"),
       )
     )
       throw new Error("IIS pending empty model must be retried before closing");
+    if (state.closingDrift || state.closingRepair) {
+      if (
+        state.phase !== "closing" ||
+        (state.closingRepairs ?? 0) >= URGIIS_MAX_CLOSING_REPAIRS ||
+        (state.closingDrift && state.closingRepair)
+      )
+        throw new Error("IIS closing repair state is inconsistent");
+      if (
+        state.closingRepair &&
+        (state.closed !== 0 ||
+          (state.closingRepair.stage === "menus" &&
+            state.closingRepair.makes?.kind !== "makes") ||
+          state.closingRepair.fetchedMenus.some((m) => m.kind !== "menu"))
+      )
+        throw new Error("IIS closing repair frontier is inconsistent");
+    }
     if (state.revalidation) {
       const { url, checked, listed } = state.revalidation;
       const index = tasks.findIndex((t) => t.kind === "model" && t.url === url);
@@ -247,7 +298,11 @@ function checkpoint(
         state.runKind === "cold" ||
         index < 0 ||
         (index !== state.entries.length &&
-          !(entry?.kind === "model" && entry.freshness.kind === "retry")) ||
+          !(
+            entry?.kind === "model" &&
+            (entry.freshness.kind === "retry" ||
+              entry.freshness.kind === "repair")
+          )) ||
         listed.some(
           (n, i) => n >= checked || (i > 0 && n <= (listed[i - 1] ?? -1)),
         )
@@ -312,12 +367,15 @@ function checkpoint(
             e.freshness.readAt > state.asOf ||
             (e.freshness.kind === "retry"
               ? e.bytes > 0 && e.freshness.readAt < state.startedAt
-              : e.freshness.kind === "read" || e.freshness.kind === "unreadable"
-                ? e.freshness.readAt < state.startedAt || e.bytes === 0
-                : // Revalidated detail bodies are counted on the cursor.
-                  e.bytes !== 0 ||
-                  (e.freshness.kind === "revalidated" &&
-                    e.freshness.readAt < state.startedAt))),
+              : e.freshness.kind === "repair"
+                ? e.bytes !== 0 || e.freshness.readAt < state.startedAt
+                : e.freshness.kind === "read" ||
+                    e.freshness.kind === "unreadable"
+                  ? e.freshness.readAt < state.startedAt || e.bytes === 0
+                  : // Revalidated detail bodies are counted on the cursor.
+                    e.bytes !== 0 ||
+                    (e.freshness.kind === "revalidated" &&
+                      e.freshness.readAt < state.startedAt))),
       )
     )
       throw new Error("IIS model freshness is inconsistent with its run");
