@@ -3315,3 +3315,208 @@ test("repeated internal retries back off progressively, demote hung large source
     }),
   ).toEqual(["aero"]);
 });
+
+test("dueSources with republish: true immediately restarts unpublished failed, refusal-backed-off, and validationRejected sources while respecting pause, in-flight, shared-origin, holdOpen, and attempt-cap guards", () => {
+  const externalBackoff = dayRow({
+    source: "fenix",
+    attempts: 1,
+    failedAttempts: 1,
+    published: false,
+    validationRejected: false,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 10_000,
+    lastError: 'Container returned HTTP 500: {"error":"footer provenance mismatch"}',
+  });
+
+  const refusalBackoff = dayRow({
+    source: "rightway",
+    attempts: 1,
+    failedAttempts: 1,
+    published: false,
+    validationRejected: false,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 10_000,
+    lastError: 'Container returned HTTP 500: {"error":"Expected HTTP 200, received HTTP 403"}',
+  });
+
+  const validationRejected = dayRow({
+    source: "hollanderstores",
+    attempts: 2,
+    failedAttempts: 2,
+    published: false,
+    validationRejected: true,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 10_000,
+    lastError: "Source census is below its absolute or previous accepted count floor.",
+  });
+
+  const activeInFlight = dayRow({
+    source: "aero",
+    attempts: 1,
+    failedAttempts: 0,
+    published: false,
+    validationRejected: false,
+    lastStartedAt: T0,
+    lastCompletedAt: null,
+    lastError: null,
+  });
+
+  const explicitHoldOpen = dayRow({
+    source: "army",
+    attempts: 1,
+    failedAttempts: 0,
+    published: false,
+    validationRejected: false,
+    lastStartedAt: T0,
+    lastCompletedAt: null,
+    lastError:
+      "Supplier requested a cooldown of 60000 ms. Reconcile the original attempt before resuming.",
+  });
+
+  const exhausted = dayRow({
+    source: "budget",
+    attempts: MAX_CHECKPOINT_ATTEMPTS_PER_DAY,
+    failedAttempts: 5,
+    published: false,
+    validationRejected: false,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 10_000,
+    lastError: "HTTP 500",
+  });
+
+  const sharedGroupActivePeer = dayRow({
+    source: "vinplus",
+    attempts: 1,
+    failedAttempts: 0,
+    published: false,
+    validationRejected: false,
+    lastStartedAt: T0,
+    lastCompletedAt: null,
+    lastError: null,
+  });
+
+  const sharedGroupFailedPeer = dayRow({
+    source: "joliet",
+    attempts: 1,
+    failedAttempts: 1,
+    published: false,
+    validationRejected: false,
+    lastStartedAt: T0 - 60_000,
+    lastCompletedAt: T0 - 50_000,
+    lastError: "HTTP 500",
+  });
+
+  const days = [
+    externalBackoff,
+    refusalBackoff,
+    validationRejected,
+    activeInFlight,
+    explicitHoldOpen,
+    exhausted,
+    sharedGroupActivePeer,
+    sharedGroupFailedPeer,
+  ];
+
+  const shortlyAfterFailure = T0 + 60_000;
+
+  // Normal cron (republish: false): every failed/backed-off/rejected/in-flight/exhausted row stays skipped
+  // throughout its 2h external / 4h refusal backoff (and validationRejected stays skipped indefinitely).
+  expect(
+    dueSources({
+      days,
+      enabledSources: ["fenix", "rightway", "hollanderstores", "aero", "army", "budget", "joliet"],
+      pausedSources: new Set(),
+      nowMs: shortlyAfterFailure,
+      republish: false,
+    }),
+  ).toEqual([]);
+
+  expect(
+    dueSources({
+      days: [externalBackoff, refusalBackoff, validationRejected],
+      enabledSources: ["fenix", "rightway", "hollanderstores"],
+      pausedSources: new Set(),
+      nowMs: T0 + 10_000 + RETRY_DELAY_MS - 1,
+      republish: false,
+    }),
+  ).toEqual([]);
+
+  expect(
+    dueSources({
+      days: [externalBackoff, refusalBackoff, validationRejected],
+      enabledSources: ["fenix", "rightway", "hollanderstores"],
+      pausedSources: new Set(),
+      nowMs: T0 + 10_000 + REFUSAL_RETRY_BASE_DELAY_MS - 1,
+      republish: false,
+    }),
+  ).toEqual(["fenix"]);
+
+  expect(
+    dueSources({
+      days: [externalBackoff, refusalBackoff, validationRejected],
+      enabledSources: ["fenix", "rightway", "hollanderstores"],
+      pausedSources: new Set(),
+      nowMs: T0 + 10_000 + REFUSAL_RETRY_BASE_DELAY_MS,
+      republish: false,
+    }),
+  ).toEqual(["fenix", "rightway"]);
+
+  // Operator republish: true immediately selects unpublished external-backoff, refusal-backoff,
+  // and validationRejected sources, while still skipping paused, actively in-flight, holdOpen,
+  // exhausted (attempts >= 96), and shared-origin-concurrency-blocked sources.
+  expect(
+    [
+      ...dueSources({
+        days,
+        enabledSources: [
+          "fenix",
+          "rightway",
+          "hollanderstores",
+          "aero",
+          "army",
+          "budget",
+          "joliet",
+        ],
+        pausedSources: new Set(["rightway"]),
+        nowMs: shortlyAfterFailure,
+        republish: true,
+      }),
+    ].sort(),
+  ).toEqual(["fenix", "hollanderstores"]);
+
+  // Unpaused refusal-backed-off source is immediately selected on republish: true (well before 4h).
+  expect(
+    dueSources({
+      days,
+      enabledSources: ["rightway"],
+      pausedSources: new Set(),
+      nowMs: shortlyAfterFailure,
+      republish: true,
+    }),
+  ).toEqual(["rightway"]);
+
+  // Once the shared-origin peer finishes, republish: true selects the failed peer immediately too.
+  expect(
+    dueSources({
+      days: [
+        { ...sharedGroupActivePeer, lastCompletedAt: T0 + 30_000, published: true },
+        sharedGroupFailedPeer,
+      ],
+      enabledSources: ["joliet"],
+      pausedSources: new Set(),
+      nowMs: shortlyAfterFailure,
+      republish: true,
+    }),
+  ).toEqual(["joliet"]);
+
+  // Once an unpublished active pass goes stale (>= STALE_IN_FLIGHT_TAKEOVER_MS), republish: true can take it over.
+  expect(
+    dueSources({
+      days: [activeInFlight],
+      enabledSources: ["aero"],
+      pausedSources: new Set(),
+      nowMs: T0 + STALE_IN_FLIGHT_TAKEOVER_MS,
+      republish: true,
+    }),
+  ).toEqual(["aero"]);
+});

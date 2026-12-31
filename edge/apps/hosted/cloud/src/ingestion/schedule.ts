@@ -868,7 +868,9 @@ export function dueSources(params: {
 
       if (!day) return true;
 
-      if (params.republish && day.published) {
+      if (params.republish) {
+        if (isExhausted(day)) return false;
+
         return day.lastCompletedAt !== null || isStaleInFlight(day, params.nowMs);
       }
 
