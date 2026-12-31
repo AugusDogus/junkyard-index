@@ -28,6 +28,7 @@ const ConfigLive = Layer.succeed(Config, {
   betterStackHeartbeatUrl: env.BETTERSTACK_HEARTBEAT_URL,
   hyperbrowserApiKey: env.HYPERBROWSER_API_KEY,
   kernelApiKey: env.KERNEL_API_KEY,
+  browserUseApiKey: env.BROWSER_USE_API_KEY,
   ingestionProxyUrl: IngestionProxy.fromEnv(env),
   boatReader: BoatReaderConfig.fromEnv(env),
 });
