@@ -3519,4 +3519,37 @@ test("dueSources with republish: true immediately restarts unpublished failed, r
       republish: true,
     }),
   ).toEqual(["aero"]);
+
+  // Shared-origin peer in saved refusal cooldown (cooldownBlockedGroups) keeps republish: true blocked.
+  const sharedGroupRefusalCooldownPeer = dayRow({
+    source: "vinplus",
+    attempts: 2,
+    failedAttempts: 0,
+    published: false,
+    validationRejected: false,
+    lastStartedAt: T0,
+    lastCompletedAt: T0 + 10_000,
+    lastError: formatCheckpointCooldownError(300_000, "refusal"),
+  });
+
+  expect(
+    dueSources({
+      days: [sharedGroupRefusalCooldownPeer, sharedGroupFailedPeer],
+      enabledSources: ["joliet"],
+      pausedSources: new Set(),
+      nowMs: shortlyAfterFailure,
+      republish: true,
+    }),
+  ).toEqual([]);
+
+  // Attempts >= MAX_CHECKPOINT_ATTEMPTS_PER_DAY (96) stays blocked on republish: true even when published: true.
+  expect(
+    dueSources({
+      days: [{ ...exhausted, published: true, lastError: null }],
+      enabledSources: ["budget"],
+      pausedSources: new Set(),
+      nowMs: shortlyAfterFailure,
+      republish: true,
+    }),
+  ).toEqual([]);
 });

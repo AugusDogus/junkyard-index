@@ -2,7 +2,11 @@ import { randomBytes } from "node:crypto";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Cause, Effect, Option, Schema, Semaphore } from "effect";
 import { IngestionDay, SourceRunOutcome } from "./contracts.ts";
-import { CHECKPOINT_RESUME_DELAY_MS } from "./schedule.ts";
+import {
+  CHECKPOINT_RESUME_DELAY_MS,
+  isCheckpointResumeError,
+  isRateLimitCooldownError,
+} from "./schedule.ts";
 
 export const OPERATOR_PASS_STATE_KEY = "operator-pass-state:v1";
 export const MAX_QUEUED_OPERATOR_PASSES = 16;
@@ -175,6 +179,23 @@ const SETTLED_OUTCOME_STATUSES = new Set<SourceRunOutcome["status"]>([
   "paused_source",
   "missing_baseline",
 ]);
+
+function isSettledDrainOutcome(
+  outcome: OperatorPassOutcomeSummary,
+  heldLargeSources: ReadonlySet<IngestionSource>,
+): boolean {
+  if (SETTLED_OUTCOME_STATUSES.has(outcome.status)) return true;
+
+  if (outcome.status === "held") {
+    if (heldLargeSources.has(outcome.source)) return false;
+
+    const error = outcome.error ?? null;
+
+    return !isCheckpointResumeError(error) || isRateLimitCooldownError(error);
+  }
+
+  return false;
+}
 
 function truncateError(error: string): string {
   return error.length > MAX_OUTCOME_ERROR_LEN ? error.slice(0, MAX_OUTCOME_ERROR_LEN) : error;
@@ -644,9 +665,11 @@ export const createOperatorPassCoordinator = (params: {
                     result: outcome.result,
                   });
 
+                  const heldLargeSet = new Set(heldLargeSources);
+
                   const settledSources = new Set(
                     outcome.result.outcomes
-                      .filter((item) => SETTLED_OUTCOME_STATUSES.has(item.status))
+                      .filter((item) => isSettledDrainOutcome(item, heldLargeSet))
                       .map((item) => item.source),
                   );
 
