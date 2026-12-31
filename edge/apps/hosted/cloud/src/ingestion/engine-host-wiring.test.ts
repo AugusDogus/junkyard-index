@@ -6498,35 +6498,41 @@ describe("EnginePhotoMirror R2 host wiring", () => {
     );
   });
 
-  test("upullitne seeds via migration 83, runs pure-HTTP /engine/fetch + R2 photo mirroring through runDuePass without touching legacy TAP or leaking yardsmartapp URLs", async () => {
+  test("upullitne clears stale yard_arrival_baseline via migration 83, resolves multi-page grid cards and R2 photo mirroring through runDuePass as yard_backfill without legacy TAP or yardsmartapp URL leaks", async () => {
     const SEARCH_URL = "https://upullitne.com/search-inventory/";
     const AJAX_URL = "https://upullitne.com/wp-admin/admin-ajax.php";
     const MIRROR_ORIGIN = "https://junkyardindex.com";
     const MIRROR_TOKEN = "upullitne-test-token";
     const NONCE = "abcdef1234";
     const SIG = "f".repeat(40);
+    const PAGE_PARAM_KEY = "paged_yardconnect-global-1";
+    const PAGE_SIZE = 24;
     const month = formatUtcMonth(NOW_MS);
     const sampleJpeg = makeSampleJpeg(0x77);
     const sampleHash = createHash("sha256").update(sampleJpeg).digest("hex");
     const donorR2 = makeMockDonorPhotoBucket();
 
-    const blobPayload = Buffer.from(
-      JSON.stringify({
-        _rails: {
-          message: "upullitne-des-moines-0",
-          exp: "2027-01-01T00:00:00.000Z",
-          pur: "blob_id",
-        },
-      }),
-      "utf8",
-    ).toString("base64");
+    const makeSignedYardSmartUrl = (label: string): string => {
+      const blobPayload = Buffer.from(
+        JSON.stringify({
+          _rails: {
+            message: label,
+            exp: "2027-01-01T00:00:00.000Z",
+            pur: "blob_id",
+          },
+        }),
+        "utf8",
+      ).toString("base64");
 
-    const variationPayload = Buffer.from(
-      JSON.stringify({ _rails: { message: "thumb", exp: null, pur: "variation" } }),
-      "utf8",
-    ).toString("base64");
+      const variationPayload = Buffer.from(
+        JSON.stringify({ _rails: { message: "thumb", exp: null, pur: "variation" } }),
+        "utf8",
+      ).toString("base64");
 
-    const signedYardSmartUrl = `https://api.yardsmartapp.com/rails/active_storage/representations/redirect/${blobPayload}--${SIG}/${variationPayload}--${SIG}/image.jpg`;
+      return `https://api.yardsmartapp.com/rails/active_storage/representations/redirect/${blobPayload}--${SIG}/${variationPayload}--${SIG}/image.jpg`;
+    };
+
+    const signedYardSmartUrl = makeSignedYardSmartUrl("upullitne-des-moines-0");
 
     const makes = [
       "Acura",
@@ -6579,41 +6585,54 @@ describe("EnginePhotoMirror R2 host wiring", () => {
       },
     ] as const;
 
-    const makeYardAjaxHtml = (spec: (typeof yardSpecs)[number]): string => {
+    const makeYardAjaxHtml = (spec: (typeof yardSpecs)[number], pageNumber: number): string => {
       const rows: string[] = [];
       const cards: string[] = [];
+      const sliceStart = (pageNumber - 1) * PAGE_SIZE;
+      const sliceEnd = Math.min(spec.count, sliceStart + PAGE_SIZE);
+      const maxPage = Math.ceil(spec.count / PAGE_SIZE);
 
       for (let i = 0; i < spec.count; i += 1) {
         const stock = String(spec.stockBase + i).padStart(12, "0");
         const hasPhoto = spec.code === "DES MOINES" && i === 0;
+        // Force page 2 lookup for DES MOINES index 25 (no table data-stock-number).
+        const noImagePlaceholder = spec.code === "DES MOINES" && i === 25;
         const year = 2010 + (i % 10);
         const make = "Honda";
         const model = "Civic";
         const rowName = `YARD ${100 + (i % 20)}`;
 
-        const thumb = hasPhoto
-          ? `<span class="thumbnail-wrapper"><svg class="vehicle-thumbnail-icon" data-stock-number="${stock}" data-full="${signedYardSmartUrl}"></svg></span>`
-          : `<span class="thumbnail-wrapper"><svg class="vehicle-thumbnail-icon" data-stock-number="${stock}"></svg></span>`;
+        const thumb = noImagePlaceholder
+          ? `<span class="thumbnail-wrapper"><img class="yardconnect-no-image-placeholder" src="https://upullitne.com/wp-content/uploads/placeholder.webp" /></span>`
+          : hasPhoto
+            ? `<span class="thumbnail-wrapper"><svg class="vehicle-thumbnail-icon" data-stock-number="${stock}" data-full="${signedYardSmartUrl}"></svg></span>`
+            : `<span class="thumbnail-wrapper"><svg class="vehicle-thumbnail-icon" data-stock-number="${stock}"></svg></span>`;
 
         rows.push(
           `<tr><td class="thumbnail">${thumb}</td><td>${spec.label}</td><td>${make}</td><td>${model}</td><td>${year}</td><td>SILVER</td><td>Sedan</td><td>1.8L 4cyl</td><td>${rowName}</td><td>12/30/26</td></tr>`,
         );
 
-        if (i < 24) {
+        if (i >= sliceStart && i < sliceEnd) {
           cards.push(
             `<div class="yardconnect-vehicle-card"><div class="yardconnect-vehicle-card-img" data-stock-number="${stock}"></div><div class="yardconnect-vehicle-info"><h3 class="yardconnect-card-title">${year} ${make} ${model}</h3><p class="yardconnect-card-details"><strong>Location:</strong> ${spec.label}</p><p class="yardconnect-card-details"><strong>Yard Row:</strong> ${rowName}</p></div></div>`,
           );
         }
       }
 
-      return `<div class="yardconnect-vehicles-wrapper"><div class="yardconnect-vehicles-table-view"><table class="yardconnect-vehicles-table"><thead><tr><th class="thumbnail">Image</th><th>Location</th><th>Make</th><th>Model</th><th>Year</th><th>Color</th><th>Body Style</th><th>Engine</th><th>Yard Row</th><th>Date Set</th></tr></thead><tbody>${rows.join("")}</tbody></table></div><div class="yardconnect-vehicles-grid-view"><div class="yardconnect-vehicles-grid">${cards.join("")}</div></div></div>`;
+      const paginationLinks =
+        pageNumber === 1
+          ? `<span aria-current="page" class="page-numbers current">1</span><a class="page-numbers" href="${SEARCH_URL}?${PAGE_PARAM_KEY}=2">2</a><a class="page-numbers" href="${SEARCH_URL}?${PAGE_PARAM_KEY}=${maxPage}">${maxPage}</a>`
+          : `<a class="page-numbers" href="${SEARCH_URL}?${PAGE_PARAM_KEY}=1">1</a><span aria-current="page" class="page-numbers current">${pageNumber}</span><a class="page-numbers" href="${SEARCH_URL}?${PAGE_PARAM_KEY}=${maxPage}">${maxPage}</a>`;
+
+      return `<div class="yardconnect-vehicles-wrapper"><div class="yardconnect-vehicles-table-view"><table class="yardconnect-vehicles-table"><thead><tr><th class="thumbnail">Image</th><th>Location</th><th>Make</th><th>Model</th><th>Year</th><th>Color</th><th>Body Style</th><th>Engine</th><th>Yard Row</th><th>Date Set</th></tr></thead><tbody>${rows.join("")}</tbody></table></div><div class="yardconnect-vehicles-grid-view"><div class="yardconnect-vehicles-grid">${cards.join("")}</div><div class="yardconnect-pagination">${paginationLinks}</div></div></div>`;
     };
 
-    const htmlByLocation = new Map<string, string>(
-      yardSpecs.map((spec) => [spec.param, makeYardAjaxHtml(spec)]),
+    const specByParam = new Map<string, (typeof yardSpecs)[number]>(
+      yardSpecs.map((spec) => [spec.param, spec]),
     );
 
     const httpFetchUrls: string[] = [];
+    const ajaxRequests: Array<{ readonly location: string; readonly page: number }> = [];
     const containerCalls: string[] = [];
     const legacyCalls: string[] = [];
     let photoDownloads = 0;
@@ -6752,7 +6771,10 @@ describe("EnginePhotoMirror R2 host wiring", () => {
 
             const params = new URLSearchParams(req.body ?? "");
             const loc = params.get("location") ?? "";
-            const html = htmlByLocation.get(loc) ?? "";
+            const page = Number.parseInt(params.get(PAGE_PARAM_KEY) ?? "1", 10);
+            ajaxRequests.push({ location: loc, page });
+            const spec = specByParam.get(loc);
+            const html = spec ? makeYardAjaxHtml(spec, page) : "";
 
             return Effect.succeed({
               status: 200,
@@ -6774,19 +6796,63 @@ describe("EnginePhotoMirror R2 host wiring", () => {
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         yield* setupSchema;
-        yield* seedUpullitneCensusBaseline;
         const sql = yield* SqlClient.SqlClient;
         const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        // Pre-seed stale production-style yard_arrival_baseline rows for all 4 upullitne
+        // yards (established_at = 0) plus an unrelated source to verify scoped cleanup.
+        yield* sql`INSERT INTO inventory.yard_arrival_baseline(source, location_code, established_at)
+          VALUES
+            ('upullitne', 'DES MOINES', 0),
+            ('upullitne', 'LINCOLN', 0),
+            ('upullitne', 'OMAHA NORTH', 0),
+            ('upullitne', 'OMAHA SOUTH', 0),
+            ('joliet', 'joliet', 12345)`;
+
+        yield* seedUpullitneCensusBaseline;
+        // Re-running migration 83 remains idempotent.
+        yield* seedUpullitneCensusBaseline;
+
+        const baselinesAfterMigration = yield* sql<{
+          readonly source: string;
+          readonly location_code: string;
+        }>`SELECT source, location_code FROM inventory.yard_arrival_baseline ORDER BY source, location_code`;
 
         const firstPass = yield* runPass(dbLayer, DAY);
         const secondPass = yield* runPass(dbLayer, DAY);
 
-        const [countRow] = yield* sql<{ readonly total: number; readonly leaked: number }>`
+        const [countRow] = yield* sql<{
+          readonly total: number;
+          readonly backfill: number;
+          readonly arrivals: number;
+          readonly leaked: number;
+        }>`
           SELECT
             count(*)::int AS total,
+            count(*) FILTER (WHERE first_sighting = 'yard_backfill')::int AS backfill,
+            count(*) FILTER (WHERE first_sighting = 'arrival')::int AS arrivals,
             count(*) FILTER (WHERE image_url LIKE '%yardsmartapp.com%')::int AS leaked
           FROM inventory.vehicle
           WHERE source = 'upullitne' AND missing_since_at IS NULL`;
+
+        const [searchRow] = yield* sql<{
+          readonly total: number;
+          readonly alert_eligible: number;
+        }>`
+          SELECT
+            count(*)::int AS total,
+            count(*) FILTER (WHERE alert_eligible)::int AS alert_eligible
+          FROM search.vehicle
+          WHERE source = 'upullitne'`;
+
+        const baselinesAfterPublish = yield* sql<{
+          readonly location_code: string;
+          readonly established_at: number;
+        }>`
+          SELECT location_code, established_at::float8 AS established_at
+          FROM inventory.yard_arrival_baseline
+          WHERE source = 'upullitne'
+          ORDER BY location_code`;
 
         const [photoRow] = yield* sql<{
           readonly vin: string;
@@ -6795,16 +6861,32 @@ describe("EnginePhotoMirror R2 host wiring", () => {
           SELECT vin, image_url FROM inventory.vehicle
           WHERE source = 'upullitne' AND location_code = 'DES MOINES' AND stock_number = '000000400000'`;
 
+        const [page2Row] = yield* sql<{
+          readonly vin: string;
+          readonly first_sighting: string;
+        }>`
+          SELECT vin, first_sighting FROM inventory.vehicle
+          WHERE source = 'upullitne' AND location_code = 'DES MOINES' AND stock_number = '000000400025'`;
+
         return {
+          baselinesAfterMigration,
+          baselinesAfterPublish,
           firstPass,
           secondPass,
           total: countRow?.total ?? 0,
+          backfill: countRow?.backfill ?? 0,
+          arrivals: countRow?.arrivals ?? 0,
           leaked: countRow?.leaked ?? 0,
+          searchTotal: searchRow?.total ?? 0,
+          alertEligible: searchRow?.alert_eligible ?? 0,
           photoRow,
+          page2Row,
           r2Keys: r2.keys(),
         };
       }).pipe(Effect.provide(Layer.mergeAll(db, configLayer))),
     );
+
+    expect(result.baselinesAfterMigration).toEqual([{ source: "joliet", location_code: "joliet" }]);
 
     const firstOutcome = result.firstPass.outcomes.find((o) => o.source === "upullitne");
     expect(firstOutcome?.status).toBe("published");
@@ -6812,11 +6894,33 @@ describe("EnginePhotoMirror R2 host wiring", () => {
     expect(result.secondPass.dueCount).toBe(0);
     expect(result.secondPass.outcomes).toEqual([]);
     expect(result.total).toBe(980);
+    expect(result.backfill).toBe(980);
+    expect(result.arrivals).toBe(0);
+    expect(result.searchTotal).toBe(980);
+    expect(result.alertEligible).toBe(0);
     expect(result.leaked).toBe(0);
+    expect(result.baselinesAfterPublish.map((b) => b.location_code)).toEqual([
+      "DES MOINES",
+      "LINCOLN",
+      "OMAHA NORTH",
+      "OMAHA SOUTH",
+    ]);
+    expect(result.baselinesAfterPublish.every((b) => b.established_at > 0)).toBe(true);
     expect(result.photoRow).toEqual({
       vin: "~nv1:upullitne:DES%20MOINES:000000400000:g1",
       image_url: `${MIRROR_ORIGIN}/api/inventory-photos/m/${month}/${sampleHash}`,
     });
+    expect(result.page2Row).toEqual({
+      vin: "~nv1:upullitne:DES%20MOINES:000000400025:g1",
+      first_sighting: "yard_backfill",
+    });
+    expect(ajaxRequests).toEqual([
+      { location: "Lincoln", page: 1 },
+      { location: "North", page: 1 },
+      { location: "South", page: 1 },
+      { location: "Des Moines", page: 1 },
+      { location: "Des Moines", page: 2 },
+    ]);
     expect(photoDownloads).toBe(1);
     expect(donorR2.keys()).toEqual([`mirrored-photos/${month}/${sampleHash}`]);
     expect(result.r2Keys.filter((k) => k.startsWith(`engine-parts/${DAY}/upullitne/`))).toEqual([]);
@@ -6828,7 +6932,420 @@ describe("EnginePhotoMirror R2 host wiring", () => {
       AJAX_URL,
       AJAX_URL,
       AJAX_URL,
+      AJAX_URL,
       signedYardSmartUrl,
     ]);
+  }, 30_000);
+
+  test("upullitne host runner resumes multi-page crawl and photo-mirror queue across chunks without refetching pages or triggering arrival alerts", async () => {
+    const SEARCH_URL = "https://upullitne.com/search-inventory/";
+    const AJAX_URL = "https://upullitne.com/wp-admin/admin-ajax.php";
+    const MIRROR_ORIGIN = "https://junkyardindex.com";
+    const MIRROR_TOKEN = "upullitne-resume-token";
+    const NONCE = "0123456789abcdef";
+    const SIG = "a".repeat(40);
+    const PAGE_PARAM_KEY = "paged_yardconnect-global-1";
+    const PAGE_SIZE = 24;
+    const PHOTO_COUNT = ENGINE_LIMITS.maxPhotoMirrorsPerChunk + 2;
+    const month = formatUtcMonth(NOW_MS);
+    const donorR2 = makeMockDonorPhotoBucket();
+
+    const photoBytesByUrl = new Map<string, Uint8Array>();
+    const expectedHashByStock = new Map<string, string>();
+    const signedUrlByIndex: string[] = [];
+
+    for (let i = 0; i < PHOTO_COUNT; i += 1) {
+      const blobPayload = Buffer.from(
+        JSON.stringify({
+          _rails: {
+            message: `upullitne-resume-dm-${i}`,
+            exp: "2027-01-01T00:00:00.000Z",
+            pur: "blob_id",
+          },
+        }),
+        "utf8",
+      ).toString("base64");
+
+      const variationPayload = Buffer.from(
+        JSON.stringify({ _rails: { message: "thumb", exp: null, pur: "variation" } }),
+        "utf8",
+      ).toString("base64");
+
+      const url = `https://api.yardsmartapp.com/rails/active_storage/representations/redirect/${blobPayload}--${SIG}/${variationPayload}--${SIG}/image.jpg`;
+      const jpeg = makeSampleJpeg(1 + i);
+      const stock = String(400000 + i).padStart(12, "0");
+      signedUrlByIndex.push(url);
+      photoBytesByUrl.set(url, jpeg);
+      expectedHashByStock.set(stock, createHash("sha256").update(jpeg).digest("hex"));
+    }
+
+    const makes = [
+      "Acura",
+      "Audi",
+      "BMW",
+      "Buick",
+      "Cadillac",
+      "Chevrolet",
+      "Chrysler",
+      "Dodge",
+      "Ford",
+      "GMC",
+      "Honda",
+      "Hyundai",
+      "Jeep",
+      "Kia",
+      "Nissan",
+      "Toyota",
+    ];
+
+    const bootstrapHtml = `<!doctype html><html><head><script>var yardconnectPublic = ${JSON.stringify(
+      {
+        ajax_url: AJAX_URL,
+        nonce: NONCE,
+      },
+    )};</script></head><body>
+      <select name="location">
+        <option value="">All Locations</option>
+        <option value="Des Moines">Des Moines</option>
+        <option value="Lincoln">Lincoln</option>
+        <option value="North">Omaha North</option>
+        <option value="South">Omaha South</option>
+      </select>
+      <select name="make">
+        <option value="">Select Make</option>
+        ${makes.map((m) => `<option value="${m}">${m}</option>`).join("")}
+      </select>
+    </body></html>`;
+
+    const yardSpecs = [
+      { param: "Lincoln", label: "Lincoln", code: "LINCOLN", count: 275, stockBase: 100000 },
+      { param: "North", label: "Omaha North", code: "OMAHA NORTH", count: 225, stockBase: 200000 },
+      { param: "South", label: "Omaha South", code: "OMAHA SOUTH", count: 275, stockBase: 300000 },
+      {
+        param: "Des Moines",
+        label: "Des Moines",
+        code: "DES MOINES",
+        count: 205,
+        stockBase: 400000,
+      },
+    ] as const;
+
+    const makeYardAjaxHtml = (spec: (typeof yardSpecs)[number], pageNumber: number): string => {
+      const rows: string[] = [];
+      const cards: string[] = [];
+      const sliceStart = (pageNumber - 1) * PAGE_SIZE;
+      const sliceEnd = Math.min(spec.count, sliceStart + PAGE_SIZE);
+      const maxPage = Math.ceil(spec.count / PAGE_SIZE);
+
+      for (let i = 0; i < spec.count; i += 1) {
+        const stock = String(spec.stockBase + i).padStart(12, "0");
+        const photoUrl = spec.code === "DES MOINES" ? signedUrlByIndex[i] : undefined;
+        // Row 60 (grid page 3) lacks data-stock-number in table, forcing grid page 3 fetch.
+        const noImagePlaceholder = spec.code === "DES MOINES" && i === 60;
+        const year = 2010 + (i % 10);
+        const make = "Toyota";
+        const model = "Camry";
+        const rowName = `YARD ${200 + (i % 20)}`;
+
+        const thumb = noImagePlaceholder
+          ? `<span class="thumbnail-wrapper"><img class="yardconnect-no-image-placeholder" src="https://upullitne.com/wp-content/uploads/placeholder.webp" /></span>`
+          : photoUrl !== undefined
+            ? `<span class="thumbnail-wrapper"><svg class="vehicle-thumbnail-icon" data-stock-number="${stock}" data-full="${photoUrl}"></svg></span>`
+            : `<span class="thumbnail-wrapper"><svg class="vehicle-thumbnail-icon" data-stock-number="${stock}"></svg></span>`;
+
+        rows.push(
+          `<tr><td class="thumbnail">${thumb}</td><td>${spec.label}</td><td>${make}</td><td>${model}</td><td>${year}</td><td>WHITE</td><td>Sedan</td><td>2.5L 4cyl</td><td>${rowName}</td><td>12/30/26</td></tr>`,
+        );
+
+        if (i >= sliceStart && i < sliceEnd) {
+          cards.push(
+            `<div class="yardconnect-vehicle-card"><div class="yardconnect-vehicle-card-img" data-stock-number="${stock}"></div><div class="yardconnect-vehicle-info"><h3 class="yardconnect-card-title">${year} ${make} ${model}</h3><p class="yardconnect-card-details"><strong>Location:</strong> ${spec.label}</p><p class="yardconnect-card-details"><strong>Yard Row:</strong> ${rowName}</p></div></div>`,
+          );
+        }
+      }
+
+      const paginationLinks =
+        pageNumber === 1
+          ? `<span aria-current="page" class="page-numbers current">1</span><a class="page-numbers" href="${SEARCH_URL}?${PAGE_PARAM_KEY}=2">2</a><a class="page-numbers" href="${SEARCH_URL}?${PAGE_PARAM_KEY}=${maxPage}">${maxPage}</a>`
+          : `<a class="page-numbers" href="${SEARCH_URL}?${PAGE_PARAM_KEY}=1">1</a><span aria-current="page" class="page-numbers current">${pageNumber}</span><a class="page-numbers" href="${SEARCH_URL}?${PAGE_PARAM_KEY}=${maxPage}">${maxPage}</a>`;
+
+      return `<div class="yardconnect-vehicles-wrapper"><div class="yardconnect-vehicles-table-view"><table class="yardconnect-vehicles-table"><thead><tr><th class="thumbnail">Image</th><th>Location</th><th>Make</th><th>Model</th><th>Year</th><th>Color</th><th>Body Style</th><th>Engine</th><th>Yard Row</th><th>Date Set</th></tr></thead><tbody>${rows.join("")}</tbody></table></div><div class="yardconnect-vehicles-grid-view"><div class="yardconnect-vehicles-grid">${cards.join("")}</div><div class="yardconnect-pagination">${paginationLinks}</div></div></div>`;
+    };
+
+    const specByParam = new Map<string, (typeof yardSpecs)[number]>(
+      yardSpecs.map((spec) => [spec.param, spec]),
+    );
+
+    let pageFetchCount = 0;
+    let photoDownloadCount = 0;
+    const ajaxRequests: Array<{ readonly location: string; readonly page: number }> = [];
+
+    const httpAdapter = createRemoteEngineFetchAdapter("http", (body) => {
+      const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+      const photoBytes = photoBytesByUrl.get(req.url);
+
+      if (photoBytes !== undefined) {
+        photoDownloadCount += 1;
+        expect(req.allowCrossHostRedirect).toBe(true);
+        expect(req.binaryBody).toBe(true);
+
+        return Effect.succeed({
+          status: 200,
+          text: JSON.stringify({
+            ok: true,
+            status: 200,
+            finalUrl: "https://cap-uploads-production.s3.amazonaws.com/photo.jpg",
+            headers: { "content-type": "image/jpeg" },
+            setCookies: [],
+            body: Buffer.from(photoBytes).toString("base64"),
+            bodyEncoding: "base64",
+            bytes: photoBytes.byteLength,
+          }),
+        });
+      }
+
+      pageFetchCount += 1;
+
+      if (req.url === SEARCH_URL) {
+        return Effect.succeed({
+          status: 200,
+          text: JSON.stringify({
+            ok: true,
+            status: 200,
+            finalUrl: SEARCH_URL,
+            headers: { "content-type": "text/html; charset=utf-8" },
+            setCookies: [],
+            body: bootstrapHtml,
+            bodyEncoding: "utf8",
+            bytes: Buffer.byteLength(bootstrapHtml),
+          }),
+        });
+      }
+
+      const params = new URLSearchParams(req.body ?? "");
+      const loc = params.get("location") ?? "";
+      const page = Number.parseInt(params.get(PAGE_PARAM_KEY) ?? "1", 10);
+      ajaxRequests.push({ location: loc, page });
+      const spec = specByParam.get(loc);
+      const html = spec ? makeYardAjaxHtml(spec, page) : "";
+
+      return Effect.succeed({
+        status: 200,
+        text: JSON.stringify({
+          ok: true,
+          status: 200,
+          finalUrl: AJAX_URL,
+          headers: { "content-type": "text/html; charset=utf-8" },
+          setCookies: [],
+          body: html,
+          bodyEncoding: "utf8",
+          bytes: Buffer.byteLength(html),
+        }),
+      });
+    });
+
+    const photoMirror = createHostEnginePhotoMirror({
+      mirrorUrl: MIRROR_ORIGIN,
+      mirrorToken: MIRROR_TOKEN,
+      appOrigin: MIRROR_ORIGIN,
+      downloadTransport: httpAdapter,
+      delayFn: async () => {},
+      fetchImpl: async (input, init) => {
+        const url = input instanceof URL ? input.href : input;
+        const parsed = new URL(url);
+
+        if (parsed.origin === MIRROR_ORIGIN && parsed.pathname.startsWith(storeMirroredPhotoPath)) {
+          const headers = new Headers(init?.headers);
+
+          if (headers.get("authorization") !== `Bearer ${MIRROR_TOKEN}`) {
+            return new Response(null, { status: 404 });
+          }
+
+          const rawBody =
+            init?.body instanceof Uint8Array ? new Uint8Array(init.body) : new Uint8Array(0);
+
+          const webReq = new Request(url, {
+            method: init?.method ?? "PUT",
+            headers,
+            body: rawBody,
+          });
+
+          const response = await Effect.runPromise(
+            storeMirroredPhoto(parsed.pathname, donorR2.writer).pipe(
+              Effect.provideService(
+                HttpServerRequest.HttpServerRequest,
+                HttpServerRequest.fromWeb(webReq),
+              ),
+            ),
+          );
+
+          return new Response(null, { status: response.status });
+        }
+
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    const registered = getUnifiedEngineSource("upullitne");
+
+    if (registered === null) throw new Error("Expected upullitne in unified engine registry.");
+
+    const engineR2 = createMemoryR2Bucket();
+    const progressStore = createProgressStore(engineR2.bucket);
+    const db = PgliteClient.layer({});
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        yield* sql`INSERT INTO inventory.yard_arrival_baseline(source, location_code, established_at)
+          VALUES
+            ('upullitne', 'DES MOINES', 0),
+            ('upullitne', 'LINCOLN', 0),
+            ('upullitne', 'OMAHA NORTH', 0),
+            ('upullitne', 'OMAHA SOUTH', 0)`;
+        yield* seedUpullitneCensusBaseline;
+
+        const makeRunner = () =>
+          createUnifiedEngineChunkRunner({
+            registered,
+            bucket: engineR2.bucket,
+            transports: createEngineTransportRegistry({ httpAdapter }),
+            photoMirror,
+            loadPriorRun: () =>
+              loadEnginePriorRunSnapshot("upullitne").pipe(
+                Effect.provide(dbLayer),
+                Effect.mapError((err) => ({ message: err.message, transient: err.transient })),
+              ),
+            now: () => NOW_MS,
+            sleep: () => Effect.void,
+          });
+
+        // Chunk 1: crawls bootstrap + 4 yards + Des Moines grid page 3, mirrors the
+        // first 50 photos (maxPhotoMirrorsPerChunk), hits the soft pass deadline, and
+        // checkpoints the remaining 2 pending photos + staged parts in R2 with 0 failures.
+        const chunk1 = yield* runSourceDailyIngestion({
+          source: "upullitne",
+          day: DAY,
+          runId: "upullitne-photo-resume-1",
+          runner: makeRunner(),
+          saveCensus: publishSourceCensus,
+          progressStore,
+          deadlineMs: NOW_MS - 1,
+        });
+
+        expect(chunk1.status).toBe("held");
+
+        if (chunk1.status === "held") {
+          expect(chunk1.error).toBe(CHECKPOINT_RESUME_ERROR);
+        }
+
+        expect(pageFetchCount).toBe(6);
+        expect(photoDownloadCount).toBe(ENGINE_LIMITS.maxPhotoMirrorsPerChunk);
+        expect(donorR2.putCount()).toBe(ENGINE_LIMITS.maxPhotoMirrorsPerChunk);
+
+        const checkpointAfterChunk1 = yield* progressStore.load(DAY, "upullitne");
+        expect(checkpointAfterChunk1.status).toBe("found");
+        expect(
+          engineR2
+            .keys()
+            .some((k) => k.startsWith(`engine-parts/${DAY}/upullitne/upullitne-photo-resume-1/`)),
+        ).toBe(true);
+
+        const [dayAfterChunk1] = yield* listSourceDays(DAY);
+        expect(dayAfterChunk1?.failedAttempts).toBe(0);
+
+        // Advance past the 15s resume delay so Chunk 2 claims immediately.
+        yield* sql`UPDATE inventory.ingestion_source_day
+          SET last_started_at = last_started_at - 60000, last_completed_at = last_completed_at - 60000
+          WHERE source = 'upullitne' AND day = ${DAY}::date`;
+
+        // Chunk 2 (fresh runner instance simulating next Worker wake): resumes from
+        // R2 checkpoint, mirrors the remaining 2 photos without refetching pages,
+        // and publishes all 980 vehicles as yard_backfill.
+        const chunk2 = yield* runSourceDailyIngestion({
+          source: "upullitne",
+          day: DAY,
+          runId: "upullitne-photo-resume-2",
+          runner: makeRunner(),
+          saveCensus: publishSourceCensus,
+          progressStore,
+        });
+
+        expect(chunk2.status).toBe("published");
+
+        if (chunk2.status === "published") {
+          expect(chunk2.accepted).toBe(980);
+        }
+
+        expect(pageFetchCount).toBe(6);
+        expect(photoDownloadCount).toBe(PHOTO_COUNT);
+        expect(donorR2.putCount()).toBe(PHOTO_COUNT);
+        expect(ajaxRequests).toEqual([
+          { location: "Lincoln", page: 1 },
+          { location: "North", page: 1 },
+          { location: "South", page: 1 },
+          { location: "Des Moines", page: 1 },
+          { location: "Des Moines", page: 3 },
+        ]);
+
+        const [counts] = yield* sql<{
+          readonly total: number;
+          readonly backfill: number;
+          readonly arrivals: number;
+          readonly mirrored: number;
+          readonly leaked: number;
+        }>`
+          SELECT
+            count(*)::int AS total,
+            count(*) FILTER (WHERE first_sighting = 'yard_backfill')::int AS backfill,
+            count(*) FILTER (WHERE first_sighting = 'arrival')::int AS arrivals,
+            count(*) FILTER (WHERE image_url LIKE ${`${MIRROR_ORIGIN}/api/inventory-photos/m/${month}/%`})::int AS mirrored,
+            count(*) FILTER (WHERE image_url LIKE '%yardsmartapp.com%')::int AS leaked
+          FROM inventory.vehicle
+          WHERE source = 'upullitne' AND missing_since_at IS NULL`;
+
+        expect(counts).toEqual({
+          total: 980,
+          backfill: 980,
+          arrivals: 0,
+          mirrored: PHOTO_COUNT,
+          leaked: 0,
+        });
+
+        const [searchCounts] = yield* sql<{ readonly alert_eligible: number }>`
+          SELECT count(*) FILTER (WHERE alert_eligible)::int AS alert_eligible
+          FROM search.vehicle
+          WHERE source = 'upullitne'`;
+
+        expect(searchCounts?.alert_eligible).toBe(0);
+
+        const [lastMirroredRow] = yield* sql<{
+          readonly stock_number: string;
+          readonly image_url: string | null;
+        }>`
+          SELECT stock_number, image_url FROM inventory.vehicle
+          WHERE source = 'upullitne' AND location_code = 'DES MOINES' AND stock_number = ${String(400000 + PHOTO_COUNT - 1).padStart(12, "0")}`;
+
+        const expectedLastHash = expectedHashByStock.get(
+          String(400000 + PHOTO_COUNT - 1).padStart(12, "0"),
+        );
+
+        expect(lastMirroredRow?.image_url).toBe(
+          `${MIRROR_ORIGIN}/api/inventory-photos/m/${month}/${expectedLastHash}`,
+        );
+
+        const [page3Row] = yield* sql<{ readonly vin: string }>`
+          SELECT vin FROM inventory.vehicle
+          WHERE source = 'upullitne' AND location_code = 'DES MOINES' AND stock_number = '000000400060'`;
+
+        expect(page3Row?.vin).toBe("~nv1:upullitne:DES%20MOINES:000000400060:g1");
+        expect(
+          engineR2.keys().filter((k) => k.startsWith(`engine-parts/${DAY}/upullitne/`)),
+        ).toEqual([]);
+      }).pipe(Effect.provide(db)),
+    );
   }, 30_000);
 });
