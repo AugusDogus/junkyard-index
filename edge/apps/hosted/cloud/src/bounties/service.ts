@@ -196,7 +196,7 @@ export function renderBountyNotificationHtml(
     heading: subject,
     blocks: [
       paragraphBlock(bountyParagraphSegments(text, bountyUrl)),
-      primaryButtonBlock("View bounty", bountyUrl, "left"),
+      primaryButtonBlock("View bounty", bountyUrl),
     ],
     footer: [
       {

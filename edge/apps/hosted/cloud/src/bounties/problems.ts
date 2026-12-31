@@ -141,7 +141,7 @@ const notifyProblem = Effect.fnUntraced(function* (
     );
   }
 
-  blocks.push(primaryButtonBlock("Open bounty", bountyUrl, "left"));
+  blocks.push(primaryButtonBlock("Open bounty", bountyUrl));
 
   const html = renderEmailLayout({
     preview: `${problem.part_name} (${reasonLabel})`,

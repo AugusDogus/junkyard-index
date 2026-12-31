@@ -157,16 +157,10 @@ export async function compileEmailTemplates() {
     "NeutralCalloutPrimitive",
   );
 
-  const buttonLeft = splitExact(
-    await renderFragment(<PrimaryButtonPrimitive align="left" />),
+  const button = splitExact(
+    await renderFragment(<PrimaryButtonPrimitive />),
     [SENTINEL.href, SENTINEL.label],
-    "PrimaryButtonPrimitive(left)",
-  );
-
-  const buttonCenter = splitExact(
-    await renderFragment(<PrimaryButtonPrimitive align="center" />),
-    [SENTINEL.href, SENTINEL.label],
-    "PrimaryButtonPrimitive(center)",
+    "PrimaryButtonPrimitive",
   );
 
   const searchHeader = splitExact(
@@ -257,8 +251,7 @@ export async function compileEmailTemplates() {
     factRowLast,
     warnCallout,
     neutralCallout,
-    buttonLeft,
-    buttonCenter,
+    button,
     searchHeader,
     vehicleCard,
     vehiclePhoto,
@@ -296,8 +289,7 @@ function serializeTemplates(templates: Awaited<ReturnType<typeof compileEmailTem
     formatTupleExport("factRowLastTemplate", templates.factRowLast),
     formatTupleExport("warnCalloutTemplate", templates.warnCallout),
     formatTupleExport("neutralCalloutTemplate", templates.neutralCallout),
-    formatTupleExport("buttonLeftTemplate", templates.buttonLeft),
-    formatTupleExport("buttonCenterTemplate", templates.buttonCenter),
+    formatTupleExport("buttonTemplate", templates.button),
     formatTupleExport("searchHeaderTemplate", templates.searchHeader),
     formatTupleExport("vehicleCardTemplate", templates.vehicleCard),
     formatTupleExport("vehiclePhotoTemplate", templates.vehiclePhoto),
@@ -322,18 +314,29 @@ function serializeTemplates(templates: Awaited<ReturnType<typeof compileEmailTem
   ].join("\n");
 }
 
-if (import.meta.main) {
+export async function compileEmailTemplatesSource(): Promise<string> {
   const templates = await compileEmailTemplates();
-  const source = serializeTemplates(templates);
+  const raw = serializeTemplates(templates);
   const outputPath = fileURLToPath(new URL("./compiled.ts", import.meta.url));
-  writeFileSync(outputPath, source, "utf8");
-
   const oxfmtPath = fileURLToPath(new URL("../../../node_modules/.bin/oxfmt", import.meta.url));
-  const formatted = spawnSync(oxfmtPath, [outputPath], { stdio: "inherit" });
+
+  const formatted = spawnSync(oxfmtPath, ["--stdin-filepath", outputPath], {
+    input: raw,
+    encoding: "utf8",
+  });
 
   if (formatted.status !== 0) {
-    throw new Error(`Failed to format ${outputPath} with oxfmt (exit ${formatted.status ?? 1}).`);
+    throw new Error(
+      `Failed to format ${outputPath} with oxfmt (exit ${formatted.status ?? 1}): ${formatted.stderr}`,
+    );
   }
 
+  return formatted.stdout;
+}
+
+if (import.meta.main) {
+  const source = await compileEmailTemplatesSource();
+  const outputPath = fileURLToPath(new URL("./compiled.ts", import.meta.url));
+  writeFileSync(outputPath, source, "utf8");
   console.log(`Compiled React Email primitives -> ${outputPath} (${source.length} bytes)`);
 }

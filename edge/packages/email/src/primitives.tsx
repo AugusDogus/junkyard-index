@@ -323,29 +323,44 @@ export function NeutralCalloutPrimitive() {
   );
 }
 
-export function PrimaryButtonPrimitive({ align = "left" }: { readonly align?: "left" | "center" }) {
+export function PrimaryButtonPrimitive() {
   return (
-    <Section
-      style={{ textAlign: align, margin: align === "center" ? "18px 0 10px" : "20px 0 20px" }}
-    >
-      <Button
-        href={SENTINEL.href}
-        className="ji-btn"
-        style={{
-          backgroundColor: "#0a0a0a",
-          color: "#ffffff",
-          fontSize: "15px",
-          fontWeight: 600,
-          lineHeight: "20px",
-          borderRadius: "8px",
-          padding: "12px 22px",
-          textDecoration: "none",
-          display: "inline-block",
-        }}
-      >
-        {SENTINEL.label}
-      </Button>
-    </Section>
+    <Row style={{ margin: "20px 0 16px" }}>
+      <Column align="center" style={{ textAlign: "center" }}>
+        <table
+          align="center"
+          border={0}
+          cellPadding={0}
+          cellSpacing={0}
+          role="presentation"
+          style={{ margin: "0 auto" }}
+        >
+          <tbody>
+            <tr>
+              <td align="center" style={{ textAlign: "center" }}>
+                <Button
+                  href={SENTINEL.href}
+                  className="ji-btn"
+                  style={{
+                    backgroundColor: "#0a0a0a",
+                    color: "#ffffff",
+                    fontSize: "15px",
+                    fontWeight: 600,
+                    lineHeight: "20px",
+                    borderRadius: "8px",
+                    padding: "12px 22px",
+                    textDecoration: "none",
+                    display: "inline-block",
+                  }}
+                >
+                  {SENTINEL.label}
+                </Button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </Column>
+    </Row>
   );
 }
 

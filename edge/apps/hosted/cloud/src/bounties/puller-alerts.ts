@@ -373,7 +373,7 @@ export function formatNewBountyPullerAlertEmail(
             : "Payout is net after the 15% Junkyard Index fee (local pickup or shipping TBD).",
         ),
       ]),
-      primaryButtonBlock("View request", bountyUrl, "left"),
+      primaryButtonBlock("View request", bountyUrl),
     ],
     footer: [
       {

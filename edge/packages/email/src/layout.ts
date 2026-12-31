@@ -1,6 +1,5 @@
 import {
-  buttonCenterTemplate,
-  buttonLeftTemplate,
+  buttonTemplate,
   factRowLastTemplate,
   factRowTemplate,
   factsBoxTemplate,
@@ -183,13 +182,8 @@ export function neutralCalloutBlock(
   );
 }
 
-export function primaryButtonBlock(
-  label: string,
-  href: string,
-  align: "left" | "center" = "left",
-): EmailFragment {
-  const [beforeHref, beforeLabel, after] =
-    align === "center" ? buttonCenterTemplate : buttonLeftTemplate;
+export function primaryButtonBlock(label: string, href: string): EmailFragment {
+  const [beforeHref, beforeLabel, after] = buttonTemplate;
 
   return fragment(beforeHref + safeHref(href) + beforeLabel + escapeHtml(label) + after);
 }

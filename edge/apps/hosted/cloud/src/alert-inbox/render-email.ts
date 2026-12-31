@@ -283,7 +283,7 @@ export function emailMessage(
     }
 
     blocks.push(
-      primaryButtonBlock("View results", alert.searchUrl, "center"),
+      primaryButtonBlock("View results", alert.searchUrl),
       mutedBlock(
         [linkSegment("Unsubscribe from this alert", alertUnsubscribeUrl, { subtle: true })],
         { align: "center" },
