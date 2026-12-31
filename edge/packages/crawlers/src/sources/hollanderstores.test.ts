@@ -108,6 +108,9 @@ describe("Hollander Stores 72-yard source module", () => {
     const started = HOLLANDERSTORES_SOURCE.start();
     expect(started.pages).toHaveLength(72);
 
+    const milfordPage = started.pages.find((page) => page.yardCode === "milfordmotorsus");
+    expect(milfordPage?.url).toBe("https://milfordparts.hollanderstores.com/VehicleDealerSearch");
+
     for (const page of started.pages) {
       expect(page.method).toBe("POST");
       expect(page.body).toBe("hdnChangeDisplay=card");

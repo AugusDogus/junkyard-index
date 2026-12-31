@@ -205,11 +205,12 @@ export function resolveYardWebsite(yard: WebsiteYard): YardWebsite | null {
         href: `https://www.${upp ? "upullandpay" : "pullapart"}.com/locations/${state}/${name}/`,
       };
   }
-  if (
-    yard.source === "hollanderstores" &&
-    HOLLANDERSTORES_YARDS.some((tenant) => tenant.code === yard.code)
-  )
-    return { kind: "yard", href: `https://${yard.code}.hollanderstores.com/` };
+  if (yard.source === "hollanderstores") {
+    const tenant = HOLLANDERSTORES_YARDS.find(
+      (item) => item.code === yard.code,
+    );
+    if (tenant) return { kind: "yard", href: tenant.websiteUrl };
+  }
   if (yard.source === "vinplus") {
     const slugs: Record<string, string> = {
       pocatello: "u-pull-auto-parts-pocatello",

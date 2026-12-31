@@ -178,3 +178,18 @@ test("Vander Haags resolves physical yards, including London's native Columbus r
     }),
   ).toEqual({ kind: "provider", href: "https://www.vanderhaags.com/map.php" });
 });
+
+test("Hollander Stores resolves configured yard websites even when subdomain differs from location code", () => {
+  expect(
+    resolveYardWebsite({
+      source: "hollanderstores",
+      code: "milfordmotorsus",
+      name: "Milford Motors",
+      state: "NJ",
+      websiteUrl: null,
+    }),
+  ).toEqual({
+    kind: "yard",
+    href: "https://milfordparts.hollanderstores.com/",
+  });
+});

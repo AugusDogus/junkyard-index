@@ -73,6 +73,36 @@ test("posts exactly the native card form and accepts a complete response", async
     "<html></html>",
   );
 });
+
+test("Milford Motors keeps stable location code milfordmotorsus while fetching its renamed milfordparts storefront", async () => {
+  const milford = HOLLANDERSTORES_YARDS.find(
+    (yard) => yard.code === "milfordmotorsus",
+  );
+  if (!milford) throw new Error("Missing Milford Motors yard metadata");
+  expect(milford.websiteUrl).toBe("https://milfordparts.hollanderstores.com/");
+  expect(milford.tenant).toBe("8566");
+
+  fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (url: RequestInfo | URL, init?: RequestInit) => {
+        expect(String(url)).toBe(
+          "https://milfordparts.hollanderstores.com/VehicleDealerSearch",
+        );
+        expect(init?.method).toBe("POST");
+        expect(init?.redirect).toBe("manual");
+        expect(String(init?.body)).toBe("hdnChangeDisplay=card");
+        return new Response("<html></html>", {
+          headers: { "content-type": "text/html" },
+        });
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
+  );
+
+  expect(await Effect.runPromise(fetchHollanderstoresPage(milford, gate))).toBe(
+    "<html></html>",
+  );
+});
 test("vPIC is mocked, identity joined and bounded to 50 unique valid VINs", async () => {
   fetchMock = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
