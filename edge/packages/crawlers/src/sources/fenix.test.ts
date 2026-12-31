@@ -1,51 +1,78 @@
 import { describe, expect, test } from "bun:test";
 import { Effect, Predicate } from "effect";
-import { ChunkRunOutcome } from "../engine/runner.ts";
-import { replayRecordedRun, type RecordedRun } from "../testing/replay.ts";
+import { ChunkRunOutcome, runEngineChunk } from "../engine/runner.ts";
+import { createHttpTransportAdapter } from "../engine/transport.ts";
+import { createInMemoryPartStore, replayRecordedRun, type RecordedRun } from "../testing/replay.ts";
 import { FENIX_SOURCE } from "./fenix.ts";
 
-function buildYardCards(): string {
-  const yards = [
-    [
-      "Elmira",
-      "1592 Sears Road",
-      "Elmira, NY 14903",
-      "ll=42.15589,-76.86269",
-      "6077393851",
-      "/elmira-ny?setLocation=elmira-ny",
-    ],
-    [
-      "Binghamton",
-      "230 Colesville Rd",
-      "Binghamton, NY 13904",
-      "ll=42.108492,-75.820253",
-      "6077751900",
-      "/binghamton-ny?setLocation=binghamton-ny",
-    ],
-    [
-      "East Syracuse",
-      "7030 Myers Road",
-      "East Syracuse, NY 13057",
-      "!3d43.094055!4d-76.037907",
-      "3156567533",
-      "/east-syracuse-ny?setLocation=east-syracuse-ny",
-    ],
-    [
-      "Moultrie",
-      "232 Industrial Road",
-      "Moultrie, GA 31768",
-      "ll=31.18786,-83.735001",
-      "2299851052",
-      "/moultrie-ga?setLocation=moultrie-ga",
-    ],
-  ];
+const TEST_YARDS = {
+  elmira: {
+    cookie: "1",
+    bodyClass: "elmira-ny",
+    city: "Elmira",
+    locationLabel: "Elmira, NY",
+    address: "1592 Sears Road",
+    csz: "Elmira, NY 14903",
+    pin: "ll=42.15589,-76.86269",
+    phoneDisplay: "(607) 739-3851",
+    tel: "6077393851",
+    link: "/elmira-ny?setLocation=elmira-ny",
+  },
+  binghamton: {
+    cookie: "2",
+    bodyClass: "binghamton-ny",
+    city: "Binghamton",
+    locationLabel: "Binghamton, NY",
+    address: "230 Colesville Rd",
+    csz: "Binghamton, NY 13904",
+    pin: "ll=42.108492,-75.820253",
+    phoneDisplay: "(607) 775-1900",
+    tel: "6077751900",
+    link: "/binghamton-ny?setLocation=binghamton-ny",
+  },
+  "east-syracuse": {
+    cookie: "3",
+    bodyClass: "east-syracuse-ny",
+    city: "East Syracuse",
+    locationLabel: "East Syracuse, NY",
+    address: "7030 Myers Road",
+    csz: "East Syracuse, NY 13057",
+    pin: "!3d43.094055!4d-76.037907",
+    phoneDisplay: "(315) 656-7533",
+    tel: "3156567533",
+    link: "/east-syracuse-ny?setLocation=east-syracuse-ny",
+  },
+  moultrie: {
+    cookie: "4",
+    bodyClass: "moultrie-ga",
+    city: "Moultrie",
+    locationLabel: "Moultrie, GA",
+    address: "232 Industrial Road",
+    csz: "Moultrie, GA 31768",
+    pin: "ll=31.18786,-83.735001",
+    phoneDisplay: "(229) 985-1052",
+    tel: "2299851052",
+    link: "/moultrie-ga?setLocation=moultrie-ga",
+  },
+} as const;
 
-  return yards
+type TestYardCode = keyof typeof TEST_YARDS;
+
+function buildYardCards(): string {
+  const cards = Object.values(TEST_YARDS)
     .map(
-      ([city, addr, csz, pin, tel, link]) =>
-        `<div class="fnx-ls-location-card"><div>${city}</div><div>${addr}</div><div>${csz}</div><a href="https://maps.google.com/?${pin}">Map</a><a href="tel:${tel}">Call</a><a href="${link}">Loc</a></div>`,
+      (y) =>
+        `<div class="fnx-ls-location-card"><div>${y.city}</div><div>${y.address}</div><div>${y.csz}</div><a href="https://maps.google.com/?${y.pin}">Map</a><a href="tel:${y.tel}">Call</a><a href="${y.link}">Loc</a></div>`,
     )
     .join("");
+
+  return `<div id="fullScreenLocationSelector">${cards}</div>`;
+}
+
+function buildYardFooter(code: TestYardCode): string {
+  const y = TEST_YARDS[code];
+
+  return `<footer class="fnx-footer"><div class="fnx-cell-1"><h4>Find Us</h4><p><a href="https://www.google.com/maps?${y.pin}" target="_blank" rel="noopener">${y.address}<br />${y.csz}</a><br>Email: <a href="mailto:info@fenixupull.com">info@fenixupull.com</a><br>Phone: <a href="tel:${y.phoneDisplay}">${y.phoneDisplay}</a></p></div><div class="fnx-cell-2"><a href="/${y.bodyClass}/#yard-map">Fenix U-Pull Yard Map</a></div></footer>`;
 }
 
 function buildFenixHtml(opts: {
@@ -56,6 +83,8 @@ function buildFenixHtml(opts: {
   readonly page: number;
   readonly lastPage: number;
   readonly rows: readonly { readonly id: string; readonly vin: string; readonly model: string }[];
+  readonly includeSplash?: boolean;
+  readonly footerHtml?: string;
 }): string {
   const opp = opts.order === "DESC" ? "ASC" : "DESC";
   const oppHref = `/recent-inventory/?sort_column=${opts.sortCol}&amp;sort_direction=${opp}&amp;pg=${opts.page}`;
@@ -78,10 +107,12 @@ function buildFenixHtml(opts: {
     .join("");
 
   const base = `/recent-inventory/?sort_column=${opts.sortCol}&amp;sort_direction=${opts.order}`;
+  const splash = opts.includeSplash === false ? "" : buildYardCards();
+  const footer = opts.footerHtml ?? "";
 
-  return `<html><body class="${opts.bodyClass}">${buildYardCards()}<p>View the full inventory of cars placed in our yard. Our inventory is always being updated.</p>
+  return `<html><body class="${opts.bodyClass}">${splash}<p>View the full inventory of cars placed in our yard. Our inventory is always being updated.</p>
 <table id="inv-table"><thead><tr>${thDate}<th>Make</th>${thModel}<th>Year</th><th>Row</th><th>VIN</th><th>Stock Number</th><th>Location</th><th>Image</th><th></th></tr></thead><tbody>${trs}</tbody></table>
-<div class="fnx-pagination"><span>${opts.page} of ${opts.lastPage}</span><a href="${base}&amp;pg=${opts.page + 1}">&gt;</a><a href="${base}&amp;pg=${opts.lastPage}">&gt;&gt;</a></div></body></html>`;
+<div class="fnx-pagination"><span>${opts.page} of ${opts.lastPage}</span><a href="${base}&amp;pg=${opts.page + 1}">&gt;</a><a href="${base}&amp;pg=${opts.lastPage}">&gt;&gt;</a></div>${footer}</body></html>`;
 }
 
 describe("fenix unified-engine source", () => {
@@ -283,5 +314,182 @@ describe("fenix unified-engine source", () => {
       expect(tagByYard.get("east-syracuse")).toBe("AcceptedYard");
       expect(tagByYard.get("moultrie")).toBe("AcceptedYard");
     }
+  });
+
+  test("validates persistent yard footer provenance after fnx_splash=1 suppresses the splash overlay", async () => {
+    const seenCookies: string[] = [];
+
+    const yardByCookie = new Map<string, TestYardCode>([
+      ["1", "elmira"],
+      ["2", "binghamton"],
+      ["3", "east-syracuse"],
+      ["4", "moultrie"],
+    ]);
+
+    const sampleRowByYard: Readonly<
+      Record<TestYardCode, { readonly id: string; readonly vin: string; readonly model: string }>
+    > = {
+      elmira: { id: "100000001", vin: "1HGCM82633A004352", model: "Accord" },
+      binghamton: { id: "200000001", vin: "2HGFA16588H300001", model: "Civic" },
+      "east-syracuse": { id: "300000001", vin: "1FAHP3FN0AW123456", model: "Focus" },
+      moultrie: { id: "400000001", vin: "1G1ZE5ST1HF123456", model: "Malibu" },
+    };
+
+    const http = createHttpTransportAdapter(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const cookieHeader = new Headers(init?.headers).get("cookie") ?? "";
+      seenCookies.push(cookieHeader);
+
+      const locMatch = /\bfnx_location=(\d+)/u.exec(cookieHeader);
+      const yardCode = locMatch?.[1] !== undefined ? yardByCookie.get(locMatch[1]) : undefined;
+
+      if (yardCode === undefined) {
+        throw new Error(`Missing fnx_location cookie: ${cookieHeader}`);
+      }
+
+      const yard = TEST_YARDS[yardCode];
+      const hasSplashCookie = /\bfnx_splash=1\b/u.test(cookieHeader);
+      const order = url.searchParams.get("sort_direction") === "ASC" ? "ASC" : "DESC";
+
+      const html = buildFenixHtml({
+        bodyClass: yard.bodyClass,
+        locationLabel: yard.locationLabel,
+        sortCol: "date_placed",
+        order,
+        page: 1,
+        lastPage: 1,
+        rows: [sampleRowByYard[yardCode]],
+        includeSplash: !hasSplashCookie,
+        footerHtml: buildYardFooter(yardCode),
+      });
+
+      const headers = new Headers({ "content-type": "text/html; charset=UTF-8" });
+
+      if (!hasSplashCookie) {
+        headers.append("set-cookie", "fnx_splash=1; Max-Age=86400; path=/");
+      }
+
+      return new Response(html, { status: 200, headers });
+    });
+
+    const outcome = await Effect.runPromise(
+      runEngineChunk({
+        definition: FENIX_SOURCE,
+        day: "2026-12-31",
+        runId: "fenix-splash-cookie-jar",
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([["http", http]]) },
+        now: () => Date.parse("2026-12-31T06:16:00.000Z"),
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(seenCookies.length).toBe(8);
+    expect(seenCookies[0]).toBe("fnx_location=1");
+
+    for (const cookie of seenCookies.slice(1)) {
+      expect(cookie).toContain("fnx_splash=1");
+    }
+
+    expect(ChunkRunOutcome.$is("Complete")(outcome)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Complete")(outcome)) {
+      const tagByYard = new Map(
+        outcome.outcomes.map((o) => [
+          Predicate.isTagged("AcceptedYard")(o) ? o.yard.code : o.code,
+          o._tag,
+        ]),
+      );
+
+      expect(tagByYard.get("elmira")).toBe("AcceptedYard");
+      expect(tagByYard.get("binghamton")).toBe("AcceptedYard");
+      expect(tagByYard.get("east-syracuse")).toBe("AcceptedYard");
+      expect(tagByYard.get("moultrie")).toBe("AcceptedYard");
+    }
+  });
+
+  test("fails closed when splash overlay is suppressed and footer provenance is missing or altered", () => {
+    const start = FENIX_SOURCE.start();
+    const page1 = start.pages[0];
+
+    if (page1 === undefined) throw new Error("expected elmira start page");
+
+    const mkBody = (html: string) => ({
+      finalUrl: page1.url,
+      status: 200,
+      fetchedAt: Date.parse("2026-12-31T06:16:00.000Z"),
+      cache: { cfCacheStatus: null, ageSeconds: null },
+      contentType: "text/html",
+      bytes: html.length,
+      body: html,
+    });
+
+    const baseOpts = {
+      bodyClass: "elmira-ny",
+      locationLabel: "Elmira, NY",
+      sortCol: "date_placed" as const,
+      order: "DESC" as const,
+      page: 1,
+      lastPage: 1,
+      rows: [{ id: "100000001", vin: "1HGCM82633A004352", model: "Accord" }],
+      includeSplash: false,
+    };
+
+    // Missing footer altogether
+    expect(() =>
+      FENIX_SOURCE.read(page1, mkBody(buildFenixHtml(baseOpts)), { state: start.initialState }),
+    ).toThrow("Fenix physical contact or coordinate provenance changed for elmira.");
+
+    // Wrong yard's footer (Binghamton contact on an Elmira page)
+    expect(() =>
+      FENIX_SOURCE.read(
+        page1,
+        mkBody(buildFenixHtml({ ...baseOpts, footerHtml: buildYardFooter("binghamton") })),
+        { state: start.initialState },
+      ),
+    ).toThrow("Fenix physical contact or coordinate provenance changed for elmira.");
+
+    // Altered coordinate pin in Elmira footer
+    expect(() =>
+      FENIX_SOURCE.read(
+        page1,
+        mkBody(
+          buildFenixHtml({
+            ...baseOpts,
+            footerHtml: buildYardFooter("elmira").replace("42.15589", "42.99999"),
+          }),
+        ),
+        { state: start.initialState },
+      ),
+    ).toThrow("Fenix physical contact or coordinate provenance changed for elmira.");
+
+    // Altered phone number in Elmira footer
+    expect(() =>
+      FENIX_SOURCE.read(
+        page1,
+        mkBody(
+          buildFenixHtml({
+            ...baseOpts,
+            footerHtml: buildYardFooter("elmira").replace("(607) 739-3851", "(607) 555-0199"),
+          }),
+        ),
+        { state: start.initialState },
+      ),
+    ).toThrow("Fenix physical contact or coordinate provenance changed for elmira.");
+
+    // Broken #fullScreenLocationSelector still fails even if footer is intact
+    const brokenSplash = buildFenixHtml({
+      ...baseOpts,
+      includeSplash: false,
+      footerHtml: buildYardFooter("elmira"),
+    }).replace(
+      '<body class="elmira-ny">',
+      '<body class="elmira-ny"><div id="fullScreenLocationSelector"></div>',
+    );
+
+    expect(() =>
+      FENIX_SOURCE.read(page1, mkBody(brokenSplash), { state: start.initialState }),
+    ).toThrow("Fenix physical contact or coordinate provenance changed for elmira.");
   });
 });

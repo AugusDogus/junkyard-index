@@ -221,9 +221,7 @@ function parsePublishedPageLink(raw: string, order: FenixOrder, sortCol: FenixSo
   return Number(pg);
 }
 
-function validateYardCards(html: string): void {
-  const cards = html.split(/<div\b[^>]*class="fnx-ls-location-card"[^>]*>/iu).slice(1);
-
+function validateYardCards(cards: readonly string[]): void {
   for (const code of YARD_CODES) {
     const yard = YARDS_BY_CODE[code];
     const matched = cards.filter((c) => c.includes(`>${yard.city}</div>`));
@@ -242,6 +240,71 @@ function validateYardCards(html: string): void {
     ) {
       throw new Error(`Fenix physical contact or coordinate provenance changed for ${yard.code}.`);
     }
+  }
+}
+
+function validateYardFooter(html: string, code: FenixYardCode): void {
+  const yard = YARDS_BY_CODE[code];
+
+  const footers = [...html.matchAll(/<footer\b([^>]*)>([\s\S]*?)<\/footer\s*>/giu)].filter((m) =>
+    hasClassToken(`<footer${m[1] ?? ""}>`, "fnx-footer"),
+  );
+
+  const footer = footers[0]?.[2];
+
+  if (footers.length !== 1 || footer === undefined) {
+    throw new Error(`Fenix physical contact or coordinate provenance changed for ${yard.code}.`);
+  }
+
+  const anchors = [...footer.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/giu)].map((m) => {
+    const hrefRaw = htmlAttribute(`<a${m[1] ?? ""}>`, "href");
+
+    return {
+      href: hrefRaw === null ? "" : decodeHtmlEntities(hrefRaw, { strict: true }),
+      text: plainHtmlText(m[2] ?? "", { strict: true }),
+    };
+  });
+
+  const expectedAddressText = `${yard.address ?? ""} ${yard.city}, ${yard.state} ${yard.postalCode ?? ""}`;
+  const expectedPhoneDigits = (yard.phone ?? "").slice(2);
+  const expectedEmailHref = `mailto:${yard.email ?? ""}`;
+  const expectedYardPrefix = `/${code}-${yard.state.toLowerCase()}/`;
+
+  const hasAddressAndPin = anchors.some(
+    (a) => a.href.includes(NATIVE_PINS[code]) && a.text === expectedAddressText,
+  );
+
+  const phones = anchors.flatMap((a) =>
+    a.href.toLowerCase().startsWith("tel:") ? [a.href.slice(4).replace(/\D/gu, "")] : [],
+  );
+
+  const hasPhone = phones.length > 0 && phones.every((digits) => digits === expectedPhoneDigits);
+  const hasEmail = anchors.some((a) => a.href.toLowerCase() === expectedEmailHref.toLowerCase());
+  const hasYardLink = anchors.some((a) => a.href.startsWith(expectedYardPrefix));
+
+  if (!hasAddressAndPin || !hasPhone || !hasEmail || !hasYardLink) {
+    throw new Error(`Fenix physical contact or coordinate provenance changed for ${yard.code}.`);
+  }
+}
+
+function validateYardProvenance(html: string, activeYard: FenixYardCode): void {
+  const cards = html.split(/<div\b[^>]*class="fnx-ls-location-card"[^>]*>/iu).slice(1);
+
+  const hasSplashSelector =
+    cards.length > 0 ||
+    /<div\b[^>]*\bid\s*=\s*(?:"fullScreenLocationSelector"|'fullScreenLocationSelector')/iu.test(
+      html,
+    );
+
+  // WordPress renders #fullScreenLocationSelector with all four yard cards on
+  // the first request of a session, then sets `fnx_splash=1` which suppresses
+  // the splash overlay on subsequent requests in the same chunk. Validate all
+  // four splash cards whenever the overlay is rendered, and validate the active
+  // yard's persistent <footer class="fnx-footer"> when `fnx_splash=1` omits it.
+  if (hasSplashSelector) {
+    validateYardCards(cards);
+  } else {
+    validateYardFooter(html, activeYard);
   }
 }
 
@@ -270,7 +333,7 @@ function parseFenixPage(
   fetchedAt: number,
 ) {
   const html = assertCompleteHtmlDocument(raw, `Fenix ${yard} ${sortCol} ${order} page ${page}`);
-  validateYardCards(html);
+  validateYardProvenance(html, yard);
 
   const yardDef = YARDS_BY_CODE[yard];
 
