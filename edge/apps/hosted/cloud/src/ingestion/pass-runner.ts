@@ -1,15 +1,21 @@
 import { randomBytes } from "node:crypto";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import { Cause, Effect, Option, Schema, Semaphore } from "effect";
+import { URGIIS_TENANT_CODES, type UrgiisTenantCode } from "./autonomous-coordinator.ts";
 import { IngestionDay, SourceRunOutcome } from "./contracts.ts";
 import {
   CHECKPOINT_RESUME_DELAY_MS,
   isCheckpointResumeError,
   isRateLimitCooldownError,
+  parseCheckpointCooldownMs,
 } from "./schedule.ts";
+import {
+  URGIIS_MAX_YARD_RETRIES_PER_DAY,
+  URGIIS_YARD_RETRY_DELAY_MS,
+} from "./urgiis-yard-retry.ts";
 
 export const OPERATOR_PASS_STATE_KEY = "operator-pass-state:v1";
-export const MAX_QUEUED_OPERATOR_PASSES = 16;
+export const MAX_QUEUED_OPERATOR_PASSES = 32;
 export const DEFAULT_DRAIN_TTL_MS = 15 * 60 * 1000;
 export const MAX_DRAIN_TTL_MS = 15 * 60 * 1000;
 export const HELD_LARGE_SLOT_RETRY_DELAY_MS = 30 * 1000;
@@ -17,11 +23,16 @@ export const MAX_HELD_LARGE_SLOT_WAIT_MS = 30 * 60 * 1000;
 const MAX_RECENT_OPERATOR_PASSES = 10;
 const MAX_OUTCOME_ERROR_LEN = 300;
 
+const UrgiisTenantCodeSchema = Schema.Literals(URGIIS_TENANT_CODES);
+
 export interface OperatorPassRequest {
   readonly day: typeof IngestionDay.Type;
   readonly sources?: readonly IngestionSource[];
   readonly maxSources?: number;
   readonly republish: boolean;
+  readonly notBefore?: number;
+  readonly urgiisTenantCode?: UrgiisTenantCode;
+  readonly urgiisRetryAttempt?: number;
 }
 
 export interface DrainStateSnapshot {
@@ -74,6 +85,8 @@ const QueuedOperatorPassSchema = Schema.Struct({
   sources: Schema.optionalKey(Schema.Array(IngestionSource)),
   maxSources: Schema.optionalKey(Schema.Number),
   republish: Schema.Boolean,
+  urgiisTenantCode: Schema.optionalKey(UrgiisTenantCodeSchema),
+  urgiisRetryAttempt: Schema.optionalKey(Schema.Number),
   enqueuedAt: Schema.Number,
   notBefore: Schema.optionalKey(Schema.Number),
   resumedFromPassId: Schema.optionalKey(Schema.NonEmptyString),
@@ -90,6 +103,8 @@ const RunningOperatorPassSchema = Schema.Struct({
   sources: Schema.optionalKey(Schema.Array(IngestionSource)),
   maxSources: Schema.optionalKey(Schema.Number),
   republish: Schema.Boolean,
+  urgiisTenantCode: Schema.optionalKey(UrgiisTenantCodeSchema),
+  urgiisRetryAttempt: Schema.optionalKey(Schema.Number),
   enqueuedAt: Schema.Number,
   startedAt: Schema.Number,
   resumedFromPassId: Schema.optionalKey(Schema.NonEmptyString),
@@ -105,6 +120,8 @@ const CompletedOperatorPassSchema = Schema.Struct({
   sources: Schema.optionalKey(Schema.Array(IngestionSource)),
   maxSources: Schema.optionalKey(Schema.Number),
   republish: Schema.Boolean,
+  urgiisTenantCode: Schema.optionalKey(UrgiisTenantCodeSchema),
+  urgiisRetryAttempt: Schema.optionalKey(Schema.Number),
   enqueuedAt: Schema.Number,
   startedAt: Schema.Number,
   finishedAt: Schema.Number,
@@ -118,6 +135,8 @@ const FailedOperatorPassSchema = Schema.Struct({
   sources: Schema.optionalKey(Schema.Array(IngestionSource)),
   maxSources: Schema.optionalKey(Schema.Number),
   republish: Schema.Boolean,
+  urgiisTenantCode: Schema.optionalKey(UrgiisTenantCodeSchema),
+  urgiisRetryAttempt: Schema.optionalKey(Schema.Number),
   enqueuedAt: Schema.Number,
   startedAt: Schema.Number,
   finishedAt: Schema.Number,
@@ -298,6 +317,23 @@ export const createOperatorPassCoordinator = (params: {
     pass: RunningOperatorPass,
     shouldDrain: () => Effect.Effect<boolean>,
   ) => Effect.Effect<OperatorPassResultSummary, unknown>;
+  /** Decides whether a failed/blocked URG single-tenant retry pass is still
+   * eligible for another hourly attempt (unsettled closing drift). Defaults to
+   * true when omitted. */
+  readonly canRetryUrgiisTenant?: (params: {
+    readonly day: typeof IngestionDay.Type;
+    readonly tenantCode: UrgiisTenantCode;
+    readonly runId: string | undefined;
+    readonly attempt: number;
+    readonly nowMs: number;
+  }) => Effect.Effect<boolean, unknown>;
+  /** Called once a URG single-tenant retry stops without publishing (after all
+   * retries fail, the UTC day rolls, or a non-retryable / cap block occurs). */
+  readonly onUrgiisRetryExhausted?: (params: {
+    readonly day: typeof IngestionDay.Type;
+    readonly tenantCode: UrgiisTenantCode;
+    readonly runId: string | undefined;
+  }) => Effect.Effect<void>;
   readonly nextId?: (day: typeof IngestionDay.Type, nowMs: number) => string;
 }): Effect.Effect<OperatorPassCoordinator> =>
   Effect.gen(function* () {
@@ -328,6 +364,50 @@ export const createOperatorPassCoordinator = (params: {
         Effect.gen(function* () {
           const state = yield* readState();
 
+          if (request.urgiisTenantCode !== undefined) {
+            const existingIdx = state.queued.findIndex(
+              (item) =>
+                item.day === request.day && item.urgiisTenantCode === request.urgiisTenantCode,
+            );
+
+            if (existingIdx >= 0) {
+              const existing = state.queued[existingIdx];
+
+              if (existing) {
+                return {
+                  accepted: true as const,
+                  pass: existing,
+                  queuePosition: existingIdx,
+                };
+              }
+            }
+
+            if (
+              state.active !== null &&
+              state.active.day === request.day &&
+              state.active.urgiisTenantCode === request.urgiisTenantCode
+            ) {
+              return {
+                accepted: true as const,
+                pass: {
+                  passId: state.active.passId,
+                  status: "queued" as const,
+                  day: state.active.day,
+                  ...(state.active.sources !== undefined
+                    ? { sources: state.active.sources }
+                    : undefined),
+                  republish: state.active.republish,
+                  urgiisTenantCode: state.active.urgiisTenantCode,
+                  ...(state.active.urgiisRetryAttempt !== undefined
+                    ? { urgiisRetryAttempt: state.active.urgiisRetryAttempt }
+                    : undefined),
+                  enqueuedAt: state.active.enqueuedAt,
+                },
+                queuePosition: 0,
+              };
+            }
+          }
+
           if (state.queued.length >= MAX_QUEUED_OPERATOR_PASSES) {
             return {
               accepted: false as const,
@@ -347,7 +427,14 @@ export const createOperatorPassCoordinator = (params: {
             ...(request.sources !== undefined ? { sources: [...request.sources] } : undefined),
             ...(request.maxSources !== undefined ? { maxSources: request.maxSources } : undefined),
             republish: request.republish,
+            ...(request.urgiisTenantCode !== undefined
+              ? { urgiisTenantCode: request.urgiisTenantCode }
+              : undefined),
+            ...(request.urgiisRetryAttempt !== undefined
+              ? { urgiisRetryAttempt: request.urgiisRetryAttempt }
+              : undefined),
             enqueuedAt: nowMs,
+            ...(request.notBefore !== undefined ? { notBefore: request.notBefore } : undefined),
           };
 
           const queuePosition = state.queued.length;
@@ -500,6 +587,12 @@ export const createOperatorPassCoordinator = (params: {
                   ? { maxSources: state.active.maxSources }
                   : undefined),
                 republish: state.active.republish,
+                ...(state.active.urgiisTenantCode !== undefined
+                  ? { urgiisTenantCode: state.active.urgiisTenantCode }
+                  : undefined),
+                ...(state.active.urgiisRetryAttempt !== undefined
+                  ? { urgiisRetryAttempt: state.active.urgiisRetryAttempt }
+                  : undefined),
                 enqueuedAt: state.active.enqueuedAt,
                 startedAt: state.active.startedAt,
                 finishedAt: nowMs,
@@ -578,6 +671,12 @@ export const createOperatorPassCoordinator = (params: {
               ...(next.sources !== undefined ? { sources: next.sources } : undefined),
               ...(next.maxSources !== undefined ? { maxSources: next.maxSources } : undefined),
               republish: next.republish,
+              ...(next.urgiisTenantCode !== undefined
+                ? { urgiisTenantCode: next.urgiisTenantCode }
+                : undefined),
+              ...(next.urgiisRetryAttempt !== undefined
+                ? { urgiisRetryAttempt: next.urgiisRetryAttempt }
+                : undefined),
               enqueuedAt: next.enqueuedAt,
               startedAt: nowMs,
               ...(next.resumedFromPassId !== undefined
@@ -639,6 +738,12 @@ export const createOperatorPassCoordinator = (params: {
                     ? { maxSources: startedPass.maxSources }
                     : undefined),
                   republish: startedPass.republish,
+                  ...(startedPass.urgiisTenantCode !== undefined
+                    ? { urgiisTenantCode: startedPass.urgiisTenantCode }
+                    : undefined),
+                  ...(startedPass.urgiisRetryAttempt !== undefined
+                    ? { urgiisRetryAttempt: startedPass.urgiisRetryAttempt }
+                    : undefined),
                   enqueuedAt: startedPass.enqueuedAt,
                   startedAt: startedPass.startedAt,
                   finishedAt,
@@ -688,6 +793,12 @@ export const createOperatorPassCoordinator = (params: {
                         ? { maxSources: startedPass.maxSources }
                         : undefined),
                       republish: startedPass.republish,
+                      ...(startedPass.urgiisTenantCode !== undefined
+                        ? { urgiisTenantCode: startedPass.urgiisTenantCode }
+                        : undefined),
+                      ...(startedPass.urgiisRetryAttempt !== undefined
+                        ? { urgiisRetryAttempt: startedPass.urgiisRetryAttempt }
+                        : undefined),
                       enqueuedAt: finishedAt,
                       notBefore: finishedAt + CHECKPOINT_RESUME_DELAY_MS,
                       resumedFromPassId: startedPass.passId,
@@ -723,6 +834,12 @@ export const createOperatorPassCoordinator = (params: {
                         ? { maxSources: startedPass.maxSources }
                         : undefined),
                       republish: startedPass.republish,
+                      ...(startedPass.urgiisTenantCode !== undefined
+                        ? { urgiisTenantCode: startedPass.urgiisTenantCode }
+                        : undefined),
+                      ...(startedPass.urgiisRetryAttempt !== undefined
+                        ? { urgiisRetryAttempt: startedPass.urgiisRetryAttempt }
+                        : undefined),
                       enqueuedAt: finishedAt,
                       notBefore: Math.min(holdUntil, finishedAt + HELD_LARGE_SLOT_RETRY_DELAY_MS),
                       resumedFromPassId: startedPass.passId,
@@ -761,6 +878,12 @@ export const createOperatorPassCoordinator = (params: {
                           ? { maxSources: startedPass.maxSources }
                           : undefined),
                         republish: startedPass.republish,
+                        ...(startedPass.urgiisTenantCode !== undefined
+                          ? { urgiisTenantCode: startedPass.urgiisTenantCode }
+                          : undefined),
+                        ...(startedPass.urgiisRetryAttempt !== undefined
+                          ? { urgiisRetryAttempt: startedPass.urgiisRetryAttempt }
+                          : undefined),
                         enqueuedAt: startedPass.enqueuedAt,
                         notBefore: Math.min(holdUntil, finishedAt + HELD_LARGE_SLOT_RETRY_DELAY_MS),
                         ...(startedPass.resumedFromPassId !== undefined
@@ -783,6 +906,90 @@ export const createOperatorPassCoordinator = (params: {
                   });
                 }
 
+                let exhaustedUrgiisRetry: {
+                  readonly day: typeof IngestionDay.Type;
+                  readonly tenantCode: UrgiisTenantCode;
+                  readonly runId: string | undefined;
+                } | null = null;
+
+                if (
+                  startedPass.urgiisTenantCode !== undefined &&
+                  startedPass.urgiisRetryAttempt !== undefined &&
+                  outcome.ok &&
+                  outcome.result.drained !== true &&
+                  heldLargeSources.length === 0
+                ) {
+                  const tenantCode = startedPass.urgiisTenantCode;
+                  const attempt = startedPass.urgiisRetryAttempt;
+                  const urgOutcome = outcome.result.outcomes.find((o) => o.source === "urgiis");
+
+                  const sameUtcDay =
+                    new Date(finishedAt).toISOString().slice(0, 10) === startedPass.day;
+
+                  if (urgOutcome?.status === "published") {
+                    // Single-tenant retry published cleanly; no further retry needed.
+                  } else if (
+                    sameUtcDay &&
+                    urgOutcome?.status === "held" &&
+                    isCheckpointResumeError(urgOutcome.error ?? null)
+                  ) {
+                    const cooldownMs =
+                      parseCheckpointCooldownMs(urgOutcome.error ?? null) ??
+                      CHECKPOINT_RESUME_DELAY_MS;
+
+                    nextQueued = [
+                      ...nextQueued,
+                      {
+                        passId: makeId(startedPass.day, finishedAt),
+                        status: "queued",
+                        day: startedPass.day,
+                        sources: ["urgiis"],
+                        republish: true,
+                        urgiisTenantCode: tenantCode,
+                        urgiisRetryAttempt: attempt,
+                        enqueuedAt: finishedAt,
+                        notBefore: finishedAt + cooldownMs,
+                        resumedFromPassId: startedPass.passId,
+                      },
+                    ];
+                  } else if (
+                    sameUtcDay &&
+                    attempt < URGIIS_MAX_YARD_RETRIES_PER_DAY &&
+                    (params.canRetryUrgiisTenant === undefined ||
+                      (yield* params
+                        .canRetryUrgiisTenant({
+                          day: startedPass.day,
+                          tenantCode,
+                          runId: urgOutcome?.runId,
+                          attempt,
+                          nowMs: finishedAt,
+                        })
+                        .pipe(Effect.catchCause(() => Effect.succeed(false)))))
+                  ) {
+                    nextQueued = [
+                      ...nextQueued,
+                      {
+                        passId: makeId(startedPass.day, finishedAt),
+                        status: "queued",
+                        day: startedPass.day,
+                        sources: ["urgiis"],
+                        republish: true,
+                        urgiisTenantCode: tenantCode,
+                        urgiisRetryAttempt: attempt + 1,
+                        enqueuedAt: finishedAt,
+                        notBefore: finishedAt + URGIIS_YARD_RETRY_DELAY_MS,
+                        resumedFromPassId: startedPass.passId,
+                      },
+                    ];
+                  } else {
+                    exhaustedUrgiisRetry = {
+                      day: startedPass.day,
+                      tenantCode,
+                      runId: urgOutcome?.runId,
+                    };
+                  }
+                }
+
                 const nextActive =
                   fresh.active?.passId === startedPass.passId ? null : fresh.active;
 
@@ -797,6 +1004,12 @@ export const createOperatorPassCoordinator = (params: {
 
                 if (targetAlarm !== null) {
                   yield* params.storage.setAlarm(targetAlarm);
+                }
+
+                if (exhaustedUrgiisRetry !== null && params.onUrgiisRetryExhausted) {
+                  yield* params
+                    .onUrgiisRetryExhausted(exhaustedUrgiisRetry)
+                    .pipe(Effect.catchCause(() => Effect.void));
                 }
               }),
             ),

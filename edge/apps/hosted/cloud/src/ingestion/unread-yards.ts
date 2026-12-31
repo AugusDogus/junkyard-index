@@ -44,6 +44,7 @@ const QuietYard = Schema.Struct({
 
 /** Why the run left a yard, in the words of its own reason. The first match wins. */
 const CAUSES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/closing graph drift/iu, "inventory changed while reading"],
   [/kept vehicles \(/iu, "read, but held: too many of its cars could not be confirmed"],
   [/circuit breaker tripped/iu, "not tried, because the first yards did not open"],
   [/replies of \d+ chunks were lost/iu, "lost replies"],
@@ -103,12 +104,22 @@ const summarize = (source: string, data: Omit<UnreadYardsWebhook["data"], "summa
 interface ReportParams {
   readonly source: IngestionSource;
   readonly day: typeof IngestionDay.Type;
-  readonly runId: string;
+  readonly runId?: string;
   readonly bucket: HandoffBucket;
   readonly send: (input: UnreadYardsWebhook) => Effect.Effect<boolean>;
+  /** Yard codes currently queued for a same-day hourly retry; held back from
+   * unread reporting until retries succeed or all retries fail. */
+  readonly skipYards?: ReadonlySet<string>;
 }
 
-const report = Effect.fnUntraced(function* ({ source, day, runId, bucket, send }: ReportParams) {
+const report = Effect.fnUntraced(function* ({
+  source,
+  day,
+  runId,
+  bucket,
+  send,
+  skipYards,
+}: ReportParams) {
   const key = `unread-yards/v1/${source}.json`;
   const sql = yield* SqlClient.SqlClient;
 
@@ -139,6 +150,8 @@ const report = Effect.fnUntraced(function* ({ source, day, runId, bucket, send }
   const reported = Option.isSome(before) ? before.value.reported : {};
 
   const due = quiet.flatMap(({ yard, lastRead, missed }) => {
+    if (skipYards?.has(yard)) return [];
+
     const issue = issues.get(yard);
     const reportedOn = reported[yard];
 

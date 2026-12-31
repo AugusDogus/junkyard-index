@@ -615,6 +615,8 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly deferLargePublish?: boolean;
   /** Yard codes owned by a tenant-scoped autonomous run (scopes prior-publish checks to that tenant). */
   readonly scopedYardCodes?: readonly [string, ...string[]];
+  /** Optional single URG IIS tenant code for a per-yard same-day retry. */
+  readonly urgiisTenantCode?: string;
   /** Autonomous R2-to-Postgres publish claim mode (enables same-run retries and per-tenant URG isolation). */
   readonly autonomousClaim?: AutonomousPublishClaim;
 }) {
@@ -2723,7 +2725,14 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         }
       }
 
-      let chunkRequest: ChunkRequest = { source, day, runId };
+      let chunkRequest: ChunkRequest = {
+        source,
+        day,
+        runId,
+        ...(params.urgiisTenantCode !== undefined
+          ? { urgiisTenantCode: params.urgiisTenantCode }
+          : undefined),
+      };
 
       if (cursor !== undefined) chunkRequest = { ...chunkRequest, cursor };
 

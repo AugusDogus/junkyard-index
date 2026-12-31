@@ -546,8 +546,9 @@ export function storeProgressCheckpoint(
   bucket: HandoffBucket,
   checkpoint: ProgressCheckpoint,
   partSize = CHECKPOINT_VEHICLE_PART_SIZE,
+  checkpointScope?: string,
 ) {
-  const key = progressCheckpointKey(checkpoint.day, checkpoint.source);
+  const key = progressCheckpointKey(checkpoint.day, checkpointScope ?? checkpoint.source);
 
   return Effect.gen(function* () {
     if (checkpoint.version === 2) {
@@ -594,6 +595,7 @@ export interface ClearProgressCheckpointOptions {
   readonly keepParts?: boolean;
   readonly extraPartKeys?: readonly string[];
   readonly preserveCheckpointStatePaths?: readonly string[];
+  readonly checkpointScope?: string;
 }
 
 export function clearProgressCheckpoint(
@@ -602,7 +604,7 @@ export function clearProgressCheckpoint(
   source: IngestionSource,
   options?: ClearProgressCheckpointOptions,
 ) {
-  const key = progressCheckpointKey(day, source);
+  const key = progressCheckpointKey(day, options?.checkpointScope ?? source);
 
   return Effect.gen(function* () {
     const keysToDelete: string[] = [];
@@ -643,7 +645,7 @@ export function clearProgressCheckpoint(
         }
       }
 
-      if (bucket.list) {
+      if (bucket.list && options?.checkpointScope === undefined) {
         const prefixes = [
           progressCheckpointPartsPrefix(day, source),
           `engine-parts/${day}/${source}/`,
@@ -790,8 +792,9 @@ export function readProgressCheckpoint(
   bucket: HandoffBucket,
   day: typeof IngestionDay.Type,
   source: IngestionSource,
+  checkpointScope?: string,
 ): Effect.Effect<ProgressCheckpointReadResult> {
-  const key = progressCheckpointKey(day, source);
+  const key = progressCheckpointKey(day, checkpointScope ?? source);
 
   return Effect.gen(function* () {
     const object = yield* bucket.get(key);
@@ -921,6 +924,18 @@ export function storeRunDiagnostics(bucket: HandoffBucket, record: RunDiagnostic
     yield* bucket.put(runKey, body, options);
     yield* bucket.put(latestKey, body, options);
   }).pipe(Effect.provide(RuntimeContext.phantom));
+}
+
+export function storeRunDiagnosticsRunOnly(bucket: HandoffBucket, record: RunDiagnostics) {
+  const body = serializeRunDiagnostics(record);
+  const runKey = diagnosticsRunKey(record.day, record.source, record.runId);
+
+  return bucket
+    .put(runKey, body, {
+      httpMetadata: { contentType: "application/json" },
+      customMetadata: { runId: record.runId, outcome: record.outcome },
+    })
+    .pipe(Effect.asVoid, Effect.provide(RuntimeContext.phantom));
 }
 
 export function readRunDiagnostics(

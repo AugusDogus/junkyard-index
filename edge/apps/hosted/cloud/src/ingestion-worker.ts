@@ -37,9 +37,11 @@ import {
   sanitizeAutonomousStatusSnapshot,
   sourceOfRunnerKey,
   tenantOfRunnerKey,
+  tenantYardCodes,
   type AutonomousRunnerKey,
   type AutonomousRunnerState,
   type CoordinatorSnapshot,
+  type UrgiisTenantCode,
 } from "./ingestion/autonomous-coordinator.ts";
 import {
   AutonomousConfigurationError,
@@ -158,6 +160,7 @@ import {
   storeHandoffSnapshot,
   storeProgressCheckpoint,
   storeRunDiagnostics,
+  storeRunDiagnosticsRunOnly,
   storeStreamedVehiclePart,
   storeTerminalCursor,
   storeYardDropGuardState,
@@ -171,6 +174,11 @@ import { createPassPublishLock } from "./ingestion/publish-lock.ts";
 import { runCronStagingCleanup } from "./ingestion/staging-cleanup.ts";
 import type { RunDiagnostics } from "./ingestion/run-diagnostics.ts";
 import { reportUnreadYards } from "./ingestion/unread-yards.ts";
+import {
+  URGIIS_YARD_RETRY_DELAY_MS,
+  mergeUrgiisSingleTenantTerminalCursor,
+  selectUrgiisClosingDriftRetryTenants,
+} from "./ingestion/urgiis-yard-retry.ts";
 import {
   createOperatorPassCoordinator,
   summarizePassResult,
@@ -599,11 +607,13 @@ function utcDay(nowMs: number): typeof IngestionDay.Type {
 export function createSourceProgressStore(
   handoffBucket: HandoffBucket,
   source: IngestionSource,
+  checkpointScope?: string,
 ): ProgressCheckpointStore {
   const baseStore: ProgressCheckpointStore = {
-    load: (day, checkpointSource) => readProgressCheckpoint(handoffBucket, day, checkpointSource),
+    load: (day, checkpointSource) =>
+      readProgressCheckpoint(handoffBucket, day, checkpointSource, checkpointScope),
     save: (checkpoint) =>
-      storeProgressCheckpoint(handoffBucket, checkpoint).pipe(
+      storeProgressCheckpoint(handoffBucket, checkpoint, undefined, checkpointScope).pipe(
         Effect.as(true),
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
@@ -616,7 +626,10 @@ export function createSourceProgressStore(
         ),
       ),
     clear: (day, checkpointSource, options) =>
-      clearProgressCheckpoint(handoffBucket, day, checkpointSource, options).pipe(Effect.ignore),
+      clearProgressCheckpoint(handoffBucket, day, checkpointSource, {
+        ...options,
+        ...(checkpointScope !== undefined ? { checkpointScope } : undefined),
+      }).pipe(Effect.ignore),
   };
 
   if (!LARGE_SOURCES.has(source)) return baseStore;
@@ -803,6 +816,8 @@ interface PassInput {
   readonly requestedSources?: readonly IngestionSource[];
   readonly maxSources?: number;
   readonly republish?: boolean;
+  readonly urgiisTenantCode?: UrgiisTenantCode;
+  readonly urgiisRetryAttempt?: number;
 }
 
 const emitYardDropPreservedWebhook = (alert: YardDropPreservedAlert) =>
@@ -873,7 +888,25 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
       source: IngestionSource,
       day: typeof IngestionDay.Type,
       runId: string,
+      skipYards?: ReadonlySet<string>,
     ) => Effect.Effect<void>;
+    /** After the main URG pass publishes: queues same-day hourly per-yard retries
+     * and returns the yard codes held back from immediate unread reporting. */
+    readonly scheduleUrgiisYardRetries?: (
+      day: typeof IngestionDay.Type,
+      runId: string,
+      nowMs: number,
+    ) => Effect.Effect<ReadonlySet<string>>;
+    readonly saveDiagnosticsRunOnly?: (diagnostics: RunDiagnostics) => Effect.Effect<void>;
+    readonly mergeSingleTenantTerminalCursor?: (
+      tenantCode: UrgiisTenantCode,
+      day: typeof IngestionDay.Type,
+      record: TerminalCursorRecord,
+    ) => Effect.Effect<boolean>;
+    readonly progressStoreForScope?: (
+      source: IngestionSource,
+      checkpointScope: string,
+    ) => ProgressCheckpointStore;
     readonly engineBucket?: HandoffBucket;
     readonly callContainerEngineFetch?: (
       slotName: string,
@@ -1064,9 +1097,16 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
 
                 if (currentMs >= passDeadlineMs) break;
 
-                const runId = slotName.startsWith("pool-large-")
+                const singleUrgTenant = source === "urgiis" ? params.urgiisTenantCode : undefined;
+
+                const baseRunId = slotName.startsWith("pool-large-")
                   ? `cf-${source}-${params.day}-${currentMs}-${slotName}`
                   : `cf-${source}-${params.day}-${currentMs}`;
+
+                const runId =
+                  singleUrgTenant !== undefined
+                    ? `${baseRunId}-retry-${singleUrgTenant}`
+                    : baseRunId;
 
                 const engineSource = getUnifiedEngineSource(source);
                 const engineBucket = options?.engineBucket;
@@ -1299,6 +1339,13 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                           : baseRunner;
                       })();
 
+                const scopedProgressStore =
+                  singleUrgTenant !== undefined && options?.progressStoreForScope
+                    ? options.progressStoreForScope(source, `urgiis:${singleUrgTenant}`)
+                    : progressStoreForSource(source);
+
+                const mergeSingleTenantCursor = options?.mergeSingleTenantTerminalCursor;
+
                 const runParams: Parameters<typeof runSourceDailyIngestion>[0] = {
                   source,
                   day: params.day,
@@ -1307,13 +1354,19 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   deadlineMs: passDeadlineMs,
                   hardDeadlineMs: hardPassDeadlineMs,
                   republish,
-                  progressStore: progressStoreForSource(source),
+                  progressStore: scopedProgressStore,
                   checkpointStateStore,
                   kernelUsageStore,
                   autorecyclerOrgGeoStore,
                   weberbrothersDetailCacheStore,
                   yardDropGuardStore,
                   loadUrgiisCensusSeeds,
+                  ...(singleUrgTenant !== undefined
+                    ? {
+                        urgiisTenantCode: singleUrgTenant,
+                        scopedYardCodes: tenantYardCodes(singleUrgTenant),
+                      }
+                    : undefined),
                   ...(usesAnyUnifiedEngine
                     ? undefined
                     : {
@@ -1325,14 +1378,22 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   withPublishLock,
                   shouldDrain,
                   ...(recordingSources.has(source) ? { recordingEnabled: true } : undefined),
-                  onPublished: saveHandoff,
-                  onDiagnostics: saveDiagnostics,
-                  onProviderStatus: (state) => reportProviderStatus(source, state),
-                  onYardDropPreserved: emitYardDropPreservedWebhook,
-                  ...(options?.onAttemptFailure !== undefined
-                    ? { onAttemptFailure: options.onAttemptFailure }
+                  ...(singleUrgTenant === undefined ? { onPublished: saveHandoff } : undefined),
+                  onDiagnostics:
+                    singleUrgTenant !== undefined && options?.saveDiagnosticsRunOnly
+                      ? options.saveDiagnosticsRunOnly
+                      : saveDiagnostics,
+                  ...(singleUrgTenant === undefined
+                    ? {
+                        onProviderStatus: (state: ProviderReportState) =>
+                          reportProviderStatus(source, state),
+                        ...(options?.onAttemptFailure !== undefined
+                          ? { onAttemptFailure: options.onAttemptFailure }
+                          : undefined),
+                        onTerminalFailure: emitTerminalSourceFailureWebhook,
+                      }
                     : undefined),
-                  onTerminalFailure: emitTerminalSourceFailureWebhook,
+                  onYardDropPreserved: emitYardDropPreservedWebhook,
                 };
 
                 const outcome = yield* runSource(
@@ -1340,7 +1401,11 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                     ? {
                         ...runParams,
                         loadPreviousCursorRecord: () => loadPreviousCursorRecord(source),
-                        onTerminalCursor: saveTerminalCursor,
+                        onTerminalCursor:
+                          singleUrgTenant !== undefined && mergeSingleTenantCursor
+                            ? (record) =>
+                                mergeSingleTenantCursor(singleUrgTenant, params.day, record)
+                            : saveTerminalCursor,
                       }
                     : runParams,
                 ).pipe(
@@ -1370,8 +1435,20 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
 
                 laneOutcomes.push(outcome);
 
-                if (outcome.status === "published" && options?.reportQuietYards)
-                  yield* options.reportQuietYards(source, params.day, outcome.runId);
+                if (outcome.status === "published" && singleUrgTenant === undefined) {
+                  const skipYards =
+                    source === "urgiis" && options?.scheduleUrgiisYardRetries
+                      ? yield* options.scheduleUrgiisYardRetries(
+                          params.day,
+                          outcome.runId,
+                          yield* Clock.currentTimeMillis,
+                        )
+                      : undefined;
+
+                  if (options?.reportQuietYards) {
+                    yield* options.reportQuietYards(source, params.day, outcome.runId, skipYards);
+                  }
+                }
               }
 
               return laneOutcomes;
@@ -1789,16 +1866,32 @@ export default DailyIngestion.make(
     const reportQuietYards = (
       source: IngestionSource,
       day: typeof IngestionDay.Type,
-      runId: string,
+      runId?: string,
+      skipYards?: ReadonlySet<string>,
     ) =>
       reportUnreadYards({
         source,
         day,
-        runId,
+        ...(runId !== undefined ? { runId } : undefined),
+        ...(skipYards !== undefined && skipYards.size > 0 ? { skipYards } : undefined),
         bucket: handoffBucket,
         database,
         send: sendOpsWebhook,
       }).pipe(Effect.asVoid);
+
+    const saveDiagnosticsRunOnly = (diagnostics: RunDiagnostics) =>
+      storeRunDiagnosticsRunOnly(handoffBucket, diagnostics).pipe(
+        Effect.tapCause((cause) =>
+          Effect.logWarning("Failed to write per-run ingestion diagnostics to R2", {
+            source: diagnostics.source,
+            day: diagnostics.day,
+            runId: diagnostics.runId,
+            outcome: diagnostics.outcome,
+            cause: Cause.pretty(cause).slice(0, 500),
+          }),
+        ),
+        Effect.ignore,
+      );
 
     const saveDiagnostics = (diagnostics: RunDiagnostics) =>
       storeRunDiagnostics(handoffBucket, diagnostics).pipe(
@@ -1820,6 +1913,9 @@ export default DailyIngestion.make(
 
     const progressStoreForSource = (source: IngestionSource) =>
       createSourceProgressStore(handoffBucket, source);
+
+    const progressStoreForScope = (source: IngestionSource, checkpointScope: string) =>
+      createSourceProgressStore(handoffBucket, source, checkpointScope);
 
     const checkpointStateStore: CheckpointStateStore = {
       load: (path) => readCheckpointState(handoffBucket, path),
@@ -2045,6 +2141,50 @@ export default DailyIngestion.make(
         ),
       );
 
+    let enqueueOperatorPass:
+      | ((request: OperatorPassRequest) => Effect.Effect<EnqueueOperatorPassResult, unknown>)
+      | null = null;
+
+    const scheduleUrgiisYardRetries = (
+      day: typeof IngestionDay.Type,
+      runId: string,
+      nowMs: number,
+    ): Effect.Effect<ReadonlySet<string>> =>
+      Effect.gen(function* () {
+        const enqueue = enqueueOperatorPass;
+
+        if (enqueue === null) return new Set<string>();
+
+        const diagText = yield* readRunDiagnostics(handoffBucket, day, "urgiis", runId);
+        const retryable = selectUrgiisClosingDriftRetryTenants(diagText);
+        const queuedYards = new Set<string>();
+
+        for (const tenantCode of retryable) {
+          const enqueued = yield* enqueue({
+            day,
+            sources: ["urgiis"],
+            republish: true,
+            urgiisTenantCode: tenantCode,
+            urgiisRetryAttempt: 1,
+            notBefore: nowMs + URGIIS_YARD_RETRY_DELAY_MS,
+          }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+
+          if (enqueued?.accepted) {
+            for (const yard of tenantYardCodes(tenantCode)) queuedYards.add(yard);
+          }
+        }
+
+        return queuedYards;
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to schedule hourly URG per-yard retries", {
+            day,
+            runId,
+            cause: Cause.pretty(cause).slice(0, 500),
+          }).pipe(Effect.as(new Set<string>())),
+        ),
+      );
+
     const executeDuePass = (passInput: PassInput, checkDrain: () => Effect.Effect<boolean>) =>
       runDuePass(
         passInput,
@@ -2069,6 +2209,16 @@ export default DailyIngestion.make(
           readAutonomousActiveToday,
           onAttemptFailure: reportAttemptFailure,
           reportQuietYards,
+          scheduleUrgiisYardRetries,
+          saveDiagnosticsRunOnly,
+          mergeSingleTenantTerminalCursor: (tenantCode, day, record) =>
+            mergeUrgiisSingleTenantTerminalCursor({
+              bucket: handoffBucket,
+              tenantCode,
+              day,
+              record,
+            }),
+          progressStoreForScope,
           engineBucket: handoffBucket,
           callContainerEngineFetch,
           callContainerHealth,
@@ -2105,6 +2255,12 @@ export default DailyIngestion.make(
                   republish: pass.republish,
                   ...(pass.sources !== undefined ? { requestedSources: pass.sources } : undefined),
                   ...(pass.maxSources !== undefined ? { maxSources: pass.maxSources } : undefined),
+                  ...(pass.urgiisTenantCode !== undefined
+                    ? { urgiisTenantCode: pass.urgiisTenantCode }
+                    : undefined),
+                  ...(pass.urgiisRetryAttempt !== undefined
+                    ? { urgiisRetryAttempt: pass.urgiisRetryAttempt }
+                    : undefined),
                 },
                 shouldDrain,
               ).pipe(
@@ -2113,11 +2269,22 @@ export default DailyIngestion.make(
                   Effect.logInfo("Daily ingestion operator pass completed", {
                     passId: pass.passId,
                     republish: pass.republish,
+                    ...(pass.urgiisTenantCode !== undefined
+                      ? { urgiisTenantCode: pass.urgiisTenantCode }
+                      : undefined),
                     ...result,
                   }),
                 ),
                 Effect.map(summarizePassResult),
               ),
+            canRetryUrgiisTenant: ({ day, tenantCode, runId }) =>
+              readRunDiagnostics(handoffBucket, day, "urgiis", runId).pipe(
+                Effect.map((diagText) =>
+                  selectUrgiisClosingDriftRetryTenants(diagText).includes(tenantCode),
+                ),
+              ),
+            onUrgiisRetryExhausted: ({ day, runId }) =>
+              reportQuietYards("urgiis", day, runId).pipe(Effect.provide(runtimeConfigLayer)),
           });
 
           return {
@@ -2134,6 +2301,7 @@ export default DailyIngestion.make(
 
     const passRunnerNamespace = yield* IngestionPassRunner.pipe(Effect.provide(passRunnerLive));
     const passStub = () => passRunnerNamespace.getByName(OPERATOR_PASS_DO_NAME);
+    enqueueOperatorPass = (request) => onPh(passStub().enqueue(request));
     const noStore = { "cache-control": "private, no-store" };
 
     const jsonRes = <T>(body: T, status: number) =>
