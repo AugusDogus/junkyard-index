@@ -3,10 +3,15 @@ import { URGIIS_TENANTS } from "@junkyard-index/crawlers/urgiis-tenant";
 import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
 import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { describe, expect, test } from "bun:test";
-import { Clock, Effect, Layer, Schema } from "effect";
+import { Clock, Effect, Layer, Result, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { SqlClient } from "effect/sql";
-import { createSourceProgressStore } from "../ingestion-worker.ts";
+import {
+  RunRequest,
+  createSourceProgressStore,
+  handleOperatorRunRequest,
+  type OperatorRunDispatch,
+} from "../ingestion-worker.ts";
 import { createAcceptedCensusBaseline } from "../migrations/accepted-census-baseline.ts";
 import { createAlertHandoff } from "../migrations/alert-handoff.ts";
 import { createAlertInbox } from "../migrations/alert-inbox.ts";
@@ -1646,5 +1651,207 @@ describe("P2-5 & P2-6: real wiring tests (scheduleUrgiisYardRetries, unread-yard
     expect(exhausted).toEqual([
       { day: DAY, tenantCode: "tilghmans", runId: "cf-urgiis-retry-ownership" },
     ]);
+  });
+});
+
+describe("operator POST /run single-yard urgiisTenantCode", () => {
+  test("accepts valid single-yard URG republish, runs only that tenant without colliding with automated retries, continues across checkpoint resume, and never schedules extra hourly retries on failure", async () => {
+    let clockMs = DAY_START + 9 * 3600_000;
+    const { storage, getAlarm } = memoryPassStorage();
+
+    const seenPasses: {
+      readonly tenantCode: string | undefined;
+      readonly retryTenant: string | undefined;
+    }[] = [];
+
+    const exhausted: ExhaustedRecord[] = [];
+    let call = 0;
+
+    const coordinator = await Effect.runPromise(
+      createOperatorPassCoordinator({
+        storage,
+        now: () => Effect.succeed(clockMs),
+        runPass: (pass) =>
+          Effect.sync(() => {
+            call += 1;
+            seenPasses.push({
+              tenantCode: pass.urgiisTenantCode,
+              retryTenant: pass.urgiisRetry?.tenantCode,
+            });
+
+            if (call === 1) {
+              return {
+                status: "ok" as const,
+                outcomes: [
+                  {
+                    source: "urgiis" as const,
+                    runId: "op-tilghmans-chunk-1",
+                    status: "held" as const,
+                    error: CHECKPOINT_RESUME_ERROR,
+                  },
+                ],
+              };
+            }
+
+            if (call === 2) {
+              return {
+                status: "ok" as const,
+                outcomes: [
+                  {
+                    source: "urgiis" as const,
+                    runId: "op-tilghmans-chunk-2",
+                    status: "published" as const,
+                    accepted: 3422,
+                    yards: 1,
+                  },
+                ],
+              };
+            }
+
+            return {
+              status: "ok" as const,
+              outcomes: [
+                {
+                  source: "urgiis" as const,
+                  runId: "op-tilghmans-rejected",
+                  status: "rejected" as const,
+                  error: "Source urgiis completed with zero accepted yards.",
+                },
+              ],
+            };
+          }),
+        canRetryUrgiisTenant: () => Effect.succeed(true),
+        onUrgiisRetryExhausted: (info) =>
+          Effect.sync(() => {
+            exhausted.push(info);
+          }),
+      }),
+    );
+
+    // Pre-enqueue an automated hourly retry for tilghmans 1 hour from now.
+    await Effect.runPromise(
+      coordinator.enqueue({
+        day: DAY,
+        sources: ["urgiis"],
+        republish: true,
+        urgiisRetry: { tenantCode: "tilghmans", attempt: 1 },
+        notBefore: clockMs + URGIIS_YARD_RETRY_DELAY_MS,
+      }),
+    );
+
+    const decoded = Schema.decodeUnknownSync(RunRequest)({
+      sources: ["urgiis"],
+      republish: true,
+      urgiisTenantCode: "tilghmans",
+    });
+
+    const dispatch: OperatorRunDispatch = {
+      isConfigured: true,
+      enabledSources: ["urgiis", "pyp"],
+      enqueue: (request) => coordinator.enqueue(request),
+    };
+
+    const response = await Effect.runPromise(handleOperatorRunRequest(decoded, DAY, dispatch));
+    expect(response.status).toBe(202);
+    expect(response.body).toMatchObject({
+      status: "queued",
+      day: DAY,
+      sources: ["urgiis"],
+      republish: true,
+      urgiisTenantCode: "tilghmans",
+      queuePosition: 1,
+    });
+
+    // Operator pass is ready immediately and does not get swallowed by the 1h automated retry.
+    expect(getAlarm()).toBe(clockMs);
+    const queuedBeforeRun = (await Effect.runPromise(coordinator.getStatus())).queued;
+    expect(queuedBeforeRun).toHaveLength(2);
+    expect(queuedBeforeRun[1]?.urgiisTenantCode).toBe("tilghmans");
+    expect(queuedBeforeRun[1]?.urgiisRetry).toBeUndefined();
+
+    // Chunk 1 hits soft-deadline checkpoint resume -> requeues operator pass after 15s.
+    await Effect.runPromise(coordinator.alarm());
+    expect(seenPasses.at(-1)).toEqual({ tenantCode: "tilghmans", retryTenant: undefined });
+    expect(getAlarm()).toBe(clockMs + 15_000);
+
+    // Chunk 2 publishes cleanly; automated retry remains untouched in queue.
+    clockMs += 15_000;
+    await Effect.runPromise(coordinator.alarm());
+    expect(seenPasses.at(-1)).toEqual({ tenantCode: "tilghmans", retryTenant: undefined });
+    expect(exhausted).toHaveLength(0);
+    const afterPublish = (await Effect.runPromise(coordinator.getStatus())).queued;
+    expect(afterPublish).toHaveLength(1);
+    expect(afterPublish[0]?.urgiisRetry).toEqual({ tenantCode: "tilghmans", attempt: 1 });
+
+    // A rejected operator single-yard run stops without scheduling extra hourly retries or exhaustion alerts.
+    const secondResponse = await Effect.runPromise(
+      handleOperatorRunRequest(decoded, DAY, dispatch),
+    );
+
+    expect(secondResponse.status).toBe(202);
+
+    await Effect.runPromise(coordinator.alarm());
+    expect(seenPasses.at(-1)).toEqual({ tenantCode: "tilghmans", retryTenant: undefined });
+    expect(exhausted).toHaveLength(0);
+    const afterReject = (await Effect.runPromise(coordinator.getStatus())).queued;
+    expect(afterReject).toHaveLength(1);
+    expect(afterReject[0]?.urgiisRetry).toEqual({ tenantCode: "tilghmans", attempt: 1 });
+  });
+
+  test("rejects invalid urgiisTenantCode combinations with HTTP 400", async () => {
+    const enqueued: unknown[] = [];
+
+    const dispatch: OperatorRunDispatch = {
+      isConfigured: true,
+      enabledSources: ["urgiis", "pyp"],
+      enqueue: (request) =>
+        Effect.sync(() => {
+          enqueued.push(request);
+
+          return {
+            accepted: true as const,
+            queuePosition: 0,
+            pass: {
+              passId: "unexpected",
+              status: "queued" as const,
+              day: request.day,
+              republish: request.republish,
+              enqueuedAt: DAY_START,
+            },
+          };
+        }),
+    };
+
+    const invalidCases: readonly (typeof RunRequest.Type)[] = [
+      { sources: ["pyp"], republish: true, urgiisTenantCode: "tilghmans" },
+      { sources: ["urgiis", "pyp"], republish: true, urgiisTenantCode: "tilghmans" },
+      { sources: ["urgiis"], republish: false, urgiisTenantCode: "tilghmans" },
+      { sources: ["urgiis"], urgiisTenantCode: "tilghmans" },
+      { republish: true, urgiisTenantCode: "tilghmans" },
+      { sources: ["urgiis"], runners: ["aero"], republish: true, urgiisTenantCode: "tilghmans" },
+    ];
+
+    for (const payload of invalidCases) {
+      const schemaResult = await Effect.runPromise(
+        Schema.decodeUnknownEffect(RunRequest)(payload).pipe(Effect.result),
+      );
+
+      expect(Result.isFailure(schemaResult)).toBe(true);
+
+      const response = await Effect.runPromise(handleOperatorRunRequest(payload, DAY, dispatch));
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ error: "Invalid run request payload." });
+    }
+
+    const unknownTenant = await Effect.runPromise(
+      Schema.decodeUnknownEffect(RunRequest)({
+        sources: ["urgiis"],
+        republish: true,
+        urgiisTenantCode: "not-a-real-urg-yard",
+      }).pipe(Effect.result),
+    );
+
+    expect(Result.isFailure(unknownTenant)).toBe(true);
+    expect(enqueued).toHaveLength(0);
   });
 });

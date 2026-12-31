@@ -181,6 +181,7 @@ import {
 import {
   createOperatorPassCoordinator,
   summarizePassResult,
+  UrgiisTenantCodeSchema,
   type ClearDrainResult,
   type DrainStateSnapshot,
   type EnqueueOperatorPassResult,
@@ -395,13 +396,30 @@ export const reportBetterStackStatus = (
     Effect.ignore,
   );
 
-const RunRequest = Schema.Struct({
+function isValidUrgiisTenantScope(body: {
+  readonly sources?: readonly IngestionSource[] | undefined;
+  readonly runners?: readonly string[] | undefined;
+  readonly republish?: boolean | undefined;
+  readonly urgiisTenantCode?: UrgiisTenantCode | undefined;
+}): boolean {
+  if (body.urgiisTenantCode === undefined) return true;
+
+  return (
+    body.republish === true &&
+    body.runners === undefined &&
+    body.sources?.length === 1 &&
+    body.sources[0] === "urgiis"
+  );
+}
+
+export const RunRequest = Schema.Struct({
   day: Schema.optionalKey(IngestionDay),
   sources: Schema.optionalKey(Schema.Array(IngestionSource)),
   runners: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   maxSources: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 94 }))),
   republish: Schema.optionalKey(Schema.Boolean),
-});
+  urgiisTenantCode: Schema.optionalKey(UrgiisTenantCodeSchema),
+}).check(Schema.makeFilter(isValidUrgiisTenantScope));
 
 const DrainRequest = Schema.Struct({
   active: Schema.optionalKey(Schema.Boolean),
@@ -479,6 +497,10 @@ export function planRunRequest(body: typeof RunRequest.Type, currentDay: typeof 
       return yield* Effect.fail("Requested day does not match the current UTC day.");
     }
 
+    if (!isValidUrgiisTenantScope(body)) {
+      return yield* Effect.fail("Invalid run request payload.");
+    }
+
     const republish = body.republish ?? false;
 
     if (republish && (body.sources === undefined || body.sources.length === 0)) {
@@ -490,6 +512,9 @@ export function planRunRequest(body: typeof RunRequest.Type, currentDay: typeof 
     if (body.sources !== undefined) passInput = { ...passInput, requestedSources: body.sources };
 
     if (body.maxSources !== undefined) passInput = { ...passInput, maxSources: body.maxSources };
+
+    if (body.urgiisTenantCode !== undefined)
+      passInput = { ...passInput, urgiisTenantCode: body.urgiisTenantCode };
 
     return passInput;
   });
@@ -550,6 +575,9 @@ export function handleOperatorRunRequest(
       republish: planned.republish ?? false,
       ...(planned.requestedSources !== undefined ? { sources: selected } : undefined),
       ...(planned.maxSources !== undefined ? { maxSources: planned.maxSources } : undefined),
+      ...(planned.urgiisTenantCode !== undefined
+        ? { urgiisTenantCode: planned.urgiisTenantCode }
+        : undefined),
     };
 
     const enqueued = yield* dispatch.enqueue(request);
@@ -573,6 +601,9 @@ export function handleOperatorRunRequest(
         ...(enqueued.pass.sources !== undefined ? { sources: enqueued.pass.sources } : undefined),
         ...(enqueued.pass.maxSources !== undefined
           ? { maxSources: enqueued.pass.maxSources }
+          : undefined),
+        ...(enqueued.pass.urgiisTenantCode !== undefined
+          ? { urgiisTenantCode: enqueued.pass.urgiisTenantCode }
           : undefined),
         republish: enqueued.pass.republish,
         enqueuedAt: enqueued.pass.enqueuedAt,
@@ -2222,16 +2253,16 @@ export default DailyIngestion.make(
           const coordinator = yield* createOperatorPassCoordinator({
             storage,
             now: () => Clock.currentTimeMillis,
-            runPass: (pass, shouldDrain) =>
-              executeDuePass(
+            runPass: (pass, shouldDrain) => {
+              const urgiisTenantCode = pass.urgiisTenantCode ?? pass.urgiisRetry?.tenantCode;
+
+              return executeDuePass(
                 {
                   day: pass.day,
                   republish: pass.republish,
                   ...(pass.sources !== undefined ? { requestedSources: pass.sources } : undefined),
                   ...(pass.maxSources !== undefined ? { maxSources: pass.maxSources } : undefined),
-                  ...(pass.urgiisRetry !== undefined
-                    ? { urgiisTenantCode: pass.urgiisRetry.tenantCode }
-                    : undefined),
+                  ...(urgiisTenantCode !== undefined ? { urgiisTenantCode } : undefined),
                 },
                 shouldDrain,
               ).pipe(
@@ -2240,14 +2271,13 @@ export default DailyIngestion.make(
                   Effect.logInfo("Daily ingestion operator pass completed", {
                     passId: pass.passId,
                     republish: pass.republish,
-                    ...(pass.urgiisRetry !== undefined
-                      ? { urgiisTenantCode: pass.urgiisRetry.tenantCode }
-                      : undefined),
+                    ...(urgiisTenantCode !== undefined ? { urgiisTenantCode } : undefined),
                     ...result,
                   }),
                 ),
                 Effect.map(summarizePassResult),
-              ),
+              );
+            },
             canRetryUrgiisTenant: ({ day, tenantCode, runId }) =>
               canRetryUrgiisTenantFromDiagnostics({
                 bucket: handoffBucket,
@@ -2675,7 +2705,9 @@ export default DailyIngestion.make(
 
           const autoKeys = body.runners?.length
             ? parseAutonomousSources(body.runners.join(",")).filter((k) => autoEnrolled.includes(k))
-            : autoEnrolled.filter((k) => body.sources?.includes(sourceOfRunnerKey(k)));
+            : body.urgiisTenantCode !== undefined
+              ? autoEnrolled.filter((k) => k === `urgiis:${body.urgiisTenantCode}`)
+              : autoEnrolled.filter((k) => body.sources?.includes(sourceOfRunnerKey(k)));
 
           if (body.runners?.length && autoKeys.length === 0)
             return yield* jsonRes({ day: today, status: "not_enrolled", outcomes: [] }, 403);
