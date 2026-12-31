@@ -46,6 +46,7 @@
     "./platforms/json-rest": "./src/platforms/json-rest.ts",
     "./platforms/autorecycler-yards": "./src/platforms/autorecycler-yards.ts",
     "./platforms/autorecycler-protocol": "./src/platforms/autorecycler-protocol.ts",
+    "./platforms/yardconnect-pro": "./src/platforms/yardconnect-pro.ts",
     "./sources/alsauto": "./src/sources/alsauto.ts",
     "./sources/pickers": "./src/sources/pickers.ts",
     "./sources/bigd": "./src/sources/bigd.ts",
@@ -146,7 +147,8 @@
     "./sources/jacksused": "./src/sources/jacksused.ts",
     "./sources/tearapart": "./src/sources/tearapart.ts",
     "./sources/autorecycler": "./src/sources/autorecycler.ts",
-    "./sources/acepickapart": "./src/sources/acepickapart.ts"
+    "./sources/acepickapart": "./src/sources/acepickapart.ts",
+    "./sources/upullitne": "./src/sources/upullitne.ts"
   },
   "dependencies": {
     "@junkyard-index/inventory": "workspace:*",
