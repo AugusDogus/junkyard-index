@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
-import { compileEmailTemplates, splitExact } from "./compile.tsx";
+import { compileEmailTemplates, compileEmailTemplatesSource, splitExact } from "./compile.tsx";
 import * as compiled from "./compiled.ts";
 import { escapeHtml, safeHref, safeImageSrc } from "./escape.ts";
 import {
@@ -34,8 +35,7 @@ describe("React Email compiled templates", () => {
       factRowLast: [...compiled.factRowLastTemplate],
       warnCallout: [...compiled.warnCalloutTemplate],
       neutralCallout: [...compiled.neutralCalloutTemplate],
-      buttonLeft: [...compiled.buttonLeftTemplate],
-      buttonCenter: [...compiled.buttonCenterTemplate],
+      button: [...compiled.buttonTemplate],
       searchHeader: [...compiled.searchHeaderTemplate],
       vehicleCard: [...compiled.vehicleCardTemplate],
       vehiclePhoto: [...compiled.vehiclePhotoTemplate],
@@ -50,6 +50,34 @@ describe("React Email compiled templates", () => {
       inlineSubtleLink: [...compiled.inlineSubtleLinkTemplate],
       inlineStrong: [...compiled.inlineStrongTemplate],
     });
+  });
+
+  test("compiled.ts is byte-identical to recompiled output", async () => {
+    const expected = await compileEmailTemplatesSource();
+    const actual = readFileSync(new URL("./compiled.ts", import.meta.url), "utf8");
+
+    expect(actual).toBe(expected);
+  });
+
+  test("primaryButtonBlock renders centered markup for webmail and Outlook while body stays left-aligned", () => {
+    const buttonHtml = primaryButtonBlock(
+      "View request",
+      "https://junkyardindex.com/bounties?bounty=1",
+    ).html;
+
+    expect(buttonHtml).toContain('align="center"');
+    expect(buttonHtml).toContain("text-align:center");
+    expect(buttonHtml).toContain("margin:0 auto");
+    expect(buttonHtml).toContain("<!--[if mso]>");
+    expect(buttonHtml).toContain('class="ji-btn"');
+    expect(buttonHtml).not.toContain("text-align:left");
+
+    const paragraphHtml = paragraphBlock([textSegment("Left-aligned body copy.")]).html;
+    expect(paragraphHtml).not.toContain("text-align:center");
+
+    const factsHtml = factsBlock([{ label: "Part", value: "Headlight" }]).html;
+    expect(factsHtml).toContain('class="ji-muted ji-fact-label"');
+    expect(factsHtml).not.toContain("text-align:center");
   });
 
   test("splitExact rejects missing, repeated, and out-of-order sentinels", () => {
