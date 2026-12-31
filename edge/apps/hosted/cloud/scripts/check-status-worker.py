@@ -125,7 +125,7 @@ with tempfile.TemporaryDirectory(prefix="jyi-cutover-status-worker-") as directo
             assert unlisted["status"] == "degraded" and not unlisted["yardPages"]["filterListsReadable"], unlisted
             lists.with_suffix(".gone").rename(lists)
             assert status("/api/status/unknown-fixture", 404)["error"] == "Unknown ingestion source."
-            assert status("/api/status/upullitne", 503)["retired"]
+            assert status("/api/status/brandywine", 503)["retired"]
             assert status("/api/status/search", 200)["mode"] == "atomic"
             assert status("/api/status/alerts", 200)["status"] == "healthy"
             sql("UPDATE alerts.search_alert_check SET status='running',completed_at=NULL WHERE id='check';")

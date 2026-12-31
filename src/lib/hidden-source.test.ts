@@ -24,8 +24,9 @@ describe("HiddenSources", () => {
 
   test("unlisted sources are the hidden and retired ones", () => {
     expect(HiddenSources.unlisted(meeks)).toEqual(
-      expect.arrayContaining(["meeks", "upullitne", "brandywine"]),
+      expect.arrayContaining(["meeks", "brandywine"]),
     );
+    expect(HiddenSources.unlisted(meeks)).not.toContain("upullitne");
     expect(HiddenSources.unlisted(HiddenSources.none)).not.toContain("meeks");
   });
 

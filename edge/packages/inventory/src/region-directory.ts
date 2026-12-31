@@ -60,7 +60,7 @@ export function regionPages(
           Boolean(hiddenYardKeys?.has(YardFreshness.yardKey(row.source, row.locationCode)))
         : directory.hidden.has(row.source);
 
-    if (yardHidden || row.source === "brandywine" || row.source === "upullitne") continue;
+    if (yardHidden || row.source === "brandywine") continue;
 
     if (arrivedThisWeek(row, capture.capturedAt))
       counts.set(row.state, (counts.get(row.state) ?? 0) + row.count);

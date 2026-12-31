@@ -25,7 +25,7 @@ const verify = Effect.gen(function* () {
       yield* storeSourcePause(now, initial);
       assert.deepEqual(yield* readPausedSources(now), new Set(["alshned", "michigantruck"]));
 
-      for (const source of ["alshned", "michigantruck", "upullitne"] as const)
+      for (const source of ["alshned", "michigantruck", "brandywine"] as const)
         assert.ok(Result.isFailure(yield* Effect.result(requireRunnableSource(source, now))));
 
       yield* requireRunnableSource("pyp", now);
@@ -81,7 +81,7 @@ const verify = Effect.gen(function* () {
       assert.ok(
         Result.isFailure(
           yield* Effect.result(
-            changeSourcePauseAuthority(now, { kind: "set", source: "upullitne", paused: true }),
+            changeSourcePauseAuthority(now, { kind: "set", source: "brandywine", paused: true }),
           ),
         ),
       );

@@ -127,7 +127,8 @@ test("an empty or entirely paused wave cannot complete an ingestion pass", () =>
   const params = { days: [], pausedSources: new Set(["army"]) };
   expect(passComplete({ ...params, enabledSources: [] })).toBe(false);
   expect(passComplete({ ...params, enabledSources: ["army"] })).toBe(false);
-  expect(parseEnabledSources("upullitne,brandywine")).toEqual([]);
+  expect(parseEnabledSources("brandywine")).toEqual([]);
+  expect(parseEnabledSources("upullitne,brandywine")).toEqual(["upullitne"]);
 });
 
 test("an unresolved start remains held within the takeover window, becomes due after takeover, and explicit holdOpen stays held", () => {

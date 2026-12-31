@@ -88,12 +88,7 @@ function filterLists(
   },
 ): typeof FilterLists.Type {
   // Omit retired, temporarily hidden, and not-yet-activated sources from paid filter options.
-  const unlisted = new Set<string>([
-    ...hidden.hiddenSources,
-    "upullitne",
-    "brandywine",
-    "thoroldauto",
-  ]);
+  const unlisted = new Set<string>([...hidden.hiddenSources, "brandywine", "thoroldauto"]);
 
   const yardKey = ({ source, code }: YardId) => JSON.stringify([source, code]);
   const hiddenYards = new Set(hidden.hiddenYards.map(yardKey));

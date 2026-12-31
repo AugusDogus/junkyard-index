@@ -57,6 +57,7 @@ import { createSourceCensus } from "../migrations/source-census.ts";
 import { createSourcePause } from "../migrations/source-pause.ts";
 import { createVehicleObservation } from "../migrations/vehicle-observation.ts";
 import { seedPaulthinCensusBaseline } from "../migrations/paulthin-census-baseline.ts";
+import { seedUpullitneCensusBaseline } from "../migrations/upullitne-census-baseline.ts";
 import { createYardPageContexts } from "../migrations/yard-page-context.ts";
 import { seedSourceCensusBaseline } from "../publication/baseline.ts";
 import type { CensusVehicle, CensusYard } from "../publication/contracts.ts";
@@ -360,6 +361,7 @@ const EngineFetchPayloadJson = Schema.fromJsonString(
     transport: Schema.String,
     sessionId: Schema.optionalKey(Schema.String),
     url: Schema.String,
+    body: Schema.optionalKey(Schema.String),
     headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
     maxBodyBytes: Schema.optionalKey(Schema.Int),
     followRedirects: Schema.optionalKey(Schema.Boolean),
@@ -376,9 +378,9 @@ const ChunkSourcePayloadJson = Schema.fromJsonString(
 );
 
 describe("UNIFIED_ENGINE_LIVE_SOURCES routing allowlist", () => {
-  test("enables all 77 verified HTTP and proxy cutover sources (including acepickapart, paulthin, and the dormant owner-paused alsauto) while keeping held-back proxy and Category B sources on legacy", () => {
-    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(77);
-    expect(new Set(UNIFIED_ENGINE_LIVE_SOURCES).size).toBe(77);
+  test("enables all 78 verified HTTP and proxy cutover sources (including acepickapart, paulthin, upullitne, and the dormant owner-paused alsauto) while keeping held-back proxy and Category B sources on legacy", () => {
+    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(78);
+    expect(new Set(UNIFIED_ENGINE_LIVE_SOURCES).size).toBe(78);
 
     const httpCount = UNIFIED_ENGINE_LIVE_SOURCES.filter(
       (s) => getUnifiedEngineSource(s)?.transport === "http",
@@ -388,12 +390,14 @@ describe("UNIFIED_ENGINE_LIVE_SOURCES routing allowlist", () => {
       (s) => getUnifiedEngineSource(s)?.transport === "proxy",
     ).length;
 
-    expect(httpCount).toBe(66);
+    expect(httpCount).toBe(67);
     expect(proxyCount).toBe(11);
     expect(isUnifiedEngineLiveSource("acepickapart")).toBe(true);
     expect(getUnifiedEngineSource("acepickapart")?.transport).toBe("http");
     expect(isUnifiedEngineLiveSource("paulthin")).toBe(true);
     expect(getUnifiedEngineSource("paulthin")?.transport).toBe("http");
+    expect(isUnifiedEngineLiveSource("upullitne")).toBe(true);
+    expect(getUnifiedEngineSource("upullitne")?.transport).toBe("http");
     expect(isUnifiedEngineLiveSource("alsauto")).toBe(true);
     expect(getUnifiedEngineSource("alsauto")?.transport).toBe("proxy");
 
@@ -6296,7 +6300,7 @@ describe("EnginePhotoMirror R2 host wiring", () => {
     expect(isUnifiedEngineLiveSource("chesterfield")).toBe(false);
     expect(isUnifiedEngineLiveSource("utpap")).toBe(false);
     expect(isUnifiedEngineLiveSource("vinplus")).toBe(false);
-    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(77);
+    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(78);
 
     const MIRROR_ORIGIN = "https://junkyardindex.com";
     const MIRROR_TOKEN = "jacksused-test-token";
@@ -6493,4 +6497,338 @@ describe("EnginePhotoMirror R2 host wiring", () => {
       }).pipe(Effect.provide(PgliteClient.layer({}))),
     );
   });
+
+  test("upullitne seeds via migration 83, runs pure-HTTP /engine/fetch + R2 photo mirroring through runDuePass without touching legacy TAP or leaking yardsmartapp URLs", async () => {
+    const SEARCH_URL = "https://upullitne.com/search-inventory/";
+    const AJAX_URL = "https://upullitne.com/wp-admin/admin-ajax.php";
+    const MIRROR_ORIGIN = "https://junkyardindex.com";
+    const MIRROR_TOKEN = "upullitne-test-token";
+    const NONCE = "abcdef1234";
+    const SIG = "f".repeat(40);
+    const month = formatUtcMonth(NOW_MS);
+    const sampleJpeg = makeSampleJpeg(0x77);
+    const sampleHash = createHash("sha256").update(sampleJpeg).digest("hex");
+    const donorR2 = makeMockDonorPhotoBucket();
+
+    const blobPayload = Buffer.from(
+      JSON.stringify({
+        _rails: {
+          message: "upullitne-des-moines-0",
+          exp: "2027-01-01T00:00:00.000Z",
+          pur: "blob_id",
+        },
+      }),
+      "utf8",
+    ).toString("base64");
+
+    const variationPayload = Buffer.from(
+      JSON.stringify({ _rails: { message: "thumb", exp: null, pur: "variation" } }),
+      "utf8",
+    ).toString("base64");
+
+    const signedYardSmartUrl = `https://api.yardsmartapp.com/rails/active_storage/representations/redirect/${blobPayload}--${SIG}/${variationPayload}--${SIG}/image.jpg`;
+
+    const makes = [
+      "Acura",
+      "Audi",
+      "BMW",
+      "Buick",
+      "Cadillac",
+      "Chevrolet",
+      "Chrysler",
+      "Dodge",
+      "Ford",
+      "GMC",
+      "Honda",
+      "Hyundai",
+      "Jeep",
+      "Kia",
+      "Nissan",
+      "Toyota",
+    ];
+
+    const bootstrapHtml = `<!doctype html><html><head><script>var yardconnectPublic = ${JSON.stringify(
+      {
+        ajax_url: AJAX_URL,
+        nonce: NONCE,
+      },
+    )};</script></head><body>
+      <select name="location">
+        <option value="">All Locations</option>
+        <option value="Des Moines">Des Moines</option>
+        <option value="Lincoln">Lincoln</option>
+        <option value="North">Omaha North</option>
+        <option value="South">Omaha South</option>
+      </select>
+      <select name="make">
+        <option value="">Select Make</option>
+        ${makes.map((m) => `<option value="${m}">${m}</option>`).join("")}
+      </select>
+    </body></html>`;
+
+    const yardSpecs = [
+      { param: "Lincoln", label: "Lincoln", code: "LINCOLN", count: 275, stockBase: 100000 },
+      { param: "North", label: "Omaha North", code: "OMAHA NORTH", count: 225, stockBase: 200000 },
+      { param: "South", label: "Omaha South", code: "OMAHA SOUTH", count: 275, stockBase: 300000 },
+      {
+        param: "Des Moines",
+        label: "Des Moines",
+        code: "DES MOINES",
+        count: 205,
+        stockBase: 400000,
+      },
+    ] as const;
+
+    const makeYardAjaxHtml = (spec: (typeof yardSpecs)[number]): string => {
+      const rows: string[] = [];
+      const cards: string[] = [];
+
+      for (let i = 0; i < spec.count; i += 1) {
+        const stock = String(spec.stockBase + i).padStart(12, "0");
+        const hasPhoto = spec.code === "DES MOINES" && i === 0;
+        const year = 2010 + (i % 10);
+        const make = "Honda";
+        const model = "Civic";
+        const rowName = `YARD ${100 + (i % 20)}`;
+
+        const thumb = hasPhoto
+          ? `<span class="thumbnail-wrapper"><svg class="vehicle-thumbnail-icon" data-stock-number="${stock}" data-full="${signedYardSmartUrl}"></svg></span>`
+          : `<span class="thumbnail-wrapper"><svg class="vehicle-thumbnail-icon" data-stock-number="${stock}"></svg></span>`;
+
+        rows.push(
+          `<tr><td class="thumbnail">${thumb}</td><td>${spec.label}</td><td>${make}</td><td>${model}</td><td>${year}</td><td>SILVER</td><td>Sedan</td><td>1.8L 4cyl</td><td>${rowName}</td><td>12/30/26</td></tr>`,
+        );
+
+        if (i < 24) {
+          cards.push(
+            `<div class="yardconnect-vehicle-card"><div class="yardconnect-vehicle-card-img" data-stock-number="${stock}"></div><div class="yardconnect-vehicle-info"><h3 class="yardconnect-card-title">${year} ${make} ${model}</h3><p class="yardconnect-card-details"><strong>Location:</strong> ${spec.label}</p><p class="yardconnect-card-details"><strong>Yard Row:</strong> ${rowName}</p></div></div>`,
+          );
+        }
+      }
+
+      return `<div class="yardconnect-vehicles-wrapper"><div class="yardconnect-vehicles-table-view"><table class="yardconnect-vehicles-table"><thead><tr><th class="thumbnail">Image</th><th>Location</th><th>Make</th><th>Model</th><th>Year</th><th>Color</th><th>Body Style</th><th>Engine</th><th>Yard Row</th><th>Date Set</th></tr></thead><tbody>${rows.join("")}</tbody></table></div><div class="yardconnect-vehicles-grid-view"><div class="yardconnect-vehicles-grid">${cards.join("")}</div></div></div>`;
+    };
+
+    const htmlByLocation = new Map<string, string>(
+      yardSpecs.map((spec) => [spec.param, makeYardAjaxHtml(spec)]),
+    );
+
+    const httpFetchUrls: string[] = [];
+    const containerCalls: string[] = [];
+    const legacyCalls: string[] = [];
+    let photoDownloads = 0;
+    const r2 = createMemoryR2Bucket();
+    const db = PgliteClient.layer({});
+
+    const configLayer = ConfigProvider.layer(
+      ConfigProvider.fromUnknown({
+        INGESTION_CONTAINER_SECRET: "test-secret",
+        INGESTION_ENABLED_SOURCES: "upullitne",
+        DONOR_PHOTO_MIRROR_URL: MIRROR_ORIGIN,
+        DONOR_PHOTO_MIRROR_TOKEN: MIRROR_TOKEN,
+        NEXT_PUBLIC_APP_URL: MIRROR_ORIGIN,
+      }),
+    );
+
+    const runPass = (dbLayer: Layer.Layer<SqlClient.SqlClient>, day: typeof IngestionDay.Type) =>
+      runDuePass(
+        { day, requestedSources: ["upullitne"], republish: false },
+        dbLayer,
+        () => {
+          legacyCalls.push("http");
+
+          return Effect.succeed({ status: 500, text: "upullitne must not use legacy TAP http" });
+        },
+        () => {
+          legacyCalls.push("container");
+
+          return Effect.succeed({ status: 500, text: "upullitne must not use legacy container" });
+        },
+        () => Effect.void,
+        () => Effect.void,
+        () => Effect.void,
+        () => Effect.succeed(true),
+        () => Effect.succeed({ status: "missing" as const }),
+        (source) => createSourceProgressStore(r2.bucket, source),
+        { load: () => Effect.succeed({ status: "missing" as const }), save: () => Effect.void },
+        {
+          load: () => Effect.succeed({ status: "missing" as const }),
+          merge: () => Effect.void,
+          reserve: () => Effect.void,
+        },
+        { load: () => Effect.succeed([]), merge: () => Effect.void },
+        { load: () => Effect.succeed({ status: "missing" as const }), merge: () => Effect.void },
+        { load: () => Effect.succeed({}), save: () => Effect.void },
+        () => Effect.succeed({}),
+        () => Effect.void,
+        () => Effect.succeed(false),
+        {
+          saveCensus: publishSourceCensus,
+          engineBucket: r2.bucket,
+          photoMirrorFetch: async (input, init) => {
+            const url = input instanceof URL ? input.href : input;
+            const parsed = new URL(url);
+
+            if (
+              parsed.origin === MIRROR_ORIGIN &&
+              parsed.pathname.startsWith(storeMirroredPhotoPath)
+            ) {
+              const headers = new Headers(init?.headers);
+
+              if (headers.get("authorization") !== `Bearer ${MIRROR_TOKEN}`) {
+                return new Response(null, { status: 404 });
+              }
+
+              const rawBody =
+                init?.body instanceof Uint8Array ? new Uint8Array(init.body) : new Uint8Array(0);
+
+              const webReq = new Request(url, {
+                method: init?.method ?? "PUT",
+                headers,
+                body: rawBody,
+              });
+
+              const response = await Effect.runPromise(
+                storeMirroredPhoto(parsed.pathname, donorR2.writer).pipe(
+                  Effect.provideService(
+                    HttpServerRequest.HttpServerRequest,
+                    HttpServerRequest.fromWeb(webReq),
+                  ),
+                ),
+              );
+
+              return new Response(null, { status: response.status });
+            }
+
+            return new Response("not found", { status: 404 });
+          },
+          callContainerHealth: (slotName) => {
+            containerCalls.push(`health:${slotName}`);
+
+            return Effect.succeed({ status: 500, text: "upullitne must not warm container" });
+          },
+          callContainerEngineFetch: (slotName) => {
+            containerCalls.push(`fetch:${slotName}`);
+
+            return Effect.succeed({ status: 500, text: "upullitne must not use container" });
+          },
+          callHttpWorkerEngineFetch: (body) => {
+            const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+            httpFetchUrls.push(req.url);
+
+            if (req.url === signedYardSmartUrl) {
+              photoDownloads += 1;
+
+              return Effect.succeed({
+                status: 200,
+                text: JSON.stringify({
+                  ok: true,
+                  status: 200,
+                  finalUrl: "https://s3.amazonaws.com/yardsmart/des-moines-0.jpg",
+                  headers: { "content-type": "image/jpeg" },
+                  setCookies: [],
+                  body: Buffer.from(sampleJpeg).toString("base64"),
+                  bodyEncoding: "base64",
+                  bytes: sampleJpeg.byteLength,
+                }),
+              });
+            }
+
+            if (req.url === SEARCH_URL) {
+              return Effect.succeed({
+                status: 200,
+                text: JSON.stringify({
+                  ok: true,
+                  status: 200,
+                  finalUrl: SEARCH_URL,
+                  headers: { "content-type": "text/html; charset=utf-8" },
+                  setCookies: [],
+                  body: bootstrapHtml,
+                  bodyEncoding: "utf8",
+                  bytes: Buffer.byteLength(bootstrapHtml),
+                }),
+              });
+            }
+
+            const params = new URLSearchParams(req.body ?? "");
+            const loc = params.get("location") ?? "";
+            const html = htmlByLocation.get(loc) ?? "";
+
+            return Effect.succeed({
+              status: 200,
+              text: JSON.stringify({
+                ok: true,
+                status: 200,
+                finalUrl: AJAX_URL,
+                headers: { "content-type": "text/html; charset=utf-8" },
+                setCookies: [],
+                body: html,
+                bodyEncoding: "utf8",
+                bytes: Buffer.byteLength(html),
+              }),
+            });
+          },
+        },
+      );
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedUpullitneCensusBaseline;
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        const firstPass = yield* runPass(dbLayer, DAY);
+        const secondPass = yield* runPass(dbLayer, DAY);
+
+        const [countRow] = yield* sql<{ readonly total: number; readonly leaked: number }>`
+          SELECT
+            count(*)::int AS total,
+            count(*) FILTER (WHERE image_url LIKE '%yardsmartapp.com%')::int AS leaked
+          FROM inventory.vehicle
+          WHERE source = 'upullitne' AND missing_since_at IS NULL`;
+
+        const [photoRow] = yield* sql<{
+          readonly vin: string;
+          readonly image_url: string | null;
+        }>`
+          SELECT vin, image_url FROM inventory.vehicle
+          WHERE source = 'upullitne' AND location_code = 'DES MOINES' AND stock_number = '000000400000'`;
+
+        return {
+          firstPass,
+          secondPass,
+          total: countRow?.total ?? 0,
+          leaked: countRow?.leaked ?? 0,
+          photoRow,
+          r2Keys: r2.keys(),
+        };
+      }).pipe(Effect.provide(Layer.mergeAll(db, configLayer))),
+    );
+
+    const firstOutcome = result.firstPass.outcomes.find((o) => o.source === "upullitne");
+    expect(firstOutcome?.status).toBe("published");
+    expect(firstOutcome?.accepted).toBe(980);
+    expect(result.secondPass.dueCount).toBe(0);
+    expect(result.secondPass.outcomes).toEqual([]);
+    expect(result.total).toBe(980);
+    expect(result.leaked).toBe(0);
+    expect(result.photoRow).toEqual({
+      vin: "~nv1:upullitne:DES%20MOINES:000000400000:g1",
+      image_url: `${MIRROR_ORIGIN}/api/inventory-photos/m/${month}/${sampleHash}`,
+    });
+    expect(photoDownloads).toBe(1);
+    expect(donorR2.keys()).toEqual([`mirrored-photos/${month}/${sampleHash}`]);
+    expect(result.r2Keys.filter((k) => k.startsWith(`engine-parts/${DAY}/upullitne/`))).toEqual([]);
+    expect(legacyCalls).toEqual([]);
+    expect(containerCalls).toEqual([]);
+    expect(httpFetchUrls).toEqual([
+      SEARCH_URL,
+      AJAX_URL,
+      AJAX_URL,
+      AJAX_URL,
+      AJAX_URL,
+      signedYardSmartUrl,
+    ]);
+  }, 30_000);
 });

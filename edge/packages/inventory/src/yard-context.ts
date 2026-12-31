@@ -131,11 +131,7 @@ function contexts(inputs: readonly (typeof YardContextInput.Type)[], facts: Dire
   );
 
   const permitted = inputs.flatMap((row) =>
-    row.source !== "upullitne" &&
-    row.source !== "brandywine" &&
-    !facts.ownerHidden.includes(row.source)
-      ? [details(row)]
-      : [],
+    row.source !== "brandywine" && !facts.ownerHidden.includes(row.source) ? [details(row)] : [],
   );
 
   const listed = permitted.filter((y) => y.departedAt === null && !isYardHidden(y.source, y.code));

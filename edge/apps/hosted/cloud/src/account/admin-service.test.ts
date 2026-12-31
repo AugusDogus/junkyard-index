@@ -377,7 +377,7 @@ describe("admin source pause", () => {
       "native",
       Effect.gen(function* () {
         const unknown = yield* setSourcePause("not-a-yard", true);
-        const retired = yield* setSourcePause("upullitne", true);
+        const retired = yield* setSourcePause("brandywine", true);
 
         return { unknown, retired, paused: yield* readPausedSources(Date.now()) };
       }),

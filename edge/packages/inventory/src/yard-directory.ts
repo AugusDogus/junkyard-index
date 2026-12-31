@@ -75,9 +75,7 @@ export function yardDirectory(capture: typeof YardDirectoryCapture.Type) {
   );
 
   const yards = capture.yards.flatMap((yard) =>
-    !visibility.isYardHidden(yard.source, yard.code) &&
-    yard.source !== "brandywine" &&
-    yard.source !== "upullitne"
+    !visibility.isYardHidden(yard.source, yard.code) && yard.source !== "brandywine"
       ? [resolveDirectoryYard(yard)]
       : [],
   );

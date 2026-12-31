@@ -96,10 +96,7 @@ function routedYards(
   const yards = capture.yards.map(resolveDirectoryYard);
 
   const permitted = yards.filter(
-    (yard) =>
-      yard.source !== "upullitne" &&
-      yard.source !== "brandywine" &&
-      !capture.ownerHidden.includes(yard.source),
+    (yard) => yard.source !== "brandywine" && !capture.ownerHidden.includes(yard.source),
   );
 
   const listed = permitted.filter(

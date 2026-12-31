@@ -117,7 +117,7 @@ export const readSiteDirectory = Effect.fnUntraced(function* (now: number) {
     yield* sql`SELECT jsonb_build_object('capturedAt', m.captured_at, 'makes', c.make_catalog->'history',
         'models', m.routes->'retired') AS retired,
       greatest(c.last_published_at, (SELECT max(committed_at) FROM inventory.crawl_publication
-        WHERE source NOT IN ('upullitne', 'brandywine')))::float8 AS "carsPublishedAt"
+        WHERE source <> 'brandywine'))::float8 AS "carsPublishedAt"
       FROM inventory.car_sitemap c JOIN inventory.model_publication m USING (singleton)`,
   );
 

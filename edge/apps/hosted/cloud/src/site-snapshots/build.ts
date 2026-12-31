@@ -51,8 +51,7 @@ function visibleYards(directory: SiteDirectory, now: number) {
   return {
     hiddenYardKeys: visibility.hiddenYardKeys,
     yards: directory.yards.filter(
-      ({ source, code }) =>
-        !visibility.isYardHidden(source, code) && source !== "upullitne" && source !== "brandywine",
+      ({ source, code }) => !visibility.isYardHidden(source, code) && source !== "brandywine",
     ),
   };
 }
