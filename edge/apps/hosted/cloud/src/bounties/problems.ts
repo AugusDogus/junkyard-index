@@ -128,7 +128,7 @@ const notifyProblem = Effect.fnUntraced(function* (
   ];
 
   if (problem.details !== null) {
-    blocks.push(neutralCalloutBlock(problem.details, { label: "Details", preWrap: true }));
+    blocks.push(neutralCalloutBlock(problem.details, { label: "Details" }));
   }
 
   if (problem.source === "dispute") {

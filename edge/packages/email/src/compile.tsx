@@ -1,4 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { render } from "@react-email/render";
 import type { ReactElement } from "react";
 import {
@@ -40,19 +42,31 @@ async function renderFragment(element: ReactElement, keepDoctype = false): Promi
   return html;
 }
 
-function splitExact(source: string, markers: readonly string[], name: string): readonly string[] {
+export function splitExact(
+  source: string,
+  markers: readonly string[],
+  name: string,
+): readonly string[] {
   const parts: string[] = [];
   let cursor = 0;
 
   for (const marker of markers) {
-    const index = source.indexOf(marker, cursor);
+    const firstIndex = source.indexOf(marker);
 
-    if (index === -1) {
+    if (firstIndex === -1) {
       throw new Error(`Missing sentinel ${marker} while compiling ${name}.`);
     }
 
-    parts.push(source.slice(cursor, index));
-    cursor = index + marker.length;
+    if (source.indexOf(marker, firstIndex + marker.length) !== -1) {
+      throw new Error(`Repeated sentinel ${marker} while compiling ${name}.`);
+    }
+
+    if (firstIndex < cursor) {
+      throw new Error(`Out-of-order sentinel ${marker} while compiling ${name}.`);
+    }
+
+    parts.push(source.slice(cursor, firstIndex));
+    cursor = firstIndex + marker.length;
   }
 
   parts.push(source.slice(cursor));
@@ -75,12 +89,6 @@ export async function compileEmailTemplates() {
     await renderFragment(<ParagraphPrimitive />),
     [SENTINEL.content],
     "ParagraphPrimitive",
-  );
-
-  const paragraphLast = splitExact(
-    await renderFragment(<ParagraphPrimitive last />),
-    [SENTINEL.content],
-    "ParagraphPrimitive(last)",
   );
 
   const mutedLeft = splitExact(
@@ -145,20 +153,8 @@ export async function compileEmailTemplates() {
 
   const neutralCallout = splitExact(
     await renderFragment(<NeutralCalloutPrimitive />),
-    [SENTINEL.content],
-    "NeutralCalloutPrimitive",
-  );
-
-  const neutralPreCallout = splitExact(
-    await renderFragment(<NeutralCalloutPrimitive preWrap />),
-    [SENTINEL.content],
-    "NeutralCalloutPrimitive(preWrap)",
-  );
-
-  const neutralLabeledPreCallout = splitExact(
-    await renderFragment(<NeutralCalloutPrimitive hasLabel preWrap />),
     [SENTINEL.label, SENTINEL.content],
-    "NeutralCalloutPrimitive(hasLabel,preWrap)",
+    "NeutralCalloutPrimitive",
   );
 
   const buttonLeft = splitExact(
@@ -250,7 +246,6 @@ export async function compileEmailTemplates() {
   return {
     shell,
     paragraph,
-    paragraphLast,
     mutedLeft,
     mutedCenter,
     mutedCenterItalic,
@@ -262,8 +257,6 @@ export async function compileEmailTemplates() {
     factRowLast,
     warnCallout,
     neutralCallout,
-    neutralPreCallout,
-    neutralLabeledPreCallout,
     buttonLeft,
     buttonCenter,
     searchHeader,
@@ -282,39 +275,42 @@ export async function compileEmailTemplates() {
   };
 }
 
+function formatTupleExport(name: string, parts: readonly string[]): string {
+  const lines = parts.map((part) => `  ${lit(part)},`);
+
+  return `export const ${name} = [\n${lines.join("\n")}\n] as const;`;
+}
+
 function serializeTemplates(templates: Awaited<ReturnType<typeof compileEmailTemplates>>): string {
   const entries = [
-    `export const shellTemplate = [${templates.shell.map(lit).join(", ")}] as const;`,
-    `export const paragraphTemplate = [${templates.paragraph.map(lit).join(", ")}] as const;`,
-    `export const paragraphLastTemplate = [${templates.paragraphLast.map(lit).join(", ")}] as const;`,
-    `export const mutedLeftTemplate = [${templates.mutedLeft.map(lit).join(", ")}] as const;`,
-    `export const mutedCenterTemplate = [${templates.mutedCenter.map(lit).join(", ")}] as const;`,
-    `export const mutedCenterItalicTemplate = [${templates.mutedCenterItalic.map(lit).join(", ")}] as const;`,
-    `export const footerTemplate = [${templates.footer.map(lit).join(", ")}] as const;`,
-    `export const footerSpacedTemplate = [${templates.footerSpaced.map(lit).join(", ")}] as const;`,
-    `export const footerBreakAllTemplate = [${templates.footerBreakAll.map(lit).join(", ")}] as const;`,
-    `export const factsBoxTemplate = [${templates.factsBox.map(lit).join(", ")}] as const;`,
-    `export const factRowTemplate = [${templates.factRow.map(lit).join(", ")}] as const;`,
-    `export const factRowLastTemplate = [${templates.factRowLast.map(lit).join(", ")}] as const;`,
-    `export const warnCalloutTemplate = [${templates.warnCallout.map(lit).join(", ")}] as const;`,
-    `export const neutralCalloutTemplate = [${templates.neutralCallout.map(lit).join(", ")}] as const;`,
-    `export const neutralPreCalloutTemplate = [${templates.neutralPreCallout.map(lit).join(", ")}] as const;`,
-    `export const neutralLabeledPreCalloutTemplate = [${templates.neutralLabeledPreCallout.map(lit).join(", ")}] as const;`,
-    `export const buttonLeftTemplate = [${templates.buttonLeft.map(lit).join(", ")}] as const;`,
-    `export const buttonCenterTemplate = [${templates.buttonCenter.map(lit).join(", ")}] as const;`,
-    `export const searchHeaderTemplate = [${templates.searchHeader.map(lit).join(", ")}] as const;`,
-    `export const vehicleCardTemplate = [${templates.vehicleCard.map(lit).join(", ")}] as const;`,
-    `export const vehiclePhotoTemplate = [${templates.vehiclePhoto.map(lit).join(", ")}] as const;`,
-    `export const vehiclePhotoFallbackTemplate = ${lit(templates.vehiclePhotoFallback)};`,
-    `export const vehicleTitleTemplate = [${templates.vehicleTitle.map(lit).join(", ")}] as const;`,
-    `export const vehicleYardTemplate = [${templates.vehicleYard.map(lit).join(", ")}] as const;`,
-    `export const vehicleMetaTemplate = [${templates.vehicleMeta.map(lit).join(", ")}] as const;`,
-    `export const vehicleMetaSpacedTemplate = [${templates.vehicleMetaSpaced.map(lit).join(", ")}] as const;`,
-    `export const vehicleCodeLineTemplate = [${templates.vehicleCodeLine.map(lit).join(", ")}] as const;`,
-    `export const vehicleActionLinkTemplate = [${templates.vehicleActionLink.map(lit).join(", ")}] as const;`,
-    `export const inlineLinkTemplate = [${templates.inlineLink.map(lit).join(", ")}] as const;`,
-    `export const inlineSubtleLinkTemplate = [${templates.inlineSubtleLink.map(lit).join(", ")}] as const;`,
-    `export const inlineStrongTemplate = [${templates.inlineStrong.map(lit).join(", ")}] as const;`,
+    formatTupleExport("shellTemplate", templates.shell),
+    formatTupleExport("paragraphTemplate", templates.paragraph),
+    formatTupleExport("mutedLeftTemplate", templates.mutedLeft),
+    formatTupleExport("mutedCenterTemplate", templates.mutedCenter),
+    formatTupleExport("mutedCenterItalicTemplate", templates.mutedCenterItalic),
+    formatTupleExport("footerTemplate", templates.footer),
+    formatTupleExport("footerSpacedTemplate", templates.footerSpaced),
+    formatTupleExport("footerBreakAllTemplate", templates.footerBreakAll),
+    formatTupleExport("factsBoxTemplate", templates.factsBox),
+    formatTupleExport("factRowTemplate", templates.factRow),
+    formatTupleExport("factRowLastTemplate", templates.factRowLast),
+    formatTupleExport("warnCalloutTemplate", templates.warnCallout),
+    formatTupleExport("neutralCalloutTemplate", templates.neutralCallout),
+    formatTupleExport("buttonLeftTemplate", templates.buttonLeft),
+    formatTupleExport("buttonCenterTemplate", templates.buttonCenter),
+    formatTupleExport("searchHeaderTemplate", templates.searchHeader),
+    formatTupleExport("vehicleCardTemplate", templates.vehicleCard),
+    formatTupleExport("vehiclePhotoTemplate", templates.vehiclePhoto),
+    `export const vehiclePhotoFallbackTemplate =\n  ${lit(templates.vehiclePhotoFallback)};`,
+    formatTupleExport("vehicleTitleTemplate", templates.vehicleTitle),
+    formatTupleExport("vehicleYardTemplate", templates.vehicleYard),
+    formatTupleExport("vehicleMetaTemplate", templates.vehicleMeta),
+    formatTupleExport("vehicleMetaSpacedTemplate", templates.vehicleMetaSpaced),
+    formatTupleExport("vehicleCodeLineTemplate", templates.vehicleCodeLine),
+    formatTupleExport("vehicleActionLinkTemplate", templates.vehicleActionLink),
+    formatTupleExport("inlineLinkTemplate", templates.inlineLink),
+    formatTupleExport("inlineSubtleLinkTemplate", templates.inlineSubtleLink),
+    formatTupleExport("inlineStrongTemplate", templates.inlineStrong),
   ];
 
   return [
@@ -329,7 +325,15 @@ function serializeTemplates(templates: Awaited<ReturnType<typeof compileEmailTem
 if (import.meta.main) {
   const templates = await compileEmailTemplates();
   const source = serializeTemplates(templates);
-  const outputPath = new URL("./compiled.ts", import.meta.url);
+  const outputPath = fileURLToPath(new URL("./compiled.ts", import.meta.url));
   writeFileSync(outputPath, source, "utf8");
-  console.log(`Compiled React Email primitives -> ${outputPath.pathname} (${source.length} bytes)`);
+
+  const oxfmtPath = fileURLToPath(new URL("../../../node_modules/.bin/oxfmt", import.meta.url));
+  const formatted = spawnSync(oxfmtPath, [outputPath], { stdio: "inherit" });
+
+  if (formatted.status !== 0) {
+    throw new Error(`Failed to format ${outputPath} with oxfmt (exit ${formatted.status ?? 1}).`);
+  }
+
+  console.log(`Compiled React Email primitives -> ${outputPath} (${source.length} bytes)`);
 }

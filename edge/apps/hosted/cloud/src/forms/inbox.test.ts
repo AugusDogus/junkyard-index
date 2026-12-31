@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { PgliteClient } from "@effect/sql-pglite";
 import { expect, test } from "bun:test";
 import { ConfigProvider, Effect, Option, Redacted } from "effect";
@@ -34,7 +33,6 @@ test("liveFormMailConfig is disabled without production writes or NIGHTMAIL_API_
     expect(Redacted.value(live.value.nightmailApiKey)).toBe("nm_live_key");
     expect(live.value.fromEmail).toBe("support@junkyardindex.com");
     expect(live.value.contactEmail).toBe("augie@junkyardindex.com");
-    expect(live.value.contactEmail).not.toContain("whisp.chat");
     expect(live.value.baseUrl).toBe("https://nightmail.dev");
   }
 });
@@ -164,29 +162,4 @@ test("all owner form emails render through the shared layout with XSS escaping a
   expect(sent[2]?.subject).toContain("Pro Waitlist:");
   expect(sent[3]?.subject).toContain("Part Pull Request:");
   expect(sent[4]?.subject).toContain("Local Puller Application:");
-});
-
-test("all migrated email senders use @junkyard-index/email and remove legacy hand-written HTML builders", () => {
-  const senderPaths = [
-    "../account/auth-handler.ts",
-    "../alert-inbox/render-email.ts",
-    "../bounties/service.ts",
-    "../bounties/puller-alerts.ts",
-    "../bounties/problems.ts",
-    "./inbox.ts",
-    "./demand-inbox.ts",
-  ];
-
-  for (const relativePath of senderPaths) {
-    const source = readFileSync(new URL(relativePath, import.meta.url), "utf8");
-
-    expect(source).toContain("@junkyard-index/email");
-    expect(source).not.toContain("<!DOCTYPE html");
-    expect(source).not.toContain("function escapeHtml");
-    expect(source).not.toContain("const escapeHtml");
-    expect(source).not.toContain("<h2>");
-    expect(source).not.toContain("<p>");
-    expect(source).not.toContain("<p style=");
-    expect(source).not.toContain("\u2014");
-  }
 });

@@ -133,7 +133,7 @@ export function EmailShellPrimitive() {
   );
 }
 
-export function ParagraphPrimitive({ last = false }: { readonly last?: boolean }) {
+export function ParagraphPrimitive() {
   return (
     <Text
       className="ji-text"
@@ -141,7 +141,7 @@ export function ParagraphPrimitive({ last = false }: { readonly last?: boolean }
         fontSize: "16px",
         lineHeight: "26px",
         color: "#262626",
-        margin: last ? "0" : "0 0 16px",
+        margin: "0 0 16px",
         wordBreak: "break-word",
       }}
     >
@@ -280,13 +280,7 @@ export function WarningCalloutPrimitive() {
   );
 }
 
-export function NeutralCalloutPrimitive({
-  hasLabel = false,
-  preWrap = false,
-}: {
-  readonly hasLabel?: boolean;
-  readonly preWrap?: boolean;
-}) {
+export function NeutralCalloutPrimitive() {
   return (
     <Section
       className="ji-surface"
@@ -298,22 +292,20 @@ export function NeutralCalloutPrimitive({
         margin: "0 0 20px",
       }}
     >
-      {hasLabel ? (
-        <Text
-          className="ji-muted"
-          style={{
-            fontSize: "12px",
-            lineHeight: "16px",
-            fontWeight: 600,
-            color: "#666666",
-            margin: "0 0 6px",
-            textTransform: "uppercase",
-            letterSpacing: "0.04em",
-          }}
-        >
-          {SENTINEL.label}
-        </Text>
-      ) : null}
+      <Text
+        className="ji-muted"
+        style={{
+          fontSize: "12px",
+          lineHeight: "16px",
+          fontWeight: 600,
+          color: "#666666",
+          margin: "0 0 6px",
+          textTransform: "uppercase",
+          letterSpacing: "0.04em",
+        }}
+      >
+        {SENTINEL.label}
+      </Text>
       <Text
         className="ji-text"
         style={{
@@ -321,7 +313,7 @@ export function NeutralCalloutPrimitive({
           lineHeight: "23px",
           color: "#262626",
           margin: 0,
-          whiteSpace: preWrap ? "pre-wrap" : "normal",
+          whiteSpace: "pre-wrap",
           wordBreak: "break-word",
         }}
       >
@@ -439,6 +431,8 @@ export function VehiclePhotoPrimitive() {
 export function VehiclePhotoFallbackPrimitive() {
   return (
     <Section
+      align="left"
+      width="84"
       className="ji-placeholder"
       style={{
         width: "84px",
@@ -447,6 +441,7 @@ export function VehiclePhotoFallbackPrimitive() {
         backgroundColor: "#f5f5f5",
         border: "1px solid #ebebeb",
         textAlign: "center",
+        margin: 0,
       }}
     >
       <Text
@@ -529,7 +524,7 @@ export function VehicleCodeLinePrimitive() {
         wordBreak: "break-all",
       }}
     >
-      {SENTINEL.label}{" "}
+      {SENTINEL.label}
       <code
         className="ji-code"
         style={{

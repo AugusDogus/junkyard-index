@@ -166,6 +166,7 @@ function vehicleBlockAndText(
       ? YardFreshness.formatLastChecked(v.yardConfirmedAt)
       : undefined;
 
+  const locationLine = [v.locationCity, v.stateAbbr].filter(Boolean).join(", ");
   const textLines: string[] = [];
 
   if (!v.imageUrl) textLines.push("No image");
@@ -174,7 +175,11 @@ function vehicleBlockAndText(
 
   if (v.color) textLines.push(v.color);
 
-  textLines.push(v.locationName, v.locationCity + ", " + v.stateAbbr, arrivalText);
+  if (v.locationName.trim()) textLines.push(v.locationName);
+
+  if (locationLine) textLines.push(locationLine);
+
+  textLines.push(arrivalText);
 
   if (lastCheckedText) textLines.push(lastCheckedText);
 
@@ -182,7 +187,7 @@ function vehicleBlockAndText(
 
   if (stockText) textLines.push(stockText);
 
-  let identifier: { readonly label: string; readonly value: string } | undefined;
+  let identifier: { readonly label?: string; readonly value: string } | undefined;
   let explanation: string | undefined;
 
   if (dest.kind !== "inventory") {
@@ -191,10 +196,7 @@ function vehicleBlockAndText(
     const id = vehicleIdentifier(v);
 
     if (id) {
-      identifier = {
-        label: id.label === "VIN" ? "VIN:" : `${id.label}:`,
-        value: id.value,
-      };
+      identifier = id.label === "VIN" ? { label: "VIN:", value: id.value } : { value: id.value };
       textLines.push(id.label === "VIN" ? "VIN: " + id.value : id.value);
     }
   } else if (dest.explanation) {
@@ -208,8 +210,6 @@ function vehicleBlockAndText(
     actionLink = { label: dest.label, href: dest.href };
     textLines.push(dest.label + " " + dest.href);
   }
-
-  const locationLine = [v.locationCity, v.stateAbbr].filter(Boolean).join(", ");
 
   return {
     block: vehicleCardBlock({
@@ -349,7 +349,7 @@ export function emailMessage(
         },
       ],
     }),
-    text: textParts.join("\n\n"),
+    text: textParts.filter((line) => line.trim().length > 0).join("\n\n"),
     headers: {
       "List-Unsubscribe":
         "<" +

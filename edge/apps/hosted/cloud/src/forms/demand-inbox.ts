@@ -191,7 +191,7 @@ export const receivePartPullRequest = Effect.fnUntraced(function* (
                 { label: "Reference VIN", value: referenceVin ?? "(none)" },
                 { label: "Request ID", value: id },
               ]),
-              ...(notes ? [neutralCalloutBlock(notes, { label: "Notes", preWrap: true })] : []),
+              ...(notes ? [neutralCalloutBlock(notes, { label: "Notes" })] : []),
             ],
             footer: [
               {

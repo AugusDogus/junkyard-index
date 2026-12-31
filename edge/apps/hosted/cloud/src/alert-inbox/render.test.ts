@@ -364,3 +364,33 @@ test("10-car daily alert with long names, missing photos, and XSS stays well und
   );
   expect(email.message.headers["List-Unsubscribe-Post"]).toBe("List-Unsubscribe=One-Click");
 });
+
+test("empty yard name omits blank plain-text gaps and no-VIN fallback avoids repeating Stock #", () => {
+  const payload = decodeRenderAlert(
+    JSON.stringify({
+      ...search,
+      match: {
+        count: 1,
+        previewVehicles: [
+          {
+            ...old,
+            vin: "",
+            stockNumber: "123",
+            row: "4",
+            locationName: "",
+            availableDate: "2026-11-30",
+          },
+        ],
+      },
+    }),
+  );
+
+  const [email] = renderInbox("email", [{ id: "1", payload }], ["pyp"], "group");
+
+  if (!email || email.channel !== "email") throw Error("Expected email.");
+
+  expect(email.message.text).not.toContain("\n\n\n");
+  expect(email.message.text).toContain("Stock #123 / Row 4");
+  expect(email.message.html).toContain(">Stock #123 / Row 4</code>");
+  expect(email.message.html).not.toContain("Stock # / Row:");
+});

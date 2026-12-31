@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { compileEmailTemplates } from "./compile.tsx";
+import { compileEmailTemplates, splitExact } from "./compile.tsx";
 import * as compiled from "./compiled.ts";
 import { escapeHtml, safeHref, safeImageSrc } from "./escape.ts";
 import {
@@ -23,7 +23,6 @@ describe("React Email compiled templates", () => {
     expect(fresh).toEqual({
       shell: [...compiled.shellTemplate],
       paragraph: [...compiled.paragraphTemplate],
-      paragraphLast: [...compiled.paragraphLastTemplate],
       mutedLeft: [...compiled.mutedLeftTemplate],
       mutedCenter: [...compiled.mutedCenterTemplate],
       mutedCenterItalic: [...compiled.mutedCenterItalicTemplate],
@@ -35,8 +34,6 @@ describe("React Email compiled templates", () => {
       factRowLast: [...compiled.factRowLastTemplate],
       warnCallout: [...compiled.warnCalloutTemplate],
       neutralCallout: [...compiled.neutralCalloutTemplate],
-      neutralPreCallout: [...compiled.neutralPreCalloutTemplate],
-      neutralLabeledPreCallout: [...compiled.neutralLabeledPreCalloutTemplate],
       buttonLeft: [...compiled.buttonLeftTemplate],
       buttonCenter: [...compiled.buttonCenterTemplate],
       searchHeader: [...compiled.searchHeaderTemplate],
@@ -53,6 +50,15 @@ describe("React Email compiled templates", () => {
       inlineSubtleLink: [...compiled.inlineSubtleLinkTemplate],
       inlineStrong: [...compiled.inlineStrongTemplate],
     });
+  });
+
+  test("splitExact rejects missing, repeated, and out-of-order sentinels", () => {
+    expect(splitExact("a__X__b__Y__c", ["__X__", "__Y__"], "ok")).toEqual(["a", "b", "c"]);
+    expect(() => splitExact("a__X__b", ["__Y__"], "missing")).toThrow(/Missing sentinel/u);
+    expect(() => splitExact("a__X__b__X__c", ["__X__"], "repeated")).toThrow(/Repeated sentinel/u);
+    expect(() => splitExact("a__Y__b__X__c", ["__X__", "__Y__"], "order")).toThrow(
+      /Out-of-order sentinel/u,
+    );
   });
 
   test("renders the shared card shell with brand header, preview, blocks, and footer", () => {
@@ -101,7 +107,7 @@ describe("React Email compiled templates", () => {
       blocks: [
         paragraphBlock([textSegment(xss), linkSegment(xss, "javascript:alert(1)")]),
         factsBlock([{ label: xss, value: xss }]),
-        neutralCalloutBlock(xss, { label: xss, preWrap: true }),
+        neutralCalloutBlock(xss, { label: xss }),
         primaryButtonBlock(xss, "javascript:alert(2)"),
         searchHeaderBlock(xss, xss),
         vehicleCardBlock({
@@ -136,9 +142,10 @@ describe("React Email compiled templates", () => {
     expect(safeImageSrc("https://cdn.example.invalid/car.jpg")).toBe(
       "https://cdn.example.invalid/car.jpg",
     );
-    expect(safeImageSrc("data:image/png;base64,iVBORw0KGgo=")).toBe(
-      "data:image/png;base64,iVBORw0KGgo=",
+    expect(safeImageSrc("http://cdn.example.invalid/car.jpg?a=1&b=2")).toBe(
+      "http://cdn.example.invalid/car.jpg?a=1&amp;b=2",
     );
+    expect(safeImageSrc("data:image/png;base64,iVBORw0KGgo=")).toBeNull();
     expect(safeImageSrc("data:image/svg+xml;base64,PHN2Zz4=")).toBeNull();
   });
 });

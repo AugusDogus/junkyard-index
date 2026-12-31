@@ -1,5 +1,4 @@
 const SAFE_HREF_PATTERN = /^(?:https?:\/\/|mailto:)/iu;
-const SAFE_DATA_IMAGE_PATTERN = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/u;
 
 export function escapeHtml(value: string): string {
   return value
@@ -23,7 +22,7 @@ export function safeImageSrc(rawUrl: string | null | undefined): string | null {
 
   const trimmed = rawUrl.trim();
 
-  if (/^https?:\/\//iu.test(trimmed) || SAFE_DATA_IMAGE_PATTERN.test(trimmed)) {
+  if (/^https?:\/\//iu.test(trimmed)) {
     return escapeHtml(trimmed);
   }
 
