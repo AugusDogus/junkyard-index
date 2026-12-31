@@ -24,6 +24,7 @@ import {
 } from "@junkyard-index/crawlers/engine/transport";
 import { AERO_SOURCE } from "@junkyard-index/crawlers/sources/aero";
 import { ALLN1_SOURCE } from "@junkyard-index/crawlers/sources/alln1";
+import { ALSAUTO_SOURCE } from "@junkyard-index/crawlers/sources/alsauto";
 import { ALSHNED_SOURCE } from "@junkyard-index/crawlers/sources/alshned";
 import { APLUS_SOURCE } from "@junkyard-index/crawlers/sources/aplus";
 import { ARMY_SOURCE } from "@junkyard-index/crawlers/sources/army";
@@ -252,6 +253,9 @@ export const UNIFIED_ENGINE_LIVE_SOURCES = [
   "central",
   "jimsimport",
   "scotts",
+
+  // Proxy Container batch: Copart lot resolver (1)
+  "alsauto",
 ] as const satisfies readonly IngestionSource[];
 
 export type UnifiedEngineLiveSource = (typeof UNIFIED_ENGINE_LIVE_SOURCES)[number];
@@ -358,6 +362,7 @@ const UNIFIED_ENGINE_SOURCE_REGISTRY: Readonly<
   central: registerEngineSource(CENTRAL_SOURCE),
   jimsimport: registerEngineSource(JIMSIMPORT_SOURCE),
   scotts: registerEngineSource(SCOTTS_SOURCE),
+  alsauto: registerEngineSource(ALSAUTO_SOURCE),
 };
 
 export function isUnifiedEngineLiveSource(
