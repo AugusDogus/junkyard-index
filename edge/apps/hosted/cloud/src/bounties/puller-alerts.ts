@@ -14,9 +14,8 @@ import { SqlClient } from "effect/sql";
 import { liveFormMailConfig } from "../forms/inbox.ts";
 import { sendNightmailEmail } from "../infrastructure/nightmail.ts";
 import { bountyVehicleSelection } from "./bounty-search.ts";
-import { roughZip } from "./destination.ts";
+import { inPickupArea, normalizeYardText, PICKUP_RADIUS_MILES, roughZip } from "./destination.ts";
 
-const PULLER_ALERT_RADIUS_MILES = 75;
 const MAX_PULLER_ALERT_RECIPIENTS = 50;
 
 export interface NewBountyAlertTarget {
@@ -92,14 +91,6 @@ export type PullerEmailSender = (params: {
   readonly idempotencyKey: string;
 }) => Effect.Effect<void, unknown>;
 
-function normalizeYardText(value: string): string {
-  return value
-    .trim()
-    .toLocaleLowerCase("en-US")
-    .replace(/[^a-z0-9]+/gu, " ")
-    .trim();
-}
-
 function parseFavoriteYards(raw: string): readonly string[] {
   return raw
     .split(/[,;\n]+/u)
@@ -115,6 +106,13 @@ function yardMatchesFavorite(yardName: string, favorites: readonly string[]): bo
   return favorites.some((fav) => normalized.includes(fav) || fav.includes(normalized));
 }
 
+function requiresPickup(bounty: NewBountyAlertTarget, puller: RegisteredPullerCandidate) {
+  return (
+    bounty.deliveryPreference === "local_pickup" ||
+    (bounty.deliveryPreference === "either" && puller.canShip === false)
+  );
+}
+
 export function matchPullersForBounty(
   bounty: NewBountyAlertTarget,
   donorYards: readonly LiveDonorYard[],
@@ -124,9 +122,14 @@ export function matchPullersForBounty(
     readonly maxRecipients?: number;
   },
 ): readonly PullerBountyAlertMatch[] {
-  const radiusMiles = options?.radiusMiles ?? PULLER_ALERT_RADIUS_MILES;
+  const radiusMiles = options?.radiusMiles ?? PICKUP_RADIUS_MILES;
   const maxRecipients = options?.maxRecipients ?? MAX_PULLER_ALERT_RECIPIENTS;
   const destState = bounty.destinationState?.trim().toUpperCase() || null;
+
+  const pickupYards =
+    bounty.deliveryPreference === "ship_to_me"
+      ? []
+      : donorYards.filter((yard) => inPickupArea(bounty, yard, radiusMiles));
 
   const matches: PullerBountyAlertMatch[] = [];
 
@@ -141,42 +144,57 @@ export function matchPullersForBounty(
 
     const pullerState = puller.stateAbbr?.trim().toUpperCase() || null;
 
-    const pullerOrigin =
-      puller.lat !== null && puller.lng !== null ? { lat: puller.lat, lng: puller.lng } : null;
+    const pickupOnly = requiresPickup(bounty, puller);
+
+    const distanceTo = (lat: number | null, lng: number | null) => {
+      if (puller.lat === null || puller.lng === null || lat === null || lng === null) {
+        return { distanceMiles: null, withinRadius: false };
+      }
+
+      const miles = milesBetween({ lat: puller.lat, lng: puller.lng }, { lat, lng });
+      const distanceMiles = Math.round(miles);
+
+      return { distanceMiles, withinRadius: (pickupOnly ? miles : distanceMiles) <= radiusMiles };
+    };
+
+    const destination = distanceTo(bounty.destinationLat, bounty.destinationLng);
+
+    const byDestinationState = Boolean(
+      pullerState &&
+      pullerState === destState &&
+      (pickupOnly ? destination.distanceMiles === null : bounty.deliveryPreference === "either"),
+    );
 
     const favorites = parseFavoriteYards(puller.frequentYards);
     const matchedYards: MatchedPullerYard[] = [];
     let matchedByFavoriteYard = false;
-    let closestDistanceMiles: number | null = null;
+    let closestDistanceMiles = destination.withinRadius ? destination.distanceMiles : null;
 
-    for (const yard of donorYards) {
-      const distance =
-        pullerOrigin && yard.lat !== null && yard.lng !== null
-          ? Math.round(milesBetween(pullerOrigin, { lat: yard.lat, lng: yard.lng }))
-          : null;
-
-      const byRadius = distance !== null && distance <= radiusMiles;
+    for (const yard of pickupOnly ? pickupYards : donorYards) {
+      const { distanceMiles, withinRadius } = distanceTo(yard.lat, yard.lng);
       const byFavorite = yardMatchesFavorite(yard.locationName, favorites);
       const yardState = yard.stateAbbr.trim().toUpperCase();
-      const byState = Boolean(pullerState && yardState && pullerState === yardState);
+
+      // A yard with no coordinates cannot override a known long trip to the buyer.
+      const byState =
+        pullerState === yardState &&
+        (pickupOnly === false ||
+          (distanceMiles === null &&
+            (destination.distanceMiles === null || destination.withinRadius)));
 
       if (byFavorite) matchedByFavoriteYard = true;
 
-      if (byRadius || byFavorite || byState) {
-        if (
-          distance !== null &&
-          (closestDistanceMiles === null || distance < closestDistanceMiles)
-        ) {
-          closestDistanceMiles = distance;
-        }
-
+      if (withinRadius || byFavorite || byState) {
         matchedYards.push({
           locationName: yard.locationName,
           locationCity: yard.locationCity,
           stateAbbr: yard.stateAbbr,
-          distanceMiles: distance,
+          distanceMiles,
           vehicleCount: yard.vehicleCount,
         });
+
+        if (distanceMiles === null) continue;
+        closestDistanceMiles = Math.min(closestDistanceMiles ?? distanceMiles, distanceMiles);
       }
     }
 
@@ -186,48 +204,10 @@ export function matchPullersForBounty(
 
     if (preferredMatch) matchedByFavoriteYard = true;
 
-    const destDistance =
-      pullerOrigin && bounty.destinationLat !== null && bounty.destinationLng !== null
-        ? Math.round(
-            milesBetween(pullerOrigin, {
-              lat: bounty.destinationLat,
-              lng: bounty.destinationLng,
-            }),
-          )
-        : null;
+    const matched =
+      matchedYards.length > 0 || destination.withinRadius || byDestinationState || preferredMatch;
 
-    const destRadiusMatch = destDistance !== null && destDistance <= radiusMiles;
-
-    const localPickupStateMatch =
-      bounty.deliveryPreference !== "ship_to_me" &&
-      Boolean(pullerState && destState && pullerState === destState);
-
-    if (
-      destDistance !== null &&
-      destRadiusMatch &&
-      (closestDistanceMiles === null || destDistance < closestDistanceMiles)
-    ) {
-      closestDistanceMiles = destDistance;
-    }
-
-    const isLocalPickupOnly = bounty.deliveryPreference === "local_pickup";
-
-    const matchesLocalPickup =
-      destRadiusMatch ||
-      localPickupStateMatch ||
-      preferredMatch ||
-      matchedYards.some(
-        (yard) =>
-          (yard.distanceMiles !== null && yard.distanceMiles <= radiusMiles) ||
-          yardMatchesFavorite(yard.locationName, favorites) ||
-          (destState !== null && yard.stateAbbr.toUpperCase() === destState),
-      );
-
-    const matched = isLocalPickupOnly
-      ? matchesLocalPickup
-      : matchedYards.length > 0 || destRadiusMatch || localPickupStateMatch || preferredMatch;
-
-    if (!matched) continue;
+    if (matched === false) continue;
 
     matchedYards.sort((a, b) => {
       const aFav = yardMatchesFavorite(a.locationName, favorites) ? 0 : 1;
@@ -270,7 +250,7 @@ export function matchPullersForBounty(
 export function formatNewBountyPullerAlertEmail(
   bounty: NewBountyAlertTarget,
   match: PullerBountyAlertMatch,
-  totalMatchingDonors: number,
+  nationwideDonors: number,
   cause: AlertCause = "posted",
 ): PullerAlertEmail {
   const yearLabel =
@@ -282,10 +262,19 @@ export function formatNewBountyPullerAlertEmail(
   const netPayoutCents = Math.max(0, bounty.bountyCents - bounty.platformFeeCents);
   const netPayoutLabel = formatUsd(netPayoutCents);
 
+  const pickupOnly = requiresPickup(bounty, match.puller);
+
+  const totalMatchingDonors = pickupOnly
+    ? match.matchedYards.reduce((sum, yard) => sum + yard.vehicleCount, 0)
+    : nationwideDonors;
+
+  const shipping = pickupOnly ? 0 : bounty.shippingCents;
+  const delivery = pickupOnly ? "local pickup only" : "local pickup or shipping TBD";
+
   const payoutLine =
-    bounty.shippingCents > 0
-      ? `You earn ${netPayoutLabel} + ${formatUsd(bounty.shippingCents)} shipping (after 15% Junkyard Index fee).`
-      : `You earn ${netPayoutLabel} (after 15% Junkyard Index fee; local pickup or shipping TBD).`;
+    shipping > 0
+      ? `You earn ${netPayoutLabel} + ${formatUsd(shipping)} shipping (after 15% Junkyard Index fee).`
+      : `You earn ${netPayoutLabel} (after 15% Junkyard Index fee, ${delivery}).`;
 
   const subject = `${cause === "posted" ? "New part request" : "Part request"}: ${netPayoutLabel} net for ${vehicleLabel} ${bounty.partName}`;
   const bountyUrl = `https://junkyardindex.com/bounties?bounty=${bounty.id}`;
@@ -298,10 +287,12 @@ export function formatNewBountyPullerAlertEmail(
     return `${yard.locationName}${place ? ` (${place}${dist})` : ""}`;
   });
 
+  const yardIntro = pickupOnly ? "at" : "in yards, including";
+
   const donorLine =
     totalMatchingDonors > 0
       ? yardLines.length > 0
-        ? `Live matching donors: ${totalMatchingDonors} car${totalMatchingDonors === 1 ? "" : "s"} in yards, including ${yardLines.join("; ")}.`
+        ? `Live matching donors: ${totalMatchingDonors} car${totalMatchingDonors === 1 ? "" : "s"} ${yardIntro} ${yardLines.join("; ")}.`
         : `Live matching donors: ${totalMatchingDonors} car${totalMatchingDonors === 1 ? "" : "s"} currently indexed in yards.`
       : `Destination: ${[bounty.destinationCity, bounty.destinationState].filter(Boolean).join(", ") || roughZip(bounty.destinationZip)}.`;
 
@@ -327,9 +318,7 @@ export function formatNewBountyPullerAlertEmail(
   const text = lines.join("\n");
 
   const payoutFactValue =
-    bounty.shippingCents > 0
-      ? `${netPayoutLabel} + ${formatUsd(bounty.shippingCents)} shipping`
-      : netPayoutLabel;
+    shipping > 0 ? `${netPayoutLabel} + ${formatUsd(shipping)} shipping` : netPayoutLabel;
 
   const donorFact =
     totalMatchingDonors > 0
@@ -368,9 +357,9 @@ export function formatNewBountyPullerAlertEmail(
       ]),
       mutedBlock([
         textSegment(
-          bounty.shippingCents > 0
+          shipping > 0
             ? "Payout is net after the 15% Junkyard Index fee."
-            : "Payout is net after the 15% Junkyard Index fee (local pickup or shipping TBD).",
+            : `Payout is net after the 15% Junkyard Index fee (${delivery}).`,
         ),
       ]),
       primaryButtonBlock("View request", bountyUrl),
