@@ -47,6 +47,8 @@ export class BackupYardBrowserError extends Error {
     message: string,
     /** The service may have made a browser that nobody can stop. */
     readonly mayBeRunning: boolean,
+    /** The account has no credit left, so asking again today is no use. */
+    readonly unavailable = false,
   ) {
     super(message);
   }
@@ -113,6 +115,7 @@ export const browserUseBackup =
       throw new BackupYardBrowserError(
         `Browser Use answered HTTP ${response.status} to a new browser.`,
         response.status >= 500,
+        response.status === 402,
       );
     }
     const created = CreatedSchema.safeParse(

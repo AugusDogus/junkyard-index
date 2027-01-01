@@ -136,10 +136,35 @@ export function streamUrgiisRun<E, R>(
       activeLimit,
       Math.max(0, URGIIS_MAX_CHECKPOINT_ACTIVE_TENANTS - coolingSet.size),
     );
-    const reading = [
-      ...startedRunnable,
-      ...nextActive.filter((t) => !startedCodes.has(t.code)),
-    ].slice(0, runnableSlots);
+    const staleBoats = UrgiisTenant.staleBoats(
+      scheduledTenants,
+      new Map(resumed.census.tenants.map((t) => [t.code, t.acceptedAt])),
+      run.startedAt,
+    );
+    const runnableCodes = new Set(
+      UrgiisTenant.active(
+        tenants,
+        doneCodes,
+        run.startedAt,
+        [...coolingSet],
+        URGIIS_MAX_CHECKPOINT_ACTIVE_TENANTS,
+      ).flatMap(({ code }) => (coolingSet.has(code) ? [] : [code])),
+    );
+    // Challenged tenants that missed a night are read before the others open.
+    const staleReading = staleBoats
+      .filter(({ code }) => runnableCodes.has(code))
+      .slice(0, activeBoatLimit)
+      .filter(
+        ({ code }, i) =>
+          startedCodes.has(code) ||
+          run.active.length + i < URGIIS_MAX_CHECKPOINT_ACTIVE_TENANTS,
+      );
+    const reading = staleReading.length
+      ? staleReading
+      : [
+          ...startedRunnable,
+          ...nextActive.filter((t) => !startedCodes.has(t.code)),
+        ].slice(0, runnableSlots);
     if (
       reading.length &&
       (run.requests >= URGIIS_MAX_REQUESTS ||
@@ -266,6 +291,12 @@ export function streamUrgiisRun<E, R>(
           ),
         );
       });
+    // Stale tenants always go first, so two that never open would trip the
+    // breaker every night. Only the others' failures count towards it.
+    const staleCodes = new Set(staleBoats.map((t) => t.code));
+    const breakerTenants = scheduledTenants.filter(
+      (t) => !staleCodes.has(t.code),
+    );
     const boatOpenedBeforeFirst = hasAnyBoatYardOpened(
       run.completed,
       run.active,
@@ -274,7 +305,7 @@ export function streamUrgiisRun<E, R>(
     const priorBoatStreak = consecutiveBoatInitialFailures(
       run.completed,
       run.active,
-      scheduledTenants,
+      breakerTenants,
     );
     const allowedInitialBoatProbes = boatOpenedBeforeFirst
       ? prepared.length
@@ -347,7 +378,7 @@ export function streamUrgiisRun<E, R>(
     const postFirstStreak = consecutiveBoatInitialFailures(
       completedAfterFirst,
       activeAfterFirst,
-      scheduledTenants,
+      breakerTenants,
     );
     const unstartedActiveBoatCount = activeAfterFirst.filter(
       ({ code, cursor: own }) => {
@@ -433,11 +464,13 @@ export function streamUrgiisRun<E, R>(
       ...run.completed,
       ...crawled.flatMap(({ cursor: own }) => own.completed),
     ];
-    const trippedBoatBreaker = boatCircuitBreakerTrip(
+    const trippedBoatBreaker = hasAnyBoatYardOpened(
       completed,
       active,
       scheduledTenants,
-    );
+    )
+      ? null
+      : boatCircuitBreakerTrip(completed, active, breakerTenants);
     if (trippedBoatBreaker !== null) {
       const reason = boatCircuitBreakerReason(trippedBoatBreaker);
       const completedCodes = new Set(completed.map((c) => c.code));

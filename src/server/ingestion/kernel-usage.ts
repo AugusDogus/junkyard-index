@@ -151,6 +151,17 @@ export const KERNEL_DAILY_BUDGET_USD = {
   urgiis: 0.9,
 } as const satisfies Record<MeteredKernelSource, number>;
 
+/** `source`'s daily cap on `now`'s UTC day. URG's is $1.50 on January 2, 2027
+ * only (approved by the owner), so that a yard that missed several nights is
+ * read in full beside the others. Its monthly cap does not change. */
+export const kernelDailyBudgetUsd = (
+  source: MeteredKernelSource,
+  now: Date,
+): number =>
+  source === "urgiis" && now.toISOString().slice(0, 10) === "2027-01-02"
+    ? 1.5
+    : KERNEL_DAILY_BUDGET_USD[source];
+
 /** The longest a chunk's browser can bill: the chunk ends within its wall
  * limit, and Kernel deletes a browser whose delete failed this long after its
  * CDP connection closed. A row the process never closed counts this long. */
@@ -232,12 +243,13 @@ async function capReached(
       nextPeriodStart: monthStart(now, 1),
     });
   const daily = await dayToDateUsd(database, source, now);
-  if (daily >= KERNEL_DAILY_BUDGET_USD[source])
+  const dailyBudget = kernelDailyBudgetUsd(source, now);
+  if (daily >= dailyBudget)
     return new KernelBudgetSpent({
       source,
       cap: "daily",
       spentUsd: daily,
-      budgetUsd: KERNEL_DAILY_BUDGET_USD[source],
+      budgetUsd: dailyBudget,
       periodStart: dayStart(now),
       nextPeriodStart: dayStart(now, 1),
     });

@@ -1809,6 +1809,177 @@ describe("Boat circuit breaker and fail-fast in parallel runs", () => {
     }
   });
 
+  describe("a challenged yard that missed a night", () => {
+    const DAY = 86_400_000;
+    /** Three nights. `missed` yards are refused on the second, so on the
+     * third they are 48 hours old and the others 24. */
+    async function thirdNight(
+      boats: readonly UrgiisTenant[],
+      missed: readonly string[],
+      options: {
+        refuse?: readonly string[];
+        tenants?: readonly UrgiisTenant[];
+      } = {},
+    ) {
+      const store = IngestionSnapshotStore.memory();
+      const list = options.tenants ?? boats;
+      const night = (
+        day: number,
+        refuse: readonly string[],
+        previous?: unknown,
+        onChunk?: Parameters<typeof crawlFixtures>[0]["onChunk"],
+      ) =>
+        crawlFixtures({
+          tenants: list,
+          store,
+          now: boatZeroOffsetNow + day * DAY,
+          previous,
+          onChunk,
+          readPage: (url, tenant) =>
+            refuse.includes(tenant.code)
+              ? Effect.fail(boat403(url))
+              : page(url, tenant),
+        });
+      const first = await night(0, []);
+      const second = await night(1, missed, first.cursor);
+      const before: UrgiisRunCursor[] = [];
+      const active: string[][] = [];
+      const third = await night(
+        2,
+        options.refuse ?? [],
+        second.cursor,
+        (chunk, from) => {
+          before.push(from);
+          active.push(activeCodes(chunk.cursor));
+        },
+      );
+      const hosts = third.reads.map((url) => new URL(url).host.split(".")[0]);
+      return { store, second, third, before, active, hosts };
+    }
+    const four = ["fresh-1", "fresh-2", "united", "fresh-3"].map(
+      makeBoatTenant,
+    );
+
+    test("is read before the others open, which then run side by side", async () => {
+      const list = [fixtureTenant("http-1"), ...four];
+      const { third, hosts, active } = await thirdNight(four, ["united"], {
+        tenants: list,
+      });
+      const boats = hosts.filter((host) => host !== "http-1");
+      const reads = boats.filter((host) => host === "united").length;
+      expect(reads).toBeGreaterThan(0);
+      expect(new Set(boats.slice(0, reads))).toEqual(new Set(["united"]));
+      expect(
+        active.some((codes) =>
+          ["fresh-1", "fresh-2", "fresh-3"].every((c) => codes.includes(c)),
+        ),
+      ).toBe(true);
+      expect(third.cursor.completed).toEqual(
+        list.map(({ code }) => ({ code, accepted: 4 })),
+      );
+    });
+
+    test("changes nothing when no yard missed a night", async () => {
+      const { active } = await thirdNight(four, []);
+      expect(new Set(active[0])).toEqual(new Set(four.map((t) => t.code)));
+    });
+
+    test("does not stop the others when two such yards never open", async () => {
+      const boats = [1, 2, 3, 4, 5, 6].map((i) => makeBoatTenant(`yard-${i}`));
+      const stuck = ["yard-1", "yard-2"];
+      const { third } = await thirdNight(boats, stuck, { refuse: stuck });
+      expect(
+        third.cursor.completed.flatMap((c) => ("accepted" in c ? c.code : [])),
+      ).toEqual(["yard-3", "yard-4", "yard-5", "yard-6"]);
+      // With every yard refused, two of the others are tried, then no more.
+      const down = await thirdNight(boats, stuck, {
+        refuse: boats.map((t) => t.code),
+      });
+      expect(new Set(down.hosts).size).toBe(4);
+      expect(down.third.vehicles).toEqual([]);
+    });
+
+    test("does not hold the others back while it cools down", async () => {
+      const { store, second } = await thirdNight(four, ["united"]);
+      const chunk = (startCursor?: UrgiisRunCursor, censusState?: unknown) =>
+        Effect.runPromise(
+          streamUrgiisRun({
+            tenants: four,
+            startCursor,
+            previousCursor: second.cursor,
+            censusState,
+            loadCensus: async (path) =>
+              (await store.load(path)).checkpointState,
+            now: boatZeroOffsetNow + 2 * DAY,
+            maxPages: 3,
+            readPage: (url, tenant) =>
+              tenant.code === "united"
+                ? Effect.fail(refused(3_600_000))
+                : page(url, tenant),
+            onBatch: () => Effect.void,
+          }),
+        );
+      const first = await chunk();
+      expect(activeCodes(first.cursor)).toEqual(["united"]);
+      expect(first.cursor.retryAt).toBeUndefined();
+      const next = await chunk(first.cursor, first.checkpointState);
+      expect(new Set(activeCodes(next.cursor))).toEqual(
+        new Set(four.map((t) => t.code)),
+      );
+    });
+
+    test("continues a checkpoint saved with every yard already started", async () => {
+      const { store, third, before } = await thirdNight(four, ["united"]);
+      const started = before.find((c) => activeCodes(c).includes("united"));
+      if (started?.phase !== "crawling") throw new Error("Expected a crawl");
+      const saved = UrgiisRunCursor.checkpoint(
+        {
+          ...started,
+          active: four.map((tenant) => ({
+            code: tenant.code,
+            cursor: UrgiisRunCursor.begin(started, tenant),
+          })),
+        },
+        four,
+      );
+      expect(saved.scope).toBe(started.scope);
+      const active: string[][] = [];
+      const resumed = await crawlFixtures({
+        tenants: four,
+        store,
+        now: boatZeroOffsetNow + 2 * DAY,
+        resume: UrgiisRunCursor.fromWire(
+          UrgiisRunCursor.serialize(saved, four),
+          four,
+        ),
+        onChunk: (chunk) => active.push(activeCodes(chunk.cursor)),
+      });
+      expect(new URL(resumed.reads[0] ?? "").host).toStartWith("united.");
+      expect(active[0]).toHaveLength(4);
+      expect(resumed.cursor.completed).toEqual(third.cursor.completed);
+    });
+
+    test("is one last accepted over 36 hours before the run, oldest first", () => {
+      const start = boatZeroOffsetNow;
+      const hours = (n: number) => start - n * 3_600_000;
+      const stale = (ages: Record<string, number>) =>
+        UrgiisTenant.staleBoats(
+          [fixtureTenant("http-1"), ...four],
+          new Map(Object.entries(ages).map(([code, n]) => [code, hours(n)])),
+          start,
+        ).map((t) => t.code);
+      expect(
+        stale({ "fresh-1": 36, "fresh-2": 37, united: 72, "fresh-3": 24 }),
+      ).toEqual(["united", "fresh-2"]);
+      expect(stale({ "fresh-1": 24, "fresh-2": 24, united: 72 })).toEqual([
+        "fresh-3",
+        "united",
+      ]);
+      // All of them missed a night: the daily rotation decides, as before.
+      expect(stale({})).toEqual([]);
+    });
+  });
+
   test("Boat reader skips duplicate trailing client pacing sleep after each page", async () => {
     const boatTenant: UrgiisTenant = {
       ...makeBoatTenant("paced-boat"),

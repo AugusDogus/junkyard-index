@@ -74,6 +74,12 @@ a duplicate trailing client sleep). A chunk reads up to `URGIIS_CHUNK_PAGES`
 (10) pages for each active yard side by side within the 90-second start window,
 and one checkpoint saves all of them.
 
+- A challenged yard last accepted over 36 hours before the run missed a night.
+  Such yards are read first, oldest first, and the other challenged yards open
+  once they finish or wait on a `Retry-After`. Their failed opens do not count
+  towards the rule that two yards in a row stop the rest, or two yards that never
+  open would stop the others every night. When all of them missed a night, the
+  daily rotation decides as usual.
 - A blocked yard ends alone. A yard with a Retry-After waits alone; the run
   sleeps only when every active yard is waiting.
 - Yards finish in any order, but their cars are handed over in `URGIIS_TENANTS`
