@@ -137,6 +137,61 @@ describe("North Las Vegas Civic pickup", () => {
     }
   });
 
+  test.each([
+    { deliveryPreference: "local_pickup", canShip: true },
+    { deliveryPreference: "either", canShip: false },
+  ])(
+    "distant favorites must name the full pickup yard for $deliveryPreference",
+    ({ deliveryPreference, canShip }) => {
+      const branch = { ...vegasYard, locationName: "Pick-n-Pull Las Vegas" };
+      const auto = { ...vegasYard, locationName: "Vegas Auto" };
+
+      const bounty: NewBountyAlertTarget = {
+        ...vegasPickup,
+        deliveryPreference,
+        preferredYard: null,
+      };
+
+      for (const home of [newYork, civicYard("Sacramento", "CA", 38.58, -121.49)]) {
+        const puller = (frequentYards: string) => ({ ...pullerAt(home), canShip, frequentYards });
+
+        for (const favorite of ["Pick", "Pull", "Auto", "Pick-n-Pull"]) {
+          expect(matchPullersForBounty(bounty, [branch, auto], [puller(favorite)])).toEqual([]);
+        }
+
+        const named = { ...bounty, preferredYard: branch.locationName };
+        expect(matchPullersForBounty(named, [], [puller("Pick")])).toEqual([]);
+        expect(
+          matchPullersForBounty(
+            { ...bounty, preferredYard: "Pick-n-Pull" },
+            [],
+            [puller("Pick-n-Pull Rochester")],
+          ),
+        ).toEqual([]);
+
+        const regular = puller("PICK N PULL Las Vegas");
+        expect(matchPullersForBounty(named, [], [regular])).toHaveLength(1);
+        expect(matchPullersForBounty(bounty, [branch], [regular])).toHaveLength(1);
+      }
+    },
+  );
+
+  test("a partial favorite still ranks a local or shipping match", () => {
+    const branch = { ...vegasYard, locationName: "Pick-n-Pull Las Vegas" };
+    const regular = { ...pullerAt(newYork), frequentYards: "Pick-n-Pull" };
+    const local = { ...pullerAt(vegasYard), frequentYards: "Pick-n-Pull" };
+    const [nearby] = matchPullersForBounty(vegasPickup, [branch], [local]);
+    expect(nearby?.matchedByFavoriteYard).toBe(true);
+
+    const shipping: NewBountyAlertTarget["deliveryPreference"][] = ["ship_to_me", "either"];
+
+    for (const deliveryPreference of shipping) {
+      const bounty = { ...vegasPickup, deliveryPreference };
+      const [match] = matchPullersForBounty(bounty, [branch], [regular]);
+      expect(match?.matchedByFavoriteYard).toBe(true);
+    }
+  });
+
   test("qualifies nearby pullers and preferred yard regulars even without donors", () => {
     const henderson = pullerAt(civicYard("Henderson", "NV", 36.04, -114.98));
     const arizona = pullerAt(civicYard("Willow Beach", "AZ", 35.87, -114.66));
@@ -163,6 +218,13 @@ describe("North Las Vegas Civic pickup", () => {
     const renoPuller = { ...pullerAt(reno), frequentYards: "" };
     const named = { ...vegasPickup, preferredYard: "RENO-AUTO" };
     expect(matchPullersForBounty(named, [reno], [renoPuller])).toHaveLength(1);
+
+    for (const preferredYard of ["Reno", "Reno Auto North"]) {
+      expect(
+        matchPullersForBounty({ ...vegasPickup, preferredYard }, [reno], [renoPuller]),
+      ).toEqual([]);
+    }
+
     const unknown = { ...vegasPickup, destinationLat: null, preferredYard: null };
     const regular = { ...pullerAt(newYork), frequentYards: vegasYard.locationName };
     const [match] = matchPullersForBounty(unknown, [newYork, vegasYard], [regular]);
@@ -443,7 +505,10 @@ const stubZip: ZipGeoLookup = (zip) => {
   }
 };
 
-const seedCivics = Effect.gen(function* () {
+const seedCivicScenario = Effect.fnUntraced(function* (
+  yards: readonly LiveDonorYard[],
+  pullerHomes = yards,
+) {
   const sql = yield* SqlClient.SqlClient;
   yield* createAuth;
   yield* createInventory;
@@ -459,13 +524,17 @@ const seedCivics = Effect.gen(function* () {
     ) VALUES (${vegasPickup.id}::uuid, 'buyer-1', 'Buyer', 'Hood', 2001, 2005, 'Honda', 'Civic',
       ${vegasPickup.preferredYard}, '89030', 'NV', 36.22, -115.12, 'local_pickup', 10000, 1500)`;
 
-  for (const yard of [vegasYard, ...remoteYards]) {
+  for (const yard of pullerHomes) {
     const { locationCity: city, locationName: name, stateAbbr: state, lat, lng } = yard;
     const { email } = pullerAt(yard);
     yield* sql`INSERT INTO auth."user" (id, name, email) VALUES (${city}, ${city}, ${email})`;
     yield* sql`INSERT INTO bounties.puller_profile
       (user_id, display_name, home_zip, metro_area, state_abbr, lat, lng, frequent_yards, can_ship)
       VALUES (${city}, ${city}, '00000', ${city}, ${state}, ${lat}, ${lng}, ${name}, true)`;
+  }
+
+  for (const yard of yards) {
+    const { locationCity: city, locationName: name, stateAbbr: state, lat, lng } = yard;
     yield* sql`INSERT INTO inventory.yard (source, code, name, city, state, lat, lng, updated_at)
       VALUES ('fixture', ${city}, ${name}, ${city}, ${state}, ${lat}, ${lng}, 1)`;
     yield* sql`INSERT INTO inventory.vehicle (
@@ -481,7 +550,49 @@ const seedCivics = Effect.gen(function* () {
   }
 });
 
+const seedCivics = seedCivicScenario([vegasYard, ...remoteYards]);
+
 describe("PGlite puller alerts & saved-search discovery integration", () => {
+  test("a shared Las Vegas yard reaches local and Kingman pullers among 260 Civic yards", async () => {
+    const shared = {
+      ...civicYard("Las Vegas", "NV", 35.99, -114.92),
+      locationName: "Pick-n-Pull Las Vegas",
+    };
+
+    const kingman = civicYard("Kingman", "AZ", 35.19, -114.05);
+
+    const distant = Array.from({ length: 259 }, (_, i) =>
+      civicYard("Albany " + i, "NY", newYork.lat, newYork.lng),
+    );
+
+    const messages = new Map<string, string>();
+
+    const sender: PullerEmailSender = ({ to, text }) => {
+      messages.set(to, text);
+
+      return Effect.void;
+    };
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* seedCivicScenario([...distant, shared], [vegasYard, kingman, newYork]);
+        const sql = yield* SqlClient.SqlClient;
+        // A sorted group plan puts the shared yard last without explicit distance ordering.
+        yield* sql`SET enable_hashagg = off`;
+        yield* notifyMatchingPullersForNewBounty(vegasPickup.id, sender);
+        expect(messages.size).toBe(2);
+
+        for (const home of [vegasYard, kingman]) {
+          expect(messages.get(pullerAt(home).email)).toContain("1 car at " + shared.locationName);
+        }
+
+        yield* sql`UPDATE bounties.bounty SET delivery_preference = 'ship_to_me'`;
+        yield* notifyPullersOfChange(vegasPickup.id, "local_pickup", sender);
+        expect(messages.get(pullerAt(newYork).email)).toContain("260 cars in yards");
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+  });
+
   test.each(["ship_to_me", "either"])(
     "remote Civic pullers first qualify when pickup changes to %s",
     async (delivery) => {
