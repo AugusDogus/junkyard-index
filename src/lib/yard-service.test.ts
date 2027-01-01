@@ -26,6 +26,7 @@ const EDGE_ONLY_RUNBOOK_SOURCES: ReadonlySet<string> = new Set([
   "thoroldauto",
   "paulthin",
   "upickitaz",
+  "genesismetalrecycling",
 ]);
 
 const evidence = await Bun.file(

@@ -56,6 +56,7 @@ import { createSearchVisibility } from "../migrations/search-visibility.ts";
 import { createSourceCensus } from "../migrations/source-census.ts";
 import { createSourcePause } from "../migrations/source-pause.ts";
 import { createVehicleObservation } from "../migrations/vehicle-observation.ts";
+import { seedGenesismetalrecyclingCensusBaseline } from "../migrations/genesismetalrecycling-census-baseline.ts";
 import { seedPaulthinCensusBaseline } from "../migrations/paulthin-census-baseline.ts";
 import { seedUpickitazCensusBaseline } from "../migrations/upickitaz-census-baseline.ts";
 import { seedUpullitneCensusBaseline } from "../migrations/upullitne-census-baseline.ts";
@@ -379,9 +380,9 @@ const ChunkSourcePayloadJson = Schema.fromJsonString(
 );
 
 describe("UNIFIED_ENGINE_LIVE_SOURCES routing allowlist", () => {
-  test("enables all 79 verified HTTP and proxy cutover sources (including acepickapart, paulthin, upullitne, and the dormant owner-paused alsauto) while keeping held-back proxy and Category B sources on legacy", () => {
-    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(79);
-    expect(new Set(UNIFIED_ENGINE_LIVE_SOURCES).size).toBe(79);
+  test("enables all 80 verified HTTP and proxy cutover sources (including acepickapart, paulthin, upullitne, and the dormant owner-paused alsauto) while keeping held-back proxy and Category B sources on legacy", () => {
+    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(80);
+    expect(new Set(UNIFIED_ENGINE_LIVE_SOURCES).size).toBe(80);
 
     const httpCount = UNIFIED_ENGINE_LIVE_SOURCES.filter(
       (s) => getUnifiedEngineSource(s)?.transport === "http",
@@ -391,7 +392,7 @@ describe("UNIFIED_ENGINE_LIVE_SOURCES routing allowlist", () => {
       (s) => getUnifiedEngineSource(s)?.transport === "proxy",
     ).length;
 
-    expect(httpCount).toBe(68);
+    expect(httpCount).toBe(69);
     expect(proxyCount).toBe(11);
     expect(isUnifiedEngineLiveSource("acepickapart")).toBe(true);
     expect(getUnifiedEngineSource("acepickapart")?.transport).toBe("http");
@@ -401,6 +402,8 @@ describe("UNIFIED_ENGINE_LIVE_SOURCES routing allowlist", () => {
     expect(getUnifiedEngineSource("upullitne")?.transport).toBe("http");
     expect(isUnifiedEngineLiveSource("upickitaz")).toBe(true);
     expect(getUnifiedEngineSource("upickitaz")?.transport).toBe("http");
+    expect(isUnifiedEngineLiveSource("genesismetalrecycling")).toBe(true);
+    expect(getUnifiedEngineSource("genesismetalrecycling")?.transport).toBe("http");
     expect(isUnifiedEngineLiveSource("alsauto")).toBe(true);
     expect(getUnifiedEngineSource("alsauto")?.transport).toBe("proxy");
 
@@ -6303,7 +6306,7 @@ describe("EnginePhotoMirror R2 host wiring", () => {
     expect(isUnifiedEngineLiveSource("chesterfield")).toBe(false);
     expect(isUnifiedEngineLiveSource("utpap")).toBe(false);
     expect(isUnifiedEngineLiveSource("vinplus")).toBe(false);
-    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(79);
+    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(80);
 
     const MIRROR_ORIGIN = "https://junkyardindex.com";
     const MIRROR_TOKEN = "jacksused-test-token";
@@ -6501,53 +6504,31 @@ describe("EnginePhotoMirror R2 host wiring", () => {
     );
   });
 
-  test("upickitaz publishes both lots through the HTTP Worker as backfill without arrival alerts", async () => {
+  const yardConnectMakes = Array.from(
+    { length: 16 },
+    (_, i) => `<option value="Make${i}">Make${i}</option>`,
+  ).join("");
+
+  function yardConnectTable(count: number, offset: number) {
+    const rows = Array.from({ length: count }, (_, i) => {
+      const stock = String(offset + i).padStart(12, "0");
+
+      return `<tr><td><svg data-stock-number="${stock}"></svg></td><td>Honda</td><td>Civic</td><td>2014</td><td>YARD 201</td><td>${DAY}</td></tr>`;
+    });
+
+    return `<table class="yardconnect-vehicles-table"><tr><th>Image</th><th>Make</th><th>Model</th><th>Year</th><th>Yard Row</th><th>Date Set</th></tr>${rows.join("")}</table>`;
+  }
+
+  async function publishYardConnect(
+    source: "upickitaz" | "genesismetalrecycling",
+    serve: (request: typeof EngineFetchPayloadJson.Type) => string,
+  ) {
     const r2 = createMemoryR2Bucket();
-
-    const lots = [
-      { name: "Flagstaff", path: "flagstaff", count: 782, offset: 10000, nonce: "aa1234" },
-      { name: "Prescott Valley", path: "prescott", count: 1601, offset: 20000, nonce: "bb5678" },
-    ];
-
-    const ajaxUrl = "https://upickitaz.com/wp-admin/admin-ajax.php";
-    const requests: string[] = [];
-
-    const makes = Array.from(
-      { length: 16 },
-      (_, i) => `<option value="Make${i}">Make${i}</option>`,
-    ).join("");
-
-    const serve = (request: typeof EngineFetchPayloadJson.Type) => {
-      const params = new URLSearchParams(request.body);
-      const isListing = request.url === ajaxUrl;
-
-      const lot = lots.find((item) =>
-        isListing
-          ? params.get("lot") === item.name && params.get("nonce") === item.nonce
-          : request.url === `https://upickitaz.com/search-inventory-${item.path}/`,
-      );
-
-      if (lot === undefined) throw new Error("Unexpected U-Pick-It request");
-      requests.push(request.url);
-
-      if (isListing === false) {
-        return `<html><head><script>var yardconnectPublic = {"ajax_url":"${ajaxUrl}","nonce":"${lot.nonce}"};</script></head>
-          <body><input type="hidden" name="lot" value="${lot.name}"/><select name="make">${makes}</select></body></html>`;
-      }
-
-      const rows = Array.from({ length: lot.count }, (_, i) => {
-        const stock = String(lot.offset + i).padStart(12, "0");
-
-        return `<tr><td><svg data-stock-number="${stock}"></svg></td><td>Honda</td><td>Civic</td><td>2014</td><td>YARD 201</td><td>${DAY}</td></tr>`;
-      });
-
-      return `<table class="yardconnect-vehicles-table"><tr><th>Image</th><th>Make</th><th>Model</th><th>Year</th><th>Yard Row</th><th>Date Set</th></tr>${rows.join("")}</table>`;
-    };
 
     const config = ConfigProvider.layer(
       ConfigProvider.fromUnknown({
         INGESTION_CONTAINER_SECRET: "test-secret",
-        INGESTION_ENABLED_SOURCES: "upickitaz",
+        INGESTION_ENABLED_SOURCES: source,
       }),
     );
 
@@ -6556,13 +6537,23 @@ describe("EnginePhotoMirror R2 host wiring", () => {
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         yield* setupSchema;
-        yield* seedUpickitazCensusBaseline;
+
+        const seed =
+          source === "upickitaz"
+            ? seedUpickitazCensusBaseline
+            : seedGenesismetalrecyclingCensusBaseline;
+
+        yield* seed;
         const sql = yield* SqlClient.SqlClient;
         const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
 
+        const [baseline] = yield* sql`
+          SELECT accepted, yard_counts, published_at < ${Date.parse(DAY)} AS before_today
+          FROM inventory.source_census_baseline WHERE source=${source}`;
+
         const run = () =>
           runDuePass(
-            { day: DAY, requestedSources: ["upickitaz"], republish: false },
+            { day: DAY, requestedSources: [source], republish: false },
             dbLayer,
             () => Effect.die("Unexpected legacy HTTP request"),
             () => Effect.die("Unexpected legacy container request"),
@@ -6571,7 +6562,7 @@ describe("EnginePhotoMirror R2 host wiring", () => {
             () => Effect.void,
             () => Effect.succeed(true),
             missing,
-            (source) => createSourceProgressStore(r2.bucket, source),
+            (name) => createSourceProgressStore(r2.bucket, name),
             { load: missing, save: () => Effect.void },
             { load: missing, merge: () => Effect.void, reserve: () => Effect.void },
             { load: () => Effect.succeed([]), merge: () => Effect.void },
@@ -6609,17 +6600,90 @@ describe("EnginePhotoMirror R2 host wiring", () => {
 
         const published = yield* sql`
           SELECT location_code, count(*)::int AS total, min(vin) AS first_key
-          FROM inventory.vehicle WHERE source='upickitaz' AND first_sighting='yard_backfill'
+          FROM inventory.vehicle WHERE source=${source} AND first_sighting='yard_backfill'
           AND missing_since_at IS NULL GROUP BY location_code ORDER BY location_code`;
 
         const [search] = yield* sql`
           SELECT count(*)::int AS total, count(*) FILTER (WHERE alert_eligible)::int AS alerts
-          FROM search.vehicle WHERE source='upickitaz'`;
+          FROM search.vehicle WHERE source=${source}`;
 
-        return { first, second, published, search };
+        return { baseline, first, second, published, search };
       }).pipe(Effect.provide(Layer.mergeAll(PgliteClient.layer({}), config))),
     );
 
+    expect(r2.keys().filter((key) => key.startsWith(`engine-parts/${DAY}/${source}/`))).toEqual([]);
+
+    return result;
+  }
+
+  test("genesismetalrecycling backfills Madison through the HTTP Worker without arrival alerts", async () => {
+    const searchUrl = "https://genesismetalrecycling.com/inventory-search/";
+    const ajaxUrl = "https://genesismetalrecycling.com/wp-admin/admin-ajax.php";
+    const requests: string[] = [];
+
+    const result = await publishYardConnect("genesismetalrecycling", (request) => {
+      requests.push(request.url);
+
+      if (request.url === searchUrl) {
+        return `<html><head><script>var yardconnectPublic = {"ajax_url":"${ajaxUrl}","nonce":"abc123"};</script></head>
+          <body><select name="make">${yardConnectMakes}</select></body></html>`;
+      }
+
+      if (request.url === ajaxUrl) return yardConnectTable(290, 1);
+      throw new Error("Unexpected Genesis request");
+    });
+
+    expect(result.baseline).toEqual({
+      accepted: 290,
+      yard_counts: [{ code: "MADISON", accepted: 290 }],
+      before_today: true,
+    });
+    expect(result.first.outcomes).toMatchObject([
+      { source: "genesismetalrecycling", status: "published", accepted: 290 },
+    ]);
+    expect(result.second.dueCount).toBe(0);
+    expect(result.published).toEqual([
+      {
+        location_code: "MADISON",
+        total: 290,
+        first_key: "~nv1:genesismetalrecycling:MADISON:000000000001:g1",
+      },
+    ]);
+    expect(result.search).toEqual({ total: 290, alerts: 0 });
+    expect(requests).toEqual([searchUrl, ajaxUrl]);
+  }, 30_000);
+
+  test("upickitaz publishes both lots through the HTTP Worker as backfill without arrival alerts", async () => {
+    const lots = [
+      { name: "Flagstaff", path: "flagstaff", count: 782, offset: 10000, nonce: "aa1234" },
+      { name: "Prescott Valley", path: "prescott", count: 1601, offset: 20000, nonce: "bb5678" },
+    ];
+
+    const ajaxUrl = "https://upickitaz.com/wp-admin/admin-ajax.php";
+    const requests: string[] = [];
+
+    const serve = (request: typeof EngineFetchPayloadJson.Type) => {
+      const params = new URLSearchParams(request.body);
+      const isListing = request.url === ajaxUrl;
+
+      const lot = lots.find((item) =>
+        isListing
+          ? params.get("lot") === item.name && params.get("nonce") === item.nonce
+          : request.url === `https://upickitaz.com/search-inventory-${item.path}/`,
+      );
+
+      if (lot === undefined) throw new Error("Unexpected U-Pick-It request");
+      requests.push(request.url);
+
+      if (isListing === false) {
+        return `<html><head><script>var yardconnectPublic = {"ajax_url":"${ajaxUrl}","nonce":"${lot.nonce}"};</script></head>
+          <body><input type="hidden" name="lot" value="${lot.name}"/><select name="make">${yardConnectMakes}</select></body></html>`;
+      }
+
+      return yardConnectTable(lot.count, lot.offset);
+    };
+
+    const result = await publishYardConnect("upickitaz", serve);
     expect(result.first.outcomes).toMatchObject([
       { source: "upickitaz", status: "published", accepted: 2383 },
     ]);
@@ -6643,7 +6707,6 @@ describe("EnginePhotoMirror R2 host wiring", () => {
       "https://upickitaz.com/search-inventory-prescott/",
       ajaxUrl,
     ]);
-    expect(r2.keys().filter((key) => key.startsWith(`engine-parts/${DAY}/upickitaz/`))).toEqual([]);
   }, 30_000);
 
   test("upullitne clears stale yard_arrival_baseline via migration 83, resolves multi-page grid cards and R2 photo mirroring through runDuePass as yard_backfill without legacy TAP or yardsmartapp URL leaks", async () => {

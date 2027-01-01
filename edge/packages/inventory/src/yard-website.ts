@@ -161,6 +161,7 @@ const providerWebsites = new Map<string, string>([
   ["tearapart", "https://tearapart.com/"],
   ["upullitne", "https://upullitne.com/"],
   ["upickitaz", "https://upickitaz.com/"],
+  ["genesismetalrecycling", "https://genesismetalrecycling.com/"],
   ["upullrparts", "https://upullrparts.com/contact/"],
   ["wrenchapart", "https://wrenchapart.com/"],
   ["ipullupull", "https://ipullupull.com/locations/"],

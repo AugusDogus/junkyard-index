@@ -117,6 +117,7 @@ const sourceDefaults: Record<IngestionSource, YardService> = {
   thoroldauto: fullService, // Evidence: yard-service-classification.md#thoroldauto
   paulthin: both, // Evidence: yard-service-classification.md#paulthin
   upickitaz: selfService, // Evidence: yard-service-classification.md#upickitaz
+  genesismetalrecycling: both, // Evidence: yard-service-classification.md#genesismetalrecycling
   yard_os: selfService, // First-party Yard OS self-serve intake feed
   row52: {
     kind: "unknown",

@@ -364,6 +364,18 @@ export function parseYardConnectBootstrap(
     }
   }
 
+  if (config.locationParam === undefined) {
+    for (const [tag] of document.matchAll(/<(?:input|select)\b[^>]*>/giu)) {
+      const name = readTagAttribute(tag, "name");
+
+      if (name === "lot" || name === "location") {
+        throw new Error(
+          `${config.label} single-yard search unexpectedly requires a location. Check the yard configuration before publishing.`,
+        );
+      }
+    }
+  }
+
   const payload = extractYardConnectPublicPayload(html, config.label);
   const expectedOrigin = URL.parse(config.origin)?.origin;
   const parsedAjax = URL.parse(payload.ajaxUrl, config.origin);

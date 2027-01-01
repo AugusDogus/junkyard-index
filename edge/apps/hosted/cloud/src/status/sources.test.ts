@@ -365,16 +365,25 @@ test("YardConnect yards are active status providers while brandywine remains ret
       yield* insertPublication("upullitne", "DES MOINES", fresh1h, fresh1h - 60_000);
       yield* insertYard("upickitaz", "FLAGSTAFF", fresh1h);
       yield* insertPublication("upickitaz", "FLAGSTAFF", fresh1h, fresh1h - 60_000);
+      yield* insertYard("genesismetalrecycling", "MADISON", fresh1h);
+      yield* insertPublication("genesismetalrecycling", "MADISON", fresh1h, fresh1h - 60_000);
       const readings = yield* readSourceHealth(NOW);
 
       return {
         upickitaz: providerHealth("upickitaz", readings),
+        genesismetalrecycling: providerHealth("genesismetalrecycling", readings),
         upullitne: providerHealth("upullitne", readings),
         brandywine: providerHealth("brandywine", readings),
       };
     }).pipe(Effect.provide(PgliteClient.layer())),
   );
 
+  expect(result.genesismetalrecycling).toEqual({
+    source: "genesismetalrecycling",
+    name: "Genesis Metal Recycling",
+    lastPublishedAt: iso(NOW - 1 * HOUR_MS),
+    fresh: true,
+  });
   expect(result.upickitaz).toEqual({
     source: "upickitaz",
     name: "U-Pick-It Arizona",
