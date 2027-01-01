@@ -30,6 +30,7 @@ import type {
   BountyPayoutReleaseResult,
   BountyReadResult,
   BountyUrlResult,
+  PublicBountyOgReadResult,
 } from "../bounties/service.ts";
 import type { BountyHandoffResult } from "../bounties/handoff.ts";
 import type { BountyListFilter } from "../bounties/store.ts";
@@ -121,6 +122,9 @@ export type ViewerService = {
     cookie: string,
     filter: BountyListFilter,
   ) => Effect.Effect<BountyReadResult, RpcCallError>;
+  readonly readPublicBountyOg: (
+    bountyId: string,
+  ) => Effect.Effect<PublicBountyOgReadResult, RpcCallError>;
   readonly writeBountyBoard: (
     cookie: string,
     command: BountyCommand,

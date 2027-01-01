@@ -2,14 +2,29 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 import {
+  bountyOgImagePath,
+  bountyOgImageUrl,
+  isOgImagePath,
+  carMakeOgImagePath,
+  carMakeOgImageUrl,
+  carModelOgImagePath,
+  carModelOgImageUrl,
+  ogImagePrefix,
+  ogImageVersion,
   openGraphImagePath,
+  parseOgImageRoute,
   socialCardAssetPath,
   socialCardPath,
   socialCardUrl,
+  yardOgImagePath,
+  yardOgImageUrl,
+  yardOgImageUrlFromCanonical,
 } from "./social-card.ts";
 
 const APPROVED_SOCIAL_CARD_SHA256 =
   "71f077a8a58932f9b41f22b802985ffef118fa092e695f4eef144f3cf39d4cc5";
+
+const SAMPLE_BOUNTY_ID = "550e8400-e29b-41d4-a716-446655440000";
 
 describe("social card metadata and asset", () => {
   test("exports a versioned social card URL separate from /opengraph-image", () => {
@@ -17,16 +32,102 @@ describe("social card metadata and asset", () => {
     expect(openGraphImagePath).toBe("/opengraph-image");
     expect(socialCardPath).toBe("/social-card-v2.png");
     expect(socialCardUrl).toBe("https://junkyardindex.com/social-card-v2.png");
+    expect(ogImageVersion).toBe("v1");
+    expect(ogImagePrefix).toBe("/og/v1");
   });
 
-  test("SiteHead.astro points og:image and twitter:image to socialCardUrl", () => {
-    const source = readFileSync(new URL("../components/SiteHead.astro", import.meta.url), "utf8");
+  test("builds and parses versioned dynamic OG image paths with strict validation", () => {
+    expect(bountyOgImagePath(SAMPLE_BOUNTY_ID)).toBe(`/og/v1/bounty/${SAMPLE_BOUNTY_ID}.png`);
+    expect(bountyOgImageUrl(SAMPLE_BOUNTY_ID)).toBe(
+      `https://junkyardindex.com/og/v1/bounty/${SAMPLE_BOUNTY_ID}.png`,
+    );
+    expect(bountyOgImageUrl("not-a-uuid")).toBe(socialCardUrl);
 
-    expect(source).toContain('import { socialCardUrl } from "../content/social-card.ts";');
-    expect(source).toContain("const image = socialCardUrl;");
-    expect(source).toContain('<meta property="og:image" content={image} />');
-    expect(source).toContain('<meta name="twitter:image" content={image} />');
-    expect(source).not.toContain("/opengraph-image");
+    expect(yardOgImagePath("texas", "pick-n-pull-austin")).toBe(
+      "/og/v1/yard/texas/pick-n-pull-austin.png",
+    );
+    expect(yardOgImageUrl("texas", "pick-n-pull-austin")).toBe(
+      "https://junkyardindex.com/og/v1/yard/texas/pick-n-pull-austin.png",
+    );
+    expect(yardOgImageUrlFromCanonical("/junkyards/texas/pick-n-pull-austin")).toBe(
+      "https://junkyardindex.com/og/v1/yard/texas/pick-n-pull-austin.png",
+    );
+    expect(yardOgImageUrlFromCanonical("/junkyards/texas/pick-n-pull-austin/make/ford")).toBe(
+      socialCardUrl,
+    );
+    expect(yardOgImageUrlFromCanonical("/junkyards/texas")).toBe(socialCardUrl);
+
+    expect(carMakeOgImagePath("ford")).toBe("/og/v1/make/ford.png");
+    expect(carMakeOgImageUrl("ford")).toBe("https://junkyardindex.com/og/v1/make/ford.png");
+    expect(carMakeOgImageUrl("BAD/SLUG")).toBe(socialCardUrl);
+
+    expect(carModelOgImagePath("ford", "f-150")).toBe("/og/v1/model/ford/f-150.png");
+    expect(carModelOgImageUrl("ford", "f-150")).toBe(
+      "https://junkyardindex.com/og/v1/model/ford/f-150.png",
+    );
+    expect(carModelOgImageUrl("ford", "../etc")).toBe(socialCardUrl);
+
+    expect(parseOgImageRoute(`/og/v1/bounty/${SAMPLE_BOUNTY_ID}.png`)).toEqual({
+      kind: "bounty",
+      id: SAMPLE_BOUNTY_ID,
+    });
+    expect(parseOgImageRoute("/og/v1/yard/texas/pick-n-pull-austin.png")).toEqual({
+      kind: "yard",
+      stateSlug: "texas",
+      yardSlug: "pick-n-pull-austin",
+    });
+    expect(parseOgImageRoute("/og/v1/make/ford.png")).toEqual({
+      kind: "make",
+      makeSlug: "ford",
+    });
+    expect(parseOgImageRoute("/og/v1/model/ford/f-150.png")).toEqual({
+      kind: "model",
+      makeSlug: "ford",
+      modelSlug: "f-150",
+    });
+
+    for (const invalid of [
+      "/og/v1/bounty/not-a-uuid.png",
+      `/og/v1/bounty/${SAMPLE_BOUNTY_ID.toUpperCase()}.png`,
+      "/og/v1/yard/texas/austin/extra.png",
+      "/og/v1/yard/Texas/austin.png",
+      "/og/v1/make/../secret.png",
+      "/og/v1/make/ford%20focus.png",
+      `/og/v1/make/${"a".repeat(81)}.png`,
+      "/og/v1/unknown/ford.png",
+      "/og/v2/make/ford.png",
+      "/social-card-v2.png",
+    ]) {
+      expect(parseOgImageRoute(invalid)).toBeNull();
+    }
+
+    expect(isOgImagePath("/og/v1/make/ford.png")).toBe(true);
+    expect(isOgImagePath("/og/v1/make/ford.jpg")).toBe(false);
+  });
+
+  test("SiteHead.astro defaults og:image and twitter:image to socialCardUrl and wires dynamic pages", () => {
+    const siteHead = readFileSync(new URL("../components/SiteHead.astro", import.meta.url), "utf8");
+    const makePage = readFileSync(new URL("../pages/cars/[make].astro", import.meta.url), "utf8");
+
+    const modelPage = readFileSync(
+      new URL("../pages/cars/[make]/[model].astro", import.meta.url),
+      "utf8",
+    );
+
+    const yardShell = readFileSync(
+      new URL("../pages/build-data/yard-shell.astro", import.meta.url),
+      "utf8",
+    );
+
+    expect(siteHead).toContain('import { socialCardUrl } from "../content/social-card.ts";');
+    expect(siteHead).toContain("const image = Astro.props.image ?? socialCardUrl;");
+    expect(siteHead).toContain('<meta property="og:image" content={image} />');
+    expect(siteHead).toContain('<meta name="twitter:image" content={image} />');
+    expect(siteHead).not.toContain("/opengraph-image");
+
+    expect(makePage).toContain("ogImage={carMakeOgImageUrl(page.slug)}");
+    expect(modelPage).toContain("ogImage={carModelOgImageUrl(make.slug, model.slug)}");
+    expect(yardShell).toContain('image="YARD_DOCUMENT_IMAGE"');
   });
 
   test("public/social-card.png is the approved 1200x630 PNG", () => {

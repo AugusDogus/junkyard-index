@@ -25,7 +25,7 @@ def stripe_fixture(database_socket, signer):
                   "prices": {"liteMonthly": "price_L1", "liteAnnual": "price_L2",
                              "fullMonthly": "price_F1", "fullAnnual": "price_F2"}}
         marketing = worker(fixture, "Marketing", '''
-            (name="Account",service="Account"), (name="Dashboard",service="Dashboard"),
+            (name="Account",service="Account"), (name="Dashboard",service="Dashboard"), (name="OgImage",service="deny"),
             (name="Api",service="deny"), (name="ASSETS",service="deny"),
             (name="JUNKYARD_READ_INGRESS",text="production"),
             (name="JUNKYARD_PRODUCTION_WRITES",text="true")''')

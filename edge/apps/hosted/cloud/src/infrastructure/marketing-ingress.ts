@@ -1,5 +1,9 @@
 import { isSiteAssetPath } from "./dashboard-asset.ts";
-import { socialCardPath } from "@junkyard-index/marketing/social-card";
+import {
+  isOgImagePath,
+  ogImagePrefix,
+  socialCardPath,
+} from "@junkyard-index/marketing/social-card";
 import { photoPrefix } from "../photos/donor-photo.ts";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { protectedRoute } from "../account/guest-route.ts";
@@ -115,6 +119,8 @@ export const isBuyerRead = (path: string, documents: ReadonlySet<string>) =>
   publicApis.has(path) ||
   statusPath(path) !== undefined ||
   isPhotoRead(path) ||
+  isOgImagePath(path) ||
+  path.startsWith(`${ogImagePrefix}/`) ||
   path === "/search" ||
   path === "/yard-os" ||
   path === "/yard-os/demo" ||

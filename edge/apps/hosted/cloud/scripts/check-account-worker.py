@@ -50,7 +50,7 @@ with socket.socket() as listener:
 with tempfile.TemporaryDirectory(prefix="jyi-account-worker-") as directory:
     fixture = Path(directory)
     ingress = worker(fixture, "Marketing", f'''(name = "Account", service = "Account"),
-        (name = "ASSETS", service = "assets"), (name = "Dashboard", service = "Dashboard"), (name = "Api",service = "assets"),
+        (name = "ASSETS", service = "assets"), (name = "Dashboard", service = "Dashboard"), (name = "OgImage", service = "assets"), (name = "Api",service = "assets"),
         (name = "PARALLEL_ORACLE_KEY", text = "{key}")''')
     dashboard = worker(fixture, "Dashboard", "")
     sandbox = json.dumps(json.dumps({"token":"private-read","liteMonthly":"lt-month","liteAnnual":"lt-year",

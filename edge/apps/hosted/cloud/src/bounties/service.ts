@@ -73,12 +73,18 @@ import {
   canUploadProofPhoto,
   listBountyBoard,
   mutateBounty,
+  type PublicBountyOg,
+  readPublicBountyOgById,
 } from "./store.ts";
 import { changeTerms } from "./terms.ts";
 
 export type BountyReadResult =
   | { readonly ok: true; readonly state: BountyBoardState }
   | { readonly ok: false; readonly status: 503; readonly message: string };
+
+export type PublicBountyOgReadResult =
+  | { readonly ok: true; readonly bounty: PublicBountyOg | null }
+  | { readonly ok: false; readonly status: 503 };
 
 /** What happened to the buyer's payment: `pending` means it is still held and will be retried. */
 type BountyRefund = "none" | "refunded" | "pending";
@@ -1368,3 +1374,17 @@ export const receiveBountyStripeWebhook = Effect.fnUntraced(function* (
     ),
   );
 });
+
+export const readPublicBountyOg = (bountyId: string) =>
+  readPublicBountyOgById(bountyId).pipe(
+    Effect.map((bounty): PublicBountyOgReadResult => ({ ok: true, bounty })),
+    Effect.catch((error) =>
+      Effect.logError(
+        "Could not read public bounty OG metadata",
+        safeFailureFields("account.readPublicBountyOg", error),
+      ).pipe(
+        Effect.andThen(reportFailure("account.readPublicBountyOg")(Cause.fail(error))),
+        Effect.as({ ok: false, status: 503 } satisfies PublicBountyOgReadResult),
+      ),
+    ),
+  );

@@ -73,6 +73,7 @@
     "@junkyard-index/inventory": "workspace:*",
     "@junkyard-index/marketing": "workspace:*",
     "@junkyard-index/search": "workspace:*",
+    "@resvg/resvg-wasm": "2.6.2",
     "@sentry/cloudflare": "10.75.0",
     "@vercel/flags-core": "1.11.0",
     "alchemy": "2.0.0-beta.80",

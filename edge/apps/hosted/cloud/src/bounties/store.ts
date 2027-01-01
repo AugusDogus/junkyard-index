@@ -1179,3 +1179,66 @@ export const mutateBounty = Effect.fnUntraced(function* (
       ),
     );
 });
+
+const PublicBountyOgRow = Schema.Struct({
+  id: Schema.String,
+  part_name: Schema.String,
+  year_min: Schema.Int,
+  year_max: Schema.Int,
+  make: Schema.String,
+  model: Schema.String,
+  bounty_cents: Schema.Int,
+  destination_city: Schema.NullOr(Schema.String),
+  destination_state: Schema.NullOr(Schema.String),
+});
+
+export interface PublicBountyOg {
+  readonly id: string;
+  readonly partName: string;
+  readonly yearMin: number;
+  readonly yearMax: number;
+  readonly make: string;
+  readonly model: string;
+  readonly bountyCents: number;
+  readonly destinationCity: string | null;
+  readonly destinationState: string | null;
+}
+
+/**
+ * Reads only the public non-PII fields needed to render a single bounty OG card.
+ * Never selects ZIP codes, buyer names, puller names, or contact details.
+ */
+export const readPublicBountyOgById = Effect.fnUntraced(function* (bountyId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(PublicBountyOgRow))(
+    yield* sql`SELECT
+        id::text AS id,
+        part_name,
+        year_min,
+        year_max,
+        make,
+        model,
+        bounty_cents,
+        destination_city,
+        destination_state
+      FROM bounties.bounty
+      WHERE id = ${bountyId}::uuid
+        AND status <> 'cancelled'
+      LIMIT 1`,
+  );
+
+  if (!row) return null;
+
+  return {
+    id: row.id,
+    partName: row.part_name,
+    yearMin: row.year_min,
+    yearMax: row.year_max,
+    make: row.make,
+    model: row.model,
+    bountyCents: row.bounty_cents,
+    destinationCity: row.destination_city,
+    destinationState: row.destination_state,
+  } satisfies PublicBountyOg;
+});

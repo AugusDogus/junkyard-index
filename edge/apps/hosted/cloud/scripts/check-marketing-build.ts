@@ -13,6 +13,8 @@ import {
   marketingBuild,
   marketingCompatibility,
   marketingUploadBudget,
+  ogImageBuild,
+  ogImageUploadBudget,
   workerBuild,
 } from "../src/infrastructure/worker-build.ts";
 
@@ -25,6 +27,7 @@ for (const [id, main, build, budget] of [
   ["AccountBudget", "../src/account.ts", accountBuild, accountUploadBudget],
   ["ApiBudget", "../src/api.ts", apiBuild, apiUploadBudget],
   ["DashboardBudget", "../src/dashboard.ts", dashboardBuild, dashboardUploadBudget],
+  ["OgImageBudget", "../src/og-image.ts", ogImageBuild, ogImageUploadBudget],
   ["SnapshotsBudget", "../src/snapshot-worker.ts", workerBuild, 1_000_000],
   ["SitePagesBudget", "../src/site-worker.ts", workerBuild, 1_000_000],
 ] as const) {

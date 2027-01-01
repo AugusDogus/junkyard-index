@@ -10,10 +10,11 @@ import { databaseConnection } from "./alchemy.database.ts";
 import SnapshotsLive, { Snapshots } from "./src/snapshot-worker.ts";
 import SitePagesLive, { SitePages } from "./src/site-worker.ts";
 import DashboardLive from "./src/dashboard.ts";
+import OgImageLive from "./src/og-image.ts";
 import MarketingLive from "./src/marketing.ts";
 import { Marketing } from "./src/infrastructure/marketing-worker.ts";
 
-const siteLayers = Layer.mergeAll(ApiLive, AccountLive, DashboardLive, MarketingLive);
+const siteLayers = Layer.mergeAll(ApiLive, AccountLive, DashboardLive, OgImageLive, MarketingLive);
 
 export const parallelSite = Effect.gen(function* () {
   const stage = yield* Stage;

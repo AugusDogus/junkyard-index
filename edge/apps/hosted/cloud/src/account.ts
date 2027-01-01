@@ -3,6 +3,7 @@ import { readBountyHandoff } from "./bounties/handoff.ts";
 import {
   authorizeBountyProofUpload,
   readBountyBoard,
+  readPublicBountyOg,
   receiveBountyStripeWebhook,
   releaseBountyPayout,
   startBountyEscrowCheckout,
@@ -460,6 +461,12 @@ export default Account.make(
           Effect.provide(database),
           Effect.tapCause(reportFailure("account.readBountyBoard")),
           Effect.mapError(() => unavailable("readBountyBoard")),
+        ),
+      readPublicBountyOg: (bountyId) =>
+        readPublicBountyOg(bountyId).pipe(
+          Effect.provide(database),
+          Effect.tapCause(reportFailure("account.readPublicBountyOg")),
+          Effect.mapError(() => unavailable("readPublicBountyOg")),
         ),
       writeBountyBoard: (cookie, command) =>
         signer.pipe(

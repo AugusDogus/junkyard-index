@@ -3,6 +3,7 @@ import { cn } from "cn";
 import { describeMake } from "../../content/make-catalog.ts";
 import { count, plural } from "../../content/inventory-format.ts";
 import { siteOrigin } from "../../content/site-origin.ts";
+import { carMakeOgImageUrl } from "../../content/social-card.ts";
 import InventoryLayout from "../../layouts/InventoryLayout.astro";
 import DirectoryFreshness from "../../components/DirectoryFreshness.astro";
 import { FreshnessBadge } from "../../components/FreshnessBadge.tsx";
@@ -50,7 +51,15 @@ const columns =
       : "max-w-2xl";
 ---
 
-<InventoryLayout {title} {description} {crumbs} {nodes} noIndexFollow={!page.indexable}>
+<InventoryLayout
+  {title}
+  {description}
+  ogImage={carMakeOgImageUrl(page.slug)}
+  ogImageAlt={`${page.name} at salvage yards`}
+  {crumbs}
+  {nodes}
+  noIndexFollow={!page.indexable}
+>
   <header class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
     <div class="min-w-0">
       <h1 class="text-display-s leading-[1.06] font-semibold tracking-tight text-balance">

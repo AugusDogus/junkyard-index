@@ -21,6 +21,7 @@
     "./stand-in": "./src/components/stand-in/StandIn.tsx",
     "./stand-in/drawing-index": "./src/components/stand-in/drawing-index.ts",
     "./stand-in/page-art": "./src/components/stand-in/page-art.ts",
+    "./stand-in/scene": "./src/components/stand-in/scene.ts",
     "./stand-in/load": "./src/components/stand-in/load-art.ts",
     "./yard-view": "./src/components/yard/YardView.tsx",
     "./public-navigation": "./src/components/PublicNavigation.tsx",

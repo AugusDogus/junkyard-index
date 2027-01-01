@@ -1,6 +1,8 @@
-import { socialCardUrl } from "@junkyard-index/marketing/social-card";
+import { bountyOgImageUrl, socialCardUrl } from "@junkyard-index/marketing/social-card";
 import { describe, expect, test } from "bun:test";
 import { bountiesHead } from "./metadata.ts";
+
+const SAMPLE_BOUNTY_ID = "550e8400-e29b-41d4-a716-446655440000";
 
 describe("bountiesHead", () => {
   test("clean /bounties emits canonical, indexable robots, social cards, and structured data", () => {
@@ -47,8 +49,8 @@ describe("bountiesHead", () => {
     });
   });
 
-  test("parameterized /bounties emits noindex, follow with canonical and social cards", () => {
-    const head = bountiesHead(true);
+  test("parameterized /bounties without a loaded bounty falls back to shared socialCardUrl", () => {
+    const head = bountiesHead(true, null);
 
     expect(head.links).toEqual([{ rel: "canonical", href: "https://junkyardindex.com/bounties" }]);
     expect(head.meta).toContainEqual({ name: "robots", content: "noindex, follow" });
@@ -57,10 +59,43 @@ describe("bountiesHead", () => {
       property: "og:url",
       content: "https://junkyardindex.com/bounties",
     });
+    expect(head.meta).toContainEqual({ property: "og:image", content: socialCardUrl });
+    expect(head.meta).toContainEqual({ name: "twitter:image", content: socialCardUrl });
     expect(head.meta).toContainEqual({
       name: "twitter:card",
       content: "summary_large_image",
     });
     expect(head.scripts).toEqual([]);
+  });
+
+  test("focused single bounty emits versioned bounty OG image, title, description, and zero PII", () => {
+    const head = bountiesHead(true, {
+      id: SAMPLE_BOUNTY_ID,
+      partName: "Driver Side LED Headlight",
+      yearMin: 2004,
+      yearMax: 2008,
+      make: "Ford",
+      model: "F-150",
+      bountyCents: 15000,
+      destinationCity: "Austin",
+      destinationState: "TX",
+    });
+
+    const expectedImage = bountyOgImageUrl(SAMPLE_BOUNTY_ID);
+
+    expect(head.meta).toContainEqual({ property: "og:image", content: expectedImage });
+    expect(head.meta).toContainEqual({ name: "twitter:image", content: expectedImage });
+    expect(head.meta).toContainEqual({
+      property: "og:url",
+      content: `https://junkyardindex.com/bounties?bounty=${SAMPLE_BOUNTY_ID}`,
+    });
+    expect(head.meta).toContainEqual({
+      property: "og:title",
+      content: "$150 Bounty: Driver Side LED Headlight (2004-2008 Ford F-150) | Junkyard Index",
+    });
+
+    const serialized = JSON.stringify(head.meta);
+    expect(serialized).toContain("Austin, TX");
+    expect(serialized).not.toContain("78701");
   });
 });
