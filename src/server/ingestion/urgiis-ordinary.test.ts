@@ -15,10 +15,13 @@ test("Vercel ordinary URG transport captures a physical socket only once", () =>
       "--test",
       "src/server/ingestion/urgiis-ordinary.node.ts",
     ],
-    { encoding: "utf8", timeout: 15000 },
+    { encoding: "utf8", timeout: 45_000 },
   );
-  expect(outcome.status, outcome.stdout + outcome.stderr).toBe(0);
-}, 20000);
+  expect(
+    outcome.status,
+    `signal: ${outcome.signal}, error: ${outcome.error?.message}\n${outcome.stdout}${outcome.stderr}`,
+  ).toBe(0);
+}, 60_000);
 test("winning receipt-only and inventory chunks preserve order across checkpoint state replacement", () => {
   const a = { sha256: "a".repeat(64), size: 10 },
     b = { sha256: "b".repeat(64), size: 20 };

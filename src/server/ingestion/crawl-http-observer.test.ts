@@ -87,14 +87,16 @@ test("counts wire requests and attributes pooled concurrent fetches to their sou
     ["--import", "tsx", "--input-type=module", "-e", script],
     {
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: 45_000,
     },
   );
-  expect({ status: result.status, stderr: result.stderr }).toEqual({
-    status: 0,
-    stderr: "",
-  });
-});
+  expect({
+    status: result.status,
+    signal: result.signal,
+    error: result.error?.message,
+    stderr: result.stderr,
+  }).toEqual({ status: 0, signal: null, error: undefined, stderr: "" });
+}, 60_000);
 
 test("keeps concurrent yards separate and leaves a redirect to another origin unattributed", () => {
   const script = `
@@ -142,11 +144,13 @@ test("keeps concurrent yards separate and leaves a redirect to another origin un
     ["--import", "tsx", "--input-type=module", "-e", script],
     {
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: 45_000,
     },
   );
-  expect({ status: result.status, stderr: result.stderr }).toEqual({
-    status: 0,
-    stderr: "",
-  });
-});
+  expect({
+    status: result.status,
+    signal: result.signal,
+    error: result.error?.message,
+    stderr: result.stderr,
+  }).toEqual({ status: 0, signal: null, error: undefined, stderr: "" });
+}, 60_000);

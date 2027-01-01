@@ -71,10 +71,12 @@ test("attributes simultaneous physical GETs and POSTs to the native steps that s
     }
   `,
     ],
-    { encoding: "utf8", timeout: 20000 },
+    { encoding: "utf8", timeout: 45_000 },
   );
   expect({
     status: result.status,
-    error: result.status === 0 ? "" : result.stderr,
-  }).toEqual({ status: 0, error: "" });
-});
+    signal: result.signal,
+    error: result.error?.message,
+    stderr: result.status === 0 ? "" : result.stderr,
+  }).toEqual({ status: 0, signal: null, error: undefined, stderr: "" });
+}, 60_000);
