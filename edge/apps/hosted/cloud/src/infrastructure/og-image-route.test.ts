@@ -13,6 +13,8 @@ import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
 import type { PublicBountyOg } from "../bounties/store.ts";
+import { buildOgSvg, type OgCard } from "../og-image/card.ts";
+import { buildModelOgCard } from "../og-image/drawing-select.ts";
 import { renderOgCardToPng } from "../og-image/render.ts";
 import { SiteSnapshotFormat } from "../site-snapshots/format.ts";
 import { createSitePages } from "../site-snapshots/pages.ts";
@@ -652,5 +654,193 @@ describe("serveOgImage route", () => {
 
     expect(renderCalls).toBe(0);
     expect(entries.size).toBe(0);
+  });
+
+  test("renders bounty route with model car drawing, drops tile for long text, and keeps text-only layout when no drawing or art exists", async () => {
+    const renderedCards: OgCard[] = [];
+
+    const ogImage: OgImageRenderer = {
+      renderCard: (card) =>
+        Effect.promise(async () => {
+          renderedCards.push(card);
+
+          return renderOgCardToPng(card);
+        }),
+    };
+
+    const assets = makeAssets();
+    const snapshots = makeSnapshotFixture();
+
+    const f150ModelCard = await Effect.runPromise(
+      buildModelOgCard(
+        {
+          make: { name: "Ford", slug: "ford" },
+          model: {
+            name: "F-150",
+            slug: "f-150",
+            title: "Ford F-150",
+            count: 180,
+            minYear: 2004,
+            maxYear: 2008,
+            indexable: true,
+          },
+          yards: [],
+          arrivals: [],
+          siblings: [],
+          bodyTypes: { sample: "pickup" },
+        },
+        assets,
+        ORIGIN,
+        new Map(),
+      ),
+    );
+
+    if (!f150ModelCard) throw new Error("Expected f150ModelCard");
+
+    // 1. Known car (Ford F-150) includes the exact same car drawing markup on the right side.
+    const f150Res = await Effect.runPromise(
+      serveOgImage({
+        account: {
+          readPublicBountyOg: () => Effect.succeed({ ok: true as const, bounty: SAMPLE_BOUNTY }),
+        },
+        ogImage,
+        snapshots,
+        assets,
+        origin: ORIGIN,
+        path: bountyOgImagePath(BOUNTY_ID, SAMPLE_BOUNTY) ?? "",
+        method: "GET",
+        production: true,
+        cache: null,
+        artCache: new Map(),
+      }),
+    );
+
+    const f150Web = HttpServerResponse.toWeb(f150Res);
+    expect(f150Web.status).toBe(200);
+    expect(f150Web.headers.get("content-type")).toBe("image/png");
+    expect(new Uint8Array(await f150Web.arrayBuffer())).not.toEqual(sharedSocialCardBytes);
+
+    const f150Card = renderedCards[0];
+    expect(f150Card?.kind).toBe("bounty");
+
+    if (!f150Card || f150Card.kind !== "bounty") throw new Error("Expected bounty card");
+
+    expect(f150Card.tile?.carMarkup).toBe(f150ModelCard.tile.carMarkup);
+    expect(buildOgSvg(f150Card)).toContain('id="og-tile-clip-0"');
+    expect(buildOgSvg(f150Card)).toContain('x="716" y="162" width="420" height="256"');
+
+    // 2. Very long part name drops the drawing cleanly so text stays readable.
+    const longBounty: PublicBountyOg = {
+      ...SAMPLE_BOUNTY,
+      partName:
+        "OEM Complete Rear Differential Axle Assembly with 3.73 Limited Slip Carrier, Disc Brake Calipers, and ABS Wheel Speed Sensors",
+      yearMin: 2003,
+      yearMax: 2009,
+      make: "Chevrolet",
+      model: "Silverado 2500",
+      bountyCents: 37500,
+      destinationCity: "Rancho Cucamonga",
+      destinationState: "CA",
+    };
+
+    const longRes = await Effect.runPromise(
+      serveOgImage({
+        account: {
+          readPublicBountyOg: () => Effect.succeed({ ok: true as const, bounty: longBounty }),
+        },
+        ogImage,
+        snapshots,
+        assets,
+        origin: ORIGIN,
+        path: bountyOgImagePath(BOUNTY_ID, longBounty) ?? "",
+        method: "GET",
+        production: true,
+        cache: null,
+        artCache: new Map(),
+      }),
+    );
+
+    const longWeb = HttpServerResponse.toWeb(longRes);
+    expect(longWeb.status).toBe(200);
+    expect(longWeb.headers.get("content-type")).toBe("image/png");
+    expect(new Uint8Array(await longWeb.arrayBuffer())).not.toEqual(sharedSocialCardBytes);
+
+    const longCard = renderedCards[1];
+
+    if (!longCard || longCard.kind !== "bounty") throw new Error("Expected long bounty card");
+
+    const longSvg = buildOgSvg(longCard);
+    expect(longSvg).not.toContain('id="og-tile-clip-0"');
+    expect(longSvg).toMatch(/Rancho [A-Za-z ]+\.\.\., CA/u);
+
+    // 3. Car with no drawing keeps full-width text-only layout (200 image/png, not fallback card).
+    const noDrawingBounty: PublicBountyOg = {
+      ...SAMPLE_BOUNTY,
+      make: "Toyota",
+      model: "Tacoma",
+    };
+
+    const noDrawingRes = await Effect.runPromise(
+      serveOgImage({
+        account: {
+          readPublicBountyOg: () => Effect.succeed({ ok: true as const, bounty: noDrawingBounty }),
+        },
+        ogImage,
+        snapshots,
+        assets,
+        origin: ORIGIN,
+        path: bountyOgImagePath(BOUNTY_ID, noDrawingBounty) ?? "",
+        method: "GET",
+        production: true,
+        cache: null,
+        artCache: new Map(),
+      }),
+    );
+
+    const noDrawingWeb = HttpServerResponse.toWeb(noDrawingRes);
+    expect(noDrawingWeb.status).toBe(200);
+    expect(noDrawingWeb.headers.get("content-type")).toBe("image/png");
+    expect(new Uint8Array(await noDrawingWeb.arrayBuffer())).not.toEqual(sharedSocialCardBytes);
+
+    const noDrawingCard = renderedCards[2];
+
+    if (!noDrawingCard || noDrawingCard.kind !== "bounty") {
+      throw new Error("Expected no-drawing bounty card");
+    }
+
+    expect(noDrawingCard.tile).toBeUndefined();
+    expect(buildOgSvg(noDrawingCard)).not.toContain('id="og-tile-clip-0"');
+
+    // 4. Missing drawing assets still render the text-only bounty card (NOT social-card-v2.png).
+    const missingArtRes = await Effect.runPromise(
+      serveOgImage({
+        account: {
+          readPublicBountyOg: () => Effect.succeed({ ok: true as const, bounty: SAMPLE_BOUNTY }),
+        },
+        ogImage,
+        snapshots,
+        assets: makeAssets({ includeDrawings: false }),
+        origin: ORIGIN,
+        path: bountyOgImagePath(BOUNTY_ID, SAMPLE_BOUNTY) ?? "",
+        method: "GET",
+        production: true,
+        cache: null,
+        artCache: new Map(),
+      }),
+    );
+
+    const missingArtWeb = HttpServerResponse.toWeb(missingArtRes);
+    expect(missingArtWeb.status).toBe(200);
+    expect(missingArtWeb.headers.get("content-type")).toBe("image/png");
+    expect(new Uint8Array(await missingArtWeb.arrayBuffer())).not.toEqual(sharedSocialCardBytes);
+
+    const missingArtCard = renderedCards[3];
+
+    if (!missingArtCard || missingArtCard.kind !== "bounty") {
+      throw new Error("Expected missing-art bounty card");
+    }
+
+    expect(missingArtCard.tile).toBeUndefined();
+    expect(buildOgSvg(missingArtCard)).not.toContain('id="og-tile-clip-0"');
   });
 });

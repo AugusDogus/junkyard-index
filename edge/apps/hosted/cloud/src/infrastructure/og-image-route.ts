@@ -9,7 +9,12 @@ import type { Art } from "@junkyard-index/marketing/stand-in/page-art";
 import { Clock, Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { cardHasSupportedGlyphs, type OgCard } from "../og-image/card.ts";
-import { buildMakeOgCard, buildModelOgCard, buildYardOgCard } from "../og-image/drawing-select.ts";
+import {
+  buildBountyOgCard,
+  buildMakeOgCard,
+  buildModelOgCard,
+  buildYardOgCard,
+} from "../og-image/drawing-select.ts";
 import type { createSitePages } from "../site-snapshots/pages.ts";
 import { createYardSnapshots, type SnapshotReader } from "../yard-snapshots/reader.ts";
 import type { ViewerService } from "./account-worker.ts";
@@ -143,7 +148,7 @@ const resolveOgCard = Effect.fnUntraced(function* (
       return { kind: "redirect", location: canonicalPath };
     }
 
-    return readyOrFallback({
+    const baseBountyCard = {
       kind: "bounty",
       partName: result.bounty.partName,
       yearMin: result.bounty.yearMin,
@@ -153,7 +158,18 @@ const resolveOgCard = Effect.fnUntraced(function* (
       bountyCents: result.bounty.bountyCents,
       city: result.bounty.destinationCity,
       state: result.bounty.destinationState,
-    });
+    } as const satisfies OgCard;
+
+    if (!cardHasSupportedGlyphs(baseBountyCard)) return { kind: "fallback" };
+
+    const card = yield* buildBountyOgCard(
+      baseBountyCard,
+      deps.assets,
+      deps.origin,
+      deps.artCache,
+    ).pipe(Effect.catch(() => Effect.succeed(baseBountyCard)));
+
+    return readyOrFallback(card);
   }
 
   if (route.kind === "yard") {

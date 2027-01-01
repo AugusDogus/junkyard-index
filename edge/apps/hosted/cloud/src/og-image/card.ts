@@ -29,6 +29,8 @@ export type OgCard =
       readonly bountyCents: number;
       readonly city: string | null;
       readonly state: string | null;
+      readonly baseDefs?: string | undefined;
+      readonly tile?: OgCarTile | undefined;
     }
   | {
       readonly kind: "yard";
@@ -532,17 +534,165 @@ function formatClampedLocation(
   return truncateLine(full, maxWidthPx, fontSize, false);
 }
 
+function fitsWordsWithoutSplit(clean: string, maxWidthPx: number, fontSize: number): boolean {
+  for (const word of clean.split(" ")) {
+    if (measureWidthPx(word, fontSize, { bold: true }) > maxWidthPx) return false;
+  }
+
+  return true;
+}
+
+function fitLinesWithoutTruncation(
+  clean: string,
+  maxWidthPx: number,
+  fontSize: number,
+  maxLines: number,
+): readonly string[] | null {
+  if (!fitsWordsWithoutSplit(clean, maxWidthPx, fontSize)) return null;
+
+  const lines = wrapLines(clean, maxWidthPx, fontSize, maxLines + 1, true);
+
+  return lines.length <= maxLines ? lines : null;
+}
+
+interface BountyTileBox {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly rx: number;
+  readonly viewWidth: number;
+  readonly viewHeight: number;
+  readonly carCenterX: number;
+  readonly carGroundY: number;
+  readonly carScale: number;
+}
+
+interface BountyHeadlineLayout {
+  readonly fontSize: number;
+  readonly lineHeight: number;
+  readonly lines: readonly string[];
+  readonly startY: number;
+  readonly clipWidth: number | null;
+  readonly tileBox: BountyTileBox | null;
+}
+
+const BOUNTY_FULL_TILE_BOX: BountyTileBox = {
+  x: 716,
+  y: 162,
+  width: 420,
+  height: 256,
+  rx: 18,
+  viewWidth: 380,
+  viewHeight: 210,
+  carCenterX: 190,
+  carGroundY: 175,
+  carScale: 0.86,
+};
+
+const BOUNTY_COMPACT_TILE_BOX: BountyTileBox = {
+  x: 786,
+  y: 184,
+  width: 350,
+  height: 212,
+  rx: 18,
+  viewWidth: 380,
+  viewHeight: 210,
+  carCenterX: 190,
+  carGroundY: 175,
+  carScale: 0.86,
+};
+
+function chooseBountyHeadlineLayout(partClean: string, hasTile: boolean): BountyHeadlineLayout {
+  if (hasTile) {
+    // Tier 1: full right-hand car tile beside 1-3 untruncated headline lines.
+    const fullColWidth = 612;
+    const fullClipWidth = 628;
+
+    const full64 = fitLinesWithoutTruncation(partClean, fullColWidth, 64, 2);
+
+    if (full64) {
+      return {
+        fontSize: 64,
+        lineHeight: 74,
+        lines: full64,
+        startY: full64.length === 1 ? 288 : 258,
+        clipWidth: fullClipWidth,
+        tileBox: BOUNTY_FULL_TILE_BOX,
+      };
+    }
+
+    const full54 = fitLinesWithoutTruncation(partClean, fullColWidth, 54, 2);
+
+    if (full54) {
+      return {
+        fontSize: 54,
+        lineHeight: 63,
+        lines: full54,
+        startY: 262,
+        clipWidth: fullClipWidth,
+        tileBox: BOUNTY_FULL_TILE_BOX,
+      };
+    }
+
+    const full46 = fitLinesWithoutTruncation(partClean, fullColWidth, 46, 3);
+
+    if (full46) {
+      return {
+        fontSize: 46,
+        lineHeight: 54,
+        lines: full46,
+        startY: full46.length <= 2 ? 264 : 242,
+        clipWidth: fullClipWidth,
+        tileBox: BOUNTY_FULL_TILE_BOX,
+      };
+    }
+
+    // Tier 2: compact right-hand car tile for longer part names that still fit cleanly.
+    const compactColWidth = 682;
+    const compactClipWidth = 698;
+    const compact44 = fitLinesWithoutTruncation(partClean, compactColWidth, 44, 3);
+
+    if (compact44) {
+      return {
+        fontSize: 44,
+        lineHeight: 52,
+        lines: compact44,
+        startY: compact44.length <= 2 ? 264 : 240,
+        clipWidth: compactClipWidth,
+        tileBox: BOUNTY_COMPACT_TILE_BOX,
+      };
+    }
+  }
+
+  // Tier 3 (or no car drawing): keep the full-width text-only bounty layout.
+  const fontSize = partClean.length <= 24 ? 70 : partClean.length <= 54 ? 58 : 48;
+  const lineHeight = Math.round(fontSize * 1.16);
+  const maxLines = fontSize <= 48 ? 3 : 2;
+  const lines = wrapLines(partClean, 1060, fontSize, maxLines, true);
+  const startY = [286, 256, 234][lines.length - 1] ?? 234;
+
+  return {
+    fontSize,
+    lineHeight,
+    lines,
+    startY,
+    clipWidth: null,
+    tileBox: null,
+  };
+}
+
 function renderBountyCard(card: Extract<OgCard, { readonly kind: "bounty" }>): string {
   const payoutText = formatUsd(card.bountyCents);
   const vehicleRaw = `${formatYearRange(card.yearMin, card.yearMax)} ${sanitizeOgText(card.make)} ${sanitizeOgText(card.model)}`;
   const locationText = formatClampedLocation(card.city, card.state, 286, 28);
 
   const partClean = sanitizeOgText(card.partName);
-  const fontSize = partClean.length <= 24 ? 70 : partClean.length <= 54 ? 58 : 48;
-  const lineHeight = Math.round(fontSize * 1.16);
-  const maxLines = fontSize <= 48 ? 3 : 2;
-  const lines = wrapLines(partClean, 1060, fontSize, maxLines, true);
-  const startY = [286, 256, 234][lines.length - 1] ?? 234;
+  const hasTile = Boolean(card.tile && card.baseDefs?.trim());
+  const layout = chooseBountyHeadlineLayout(partClean, hasTile);
+
+  const showTile =
+    layout.tileBox !== null && card.tile !== undefined && Boolean(card.baseDefs?.trim());
 
   const payoutWidth = Math.max(
     180,
@@ -557,12 +707,26 @@ function renderBountyCard(card: Extract<OgCard, { readonly kind: "bounty" }>): s
     `<text x="${Math.round(payoutWidth / 2)}" y="51" text-anchor="middle" font-family="Geist" font-size="42" font-weight="700" fill="#4ade80" letter-spacing="-1">${escapeXml(payoutText)}</text>` +
     `</g>`;
 
-  const headline = lines
+  const headlineLines = layout.lines
     .map(
       (line, index) =>
-        `<text x="64" y="${startY + index * lineHeight}" font-family="Geist" font-size="${fontSize}" font-weight="700" fill="#fafafa" letter-spacing="-1.6">${escapeXml(line)}</text>`,
+        `<text x="64" y="${layout.startY + index * layout.lineHeight}" font-family="Geist" font-size="${layout.fontSize}" font-weight="700" fill="#fafafa" letter-spacing="-1.6">${escapeXml(line)}</text>`,
     )
     .join("");
+
+  const headline =
+    layout.clipWidth !== null
+      ? `<clipPath id="og-bounty-headline"><rect x="64" y="186" width="${layout.clipWidth}" height="248"/></clipPath>` +
+        `<g clip-path="url(#og-bounty-headline)">${headlineLines}</g>`
+      : headlineLines;
+
+  const defs =
+    showTile && card.baseDefs
+      ? `<defs><style>${STAND_IN_STATIC_CSS}</style>${card.baseDefs}</defs>`
+      : "";
+
+  const carTile =
+    showTile && card.tile && layout.tileBox ? renderCarTile(card.tile, 0, layout.tileBox) : "";
 
   const dividerX = 684;
   const vehicleMaxWidth = locationText ? 616 : 980;
@@ -592,10 +756,12 @@ function renderBountyCard(card: Extract<OgCard, { readonly kind: "bounty" }>): s
 
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${OG_WIDTH}" height="${OG_HEIGHT}" viewBox="0 0 ${OG_WIDTH} ${OG_HEIGHT}">` +
+    defs +
     `<rect width="${OG_WIDTH}" height="${OG_HEIGHT}" fill="#09090b"/>` +
     brandHeader(payoutBadge) +
     `<text x="64" y="176" font-family="Geist" font-size="20" font-weight="500" fill="#a1a1aa" letter-spacing="2">PART BOUNTY</text>` +
     headline +
+    carTile +
     bottomBar +
     `</svg>`
   );
