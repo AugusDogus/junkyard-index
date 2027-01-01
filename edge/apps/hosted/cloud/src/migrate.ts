@@ -98,6 +98,7 @@ import { createBountyProblems } from "./migrations/bounty-problem.ts";
 import { createPullerAlerts } from "./migrations/bounty-puller-alert.ts";
 import { dropGroupCUnusedTables } from "./migrations/drop-group-c-unused-tables.ts";
 import { seedPaulthinCensusBaseline } from "./migrations/paulthin-census-baseline.ts";
+import { seedUpickitazCensusBaseline } from "./migrations/upickitaz-census-baseline.ts";
 import { seedUpullitneCensusBaseline } from "./migrations/upullitne-census-baseline.ts";
 import { addSavedSearchAlertPause } from "./migrations/saved-search-alert-pause.ts";
 
@@ -187,6 +188,7 @@ const migrate = PgMigrator.run({
     "82_puller_alert": createPullerAlerts,
     "83_upullitne_census_baseline": seedUpullitneCensusBaseline,
     "84_saved_search_alert_pause": addSavedSearchAlertPause,
+    "85_upickitaz_census_baseline": seedUpickitazCensusBaseline,
   }),
 });
 

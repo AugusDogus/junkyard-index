@@ -23,6 +23,7 @@ describe("worker-http-sources", () => {
       "acepickapart",
       "paulthin",
       "upullitne",
+      "upickitaz",
       "wrenchapart",
       "fenix",
     ] as const) {

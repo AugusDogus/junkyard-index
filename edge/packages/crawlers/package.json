@@ -148,6 +148,7 @@
     "./sources/tearapart": "./src/sources/tearapart.ts",
     "./sources/autorecycler": "./src/sources/autorecycler.ts",
     "./sources/acepickapart": "./src/sources/acepickapart.ts",
+    "./sources/upickitaz": "./src/sources/upickitaz.ts",
     "./sources/upullitne": "./src/sources/upullitne.ts"
   },
   "dependencies": {

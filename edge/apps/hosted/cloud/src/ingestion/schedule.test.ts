@@ -129,6 +129,7 @@ test("an empty or entirely paused wave cannot complete an ingestion pass", () =>
   expect(passComplete({ ...params, enabledSources: ["army"] })).toBe(false);
   expect(parseEnabledSources("brandywine")).toEqual([]);
   expect(parseEnabledSources("upullitne,brandywine")).toEqual(["upullitne"]);
+  expect(parseEnabledSources("upickitaz")).toEqual(["upickitaz"]);
 });
 
 test("an unresolved start remains held within the takeover window, becomes due after takeover, and explicit holdOpen stays held", () => {

@@ -293,6 +293,52 @@ describe("YardConnect Pro helpers and boundary parsers", () => {
     ).toBeNull();
   });
 
+  test("yard-specific forms require exactly one matching hidden lot on the configured origin", async () => {
+    const config = makeConfig({
+      searchPath: "yard-website",
+      locationParam: "lot",
+      locationSelectName: undefined,
+    });
+
+    const source = createYardConnectProSource(config);
+    const { pages, initialState } = source.start();
+    const [page] = pages;
+
+    if (page === undefined) throw new Error("Expected a yard form");
+
+    const input = '<input type="hidden" name="lot" value="North">';
+
+    const read = async (fields: string) =>
+      source.read(page, toPageBody(renderBootstrapHtml({}).replace("<body>", `<body>${fields}`)), {
+        state: initialState,
+      });
+
+    for (const fields of [
+      "",
+      input.replace("North", "South"),
+      input.replace("hidden", "text"),
+      input + input,
+    ]) {
+      await expect(read(fields)).rejects.toThrow(/hidden location/u);
+    }
+
+    const outcome = await read(input);
+    expect(outcome.next).toMatchObject([
+      {
+        yardCode: "NORTH",
+        url: AJAX_URL,
+        body: ajaxRequestBody({ locationParam: "lot", locationValue: "North" }),
+      },
+    ]);
+
+    const offsite = createYardConnectProSource({
+      ...config,
+      yards: config.yards.map((yard) => ({ ...yard, websiteUrl: "https://other-host.test/form/" })),
+    });
+
+    expect(() => offsite.start()).toThrow(/inventory page/u);
+  });
+
   test("parseYardConnectBootstrap validates nonce, origin, makes, and exact location dropdown parity", () => {
     const cfg = makeConfig();
 

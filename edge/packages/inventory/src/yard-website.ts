@@ -6,6 +6,7 @@ const sharedHosts = new Set([
   "pyp.com",
   "gopullit.com",
   "upullitne.com",
+  "upickitaz.com",
   "picknpull.com",
   "lkqpickyourpart.com",
 ]);
@@ -159,6 +160,7 @@ const providerWebsites = new Map<string, string>([
   ["pullnsave", "https://www.pullnsave.com/"],
   ["tearapart", "https://tearapart.com/"],
   ["upullitne", "https://upullitne.com/"],
+  ["upickitaz", "https://upickitaz.com/"],
   ["upullrparts", "https://upullrparts.com/contact/"],
   ["wrenchapart", "https://wrenchapart.com/"],
   ["ipullupull", "https://ipullupull.com/locations/"],
