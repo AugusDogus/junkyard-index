@@ -70,6 +70,9 @@ import {
 } from "./schedule.ts";
 import { inProcessSaveWorker } from "./remote-save.fixtures.ts";
 import { saveBesideDatabase } from "./remote-save.ts";
+import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
+
+const NOW_MS = useIngestionTestClock();
 
 const readMapCheckpoint = (
   checkpoints: ReadonlyMap<string, ProgressCheckpoint>,
@@ -2917,7 +2920,7 @@ const liveUrgCounts = Effect.gen(function* () {
 const seedUrg = seedSourceCensusBaseline({
   source: "urgiis",
   runId: "previous-urgiis",
-  publishedAt: Date.now() - 10 * 86_400_000,
+  publishedAt: NOW_MS - 10 * 86_400_000,
   accepted: 2_000,
   sha256: "b".repeat(64),
   yards: [

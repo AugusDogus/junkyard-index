@@ -64,8 +64,9 @@ import {
   UNIFIED_ENGINE_LIVE_SOURCES,
 } from "./engine-runner.ts";
 import type { HandoffBucket } from "./handoff-store.ts";
+import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
 
-const NOW_MS = Date.now();
+const NOW_MS = useIngestionTestClock();
 const DAY = Schema.decodeUnknownSync(IngestionDay)(new Date(NOW_MS).toISOString().slice(0, 10));
 const PRIOR_PUBLISHED_AT = NOW_MS - 36 * 60 * 60 * 1000;
 

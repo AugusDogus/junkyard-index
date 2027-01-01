@@ -28,6 +28,9 @@ import {
   systemicOutageAlertKey,
   type SystemicOutageWebhookPayload,
 } from "./systemic-outage.ts";
+import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
+
+useIngestionTestClock();
 
 const DAY = Schema.decodeUnknownSync(IngestionDay)("2026-12-28");
 const NOW_MS = Date.parse("2026-12-28T23:30:00.000Z");

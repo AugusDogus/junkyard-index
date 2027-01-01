@@ -64,6 +64,9 @@ import {
   RETRY_DELAY_MS,
   STALE_IN_FLIGHT_TAKEOVER_MS,
 } from "./schedule.ts";
+import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
+
+useIngestionTestClock();
 
 const DAY = Schema.decodeUnknownSync(IngestionDay)("2026-08-12");
 const T0 = Date.parse(`${DAY}T10:00:00.000Z`);

@@ -86,6 +86,9 @@ import {
   MAX_STORAGE_UNAVAILABLE_DEFERRALS,
   STORAGE_UNAVAILABLE_COOLDOWN_MS,
 } from "./schedule.ts";
+import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
+
+useIngestionTestClock();
 
 const makeYard = (
   source: CensusYard["source"],

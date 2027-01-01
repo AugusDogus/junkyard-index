@@ -58,7 +58,10 @@ import type {
   StreamedPartReadResult,
   YardDropFlagEntry,
 } from "./handoff-store.ts";
+import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
 import { CHECKPOINT_RESUME_ERROR } from "./schedule.ts";
+
+useIngestionTestClock();
 
 const CLOUD_ROOT = resolve(import.meta.dirname, "../..");
 const PUBLISH_LOCK_MODULE = resolve(import.meta.dirname, "./publish-lock.ts");

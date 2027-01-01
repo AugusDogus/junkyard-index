@@ -44,6 +44,9 @@ import {
   parseRecordingUploadPath,
   type StreamingRecordingBucket,
 } from "./recordings.ts";
+import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
+
+useIngestionTestClock();
 
 describe("INGESTION_RECORDING_SOURCES toggle, R2 lifecycle, and PUT /internal/recordings/*", () => {
   test("parses off, wildcard, and explicit comma-separated recording allowlists", () => {
