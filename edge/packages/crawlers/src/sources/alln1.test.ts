@@ -36,6 +36,12 @@ function makePage(
 
 const VALID_OWNER = `<html><head><meta name="description" content="All-N-1 self-service junkyard in Kansas City, MO"></head><body>2408 Blue Ridge Blvd, Kansas City, MO 64129 (816) 252-3930</body></html>`;
 
+const makeSinglePage = (cb: string, rowHtml: string) => {
+  const nav = `<nav class="iis-upull-pagination-wrapper"><ul><li class="active"><a href="${ORIGIN}/inventory/ANY/ANY/?k=1&view=table&cb=${cb}">1</a></li></ul></nav>`;
+
+  return `<html><head><script>var iisupullurgid = 'MO42';</script></head><body><p>${URG_INVENTORY_STATEMENT}</p><form class="iis-upull-search-form" method="get" action="/inventory/ANY/ANY/"><input name="k" value="1"><input name="view" value="table"><input name="search" value=""><input name="cb" value="${cb}"></form>${nav}${nav}<table class="IISUpullTable" data-toggle="table" data-pagination="true" data-side-pagination="client"><thead><tr><th>Image</th><th>Year</th><th>Make</th><th>Model</th><th>Row</th><th>Date</th><th>Vin</th><th>Stock #</th><th>Fresh Set</th></tr></thead><tbody>${rowHtml}</tbody></table></body></html>`;
+};
+
 describe("ALLN1_SOURCE", () => {
   test("metadata, limits, photo validation, and quarantine rejection", () => {
     expect(ALLN1_SOURCE.source).toBe("alln1");
@@ -230,12 +236,6 @@ describe("ALLN1_SOURCE", () => {
     const makeRow = (vin: string, stock: string) =>
       `<tr><th></th><td>2012</td><td>HONDA</td><td>CIVIC</td><td>10</td><td>2026-12-20</td><td>${vin}</td><td>${stock}</td><td></td></tr>`;
 
-    const makeSinglePage = (cb: string, rowHtml: string) => {
-      const nav = `<nav class="iis-upull-pagination-wrapper"><ul><li class="active"><a href="${ORIGIN}/inventory/ANY/ANY/?k=1&view=table&cb=${cb}">1</a></li></ul></nav>`;
-
-      return `<html><head><script>var iisupullurgid = 'MO42';</script></head><body><p>${URG_INVENTORY_STATEMENT}</p><form class="iis-upull-search-form" method="get" action="/inventory/ANY/ANY/"><input name="k" value="1"><input name="view" value="table"><input name="search" value=""><input name="cb" value="${cb}"></form>${nav}${nav}<table class="IISUpullTable" data-toggle="table" data-pagination="true" data-side-pagination="client"><thead><tr><th>Image</th><th>Year</th><th>Make</th><th>Model</th><th>Row</th><th>Date</th><th>Vin</th><th>Stock #</th><th>Fresh Set</th></tr></thead><tbody>${rowHtml}</tbody></table></body></html>`;
-    };
-
     let page1Reads = 0;
 
     const recording: RecordedRun = {
@@ -273,5 +273,49 @@ describe("ALLN1_SOURCE", () => {
 
     expect(page1Reads).toBe(2);
     expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
+  });
+
+  test("accepts the yard when one held car is listed under two stock numbers", async () => {
+    const held = (stock: string) =>
+      `<tr><th></th><td>2010</td><td>CHEVROLET</td><td>COBALT</td><td>HOLD</td><td>2026-12-30</td><td>1G1AB1F56A7177211</td><td>${stock}</td><td>Fresh Set</td></tr>`;
+
+    const floor = Array.from(
+      { length: 400 },
+      (_, i) =>
+        `<tr><th></th><td>2012</td><td>HONDA</td><td>CIVIC</td><td>10</td><td>2026-12-30</td><td>1HGCM82633A${String(i).padStart(6, "0")}</td><td>${270000 + i}</td><td></td></tr>`,
+    );
+
+    const rowsHtml = [held("262694"), held("262693"), ...floor].join("");
+
+    const res = await Effect.runPromise(
+      replayRecordedRun({
+        definition: ALLN1_SOURCE,
+        recording: {
+          source: "alln1",
+          day: DAY,
+          runId: "alln1-held-twice",
+          pages: [makePage(`${ORIGIN}/`, VALID_OWNER), makePage(`${ORIGIN}/`, VALID_OWNER)],
+        },
+        wrapFetch: (base) => async (u, init) => {
+          const url = u instanceof URL ? u.href : u;
+
+          if (url === `${ORIGIN}/`) return base(u, init);
+          const cb = new URL(url).searchParams.get("cb") ?? "";
+
+          const response = new Response(makeSinglePage(cb, rowsHtml), {
+            status: 200,
+            headers: { "content-type": "text/html", age: "0", "x-cache": "MISS" },
+          });
+
+          Object.defineProperty(response, "url", { value: url });
+
+          return response;
+        },
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles.length).toBe(400);
+    expect(res.rejectedDetails.map((r) => r.context?.stockNumber)).toEqual(["262694", "262693"]);
   });
 });
