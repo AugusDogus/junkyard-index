@@ -7,6 +7,8 @@ interface Props {
   title: string;
   noIndexFollow?: boolean;
   description: string;
+  ogImage?: string;
+  ogImageAlt?: string;
   crumbs: readonly { name: string; href: string }[];
   nodes?: readonly {
     "@type": "ItemList";
@@ -22,7 +24,7 @@ interface Props {
   }[];
 }
 
-const { title, description, crumbs, nodes = [] } = Astro.props;
+const { title, description, ogImage, ogImageAlt, crumbs, nodes = [] } = Astro.props;
 const canonical = crumbs.at(-1)?.href;
 
 const graph = {
@@ -49,6 +51,8 @@ const graph = {
     socialTitle={title}
     description={description}
     canonicalPath={canonical}
+    image={ogImage}
+    imageAlt={ogImageAlt}
     robots={Astro.props.noIndexFollow ? "noindex, follow" : "index, follow"}
   />
   <script type="application/ld+json" set:html={JSON.stringify(graph).replaceAll("<", "\\u003c")} />

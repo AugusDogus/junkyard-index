@@ -35,7 +35,18 @@ export const Route = createFileRoute("/bounties")({
     loadBountyBoard(
       "?" + new URLSearchParams({ status: "open", ...(deps.bounty && { bounty: deps.bounty }) }),
     ),
-  head: ({ match }) => bountiesHead(Object.keys(match.search).length > 0),
+  head: ({ match, loaderData }) => {
+    const bountyId = match.search.bounty?.trim().toLowerCase();
+
+    const focusedBounty =
+      bountyId && loaderData
+        ? (loaderData.bounties.find(
+            (bounty) => bounty.id.toLowerCase() === bountyId && bounty.status !== "cancelled",
+          ) ?? null)
+        : null;
+
+    return bountiesHead(Object.keys(match.search).length > 0, focusedBounty);
+  },
   component: BountiesRoute,
 });
 

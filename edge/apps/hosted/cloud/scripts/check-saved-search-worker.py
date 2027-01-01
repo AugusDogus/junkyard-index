@@ -58,7 +58,7 @@ def compiled_workers(marker, target_db=database, *, public_reads=False):
         posthog = json.dumps(json.dumps({**verification, "host": sink, "token": "phc_testlocal"}))
         read_binding = '(name="JUNKYARD_READ_INGRESS",text="http://localhost"),' if public_reads else ""
         marketing = worker(fixture, "Marketing", f'''
-          (name="Account",service="Account"),(name="Dashboard",service="Dashboard"),
+          (name="Account",service="Account"),(name="Dashboard",service="Dashboard"),(name="OgImage",service="assets"),
           (name="ASSETS",service="assets"),(name="Api",service="Api"),{read_binding}
           (name="JUNKYARD_WORKER_SENTRY",text={sentry}),
           (name="JUNKYARD_BUYER_POSTHOG",text={posthog}),

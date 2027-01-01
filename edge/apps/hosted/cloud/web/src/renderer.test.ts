@@ -1,4 +1,4 @@
-import { socialCardUrl } from "@junkyard-index/marketing/social-card";
+import { bountyOgImageUrl, socialCardUrl } from "@junkyard-index/marketing/social-card";
 import { AuthPage } from "./contracts/auth-page.ts";
 import { expect, test } from "bun:test";
 import server from "@junkyard-index/hosted-cloud-web/server";
@@ -924,6 +924,80 @@ test("bounties SSR emits complete canonical SEO, social cards, structured data, 
     expect(paramHtml).toContain('name="twitter:card" content="summary_large_image"');
     expect(paramHtml).not.toContain('type="application/ld+json"');
   }
+
+  const paramHtml = await (
+    await render("/bounties?bounty=550e8400-e29b-41d4-a716-446655440099", apiFetch)
+  ).text();
+
+  expect(paramHtml).toContain(`property="og:image" content="${socialCardUrl}"`);
+  expect(paramHtml).toContain(`name="twitter:image" content="${socialCardUrl}"`);
+
+  const focusedId = "550e8400-e29b-41d4-a716-446655440000";
+
+  const focusedBoard = {
+    ...emptyBoard,
+    bounties: [
+      {
+        id: focusedId,
+        status: "open",
+        escrowStatus: "unfunded",
+        isBuyer: false,
+        isClaimedPuller: false,
+        buyerDisplayName: "Alex",
+        partName: "Driver Side LED Headlight",
+        partNumber: null,
+        yearMin: 2004,
+        yearMax: 2008,
+        make: "Ford",
+        model: "F-150",
+        trim: null,
+        color: null,
+        referenceVin: null,
+        preferredYard: null,
+        notes: null,
+        destinationZip: "787xx",
+        destinationCity: "Austin",
+        destinationState: "TX",
+        distanceMiles: null,
+        deliveryPreference: "either",
+        bountyCents: 15000,
+        shippingCents: 2500,
+        platformFeeBps: 1500,
+        platformFeeCents: 2250,
+        pullerPayoutCents: 15250,
+        claimedByName: null,
+        proofPhotoUrl: null,
+        proofNotes: null,
+        shippingCarrier: null,
+        trackingNumber: null,
+        createdAt: "2026-12-31T00:00:00.000Z",
+        claimedAt: null,
+        pulledAt: null,
+        shippedAt: null,
+        completedAt: null,
+        matchingDonorCount: 3,
+        matchingDonors: [],
+        offers: [],
+      },
+    ],
+  };
+
+  const focusedApiFetch: DocumentContext["apiFetch"] = async (url) => {
+    if (String(url).startsWith("/api/bounties")) return Response.json(focusedBoard);
+
+    return new Response(null, { status: 404 });
+  };
+
+  const focusedHtml = await (await render(`/bounties?bounty=${focusedId}`, focusedApiFetch)).text();
+
+  const expectedBountyImage = bountyOgImageUrl(focusedId);
+  expect(focusedHtml).toContain(`property="og:image" content="${expectedBountyImage}"`);
+  expect(focusedHtml).toContain(`name="twitter:image" content="${expectedBountyImage}"`);
+  expect(focusedHtml).toContain(
+    'property="og:title" content="$150 Bounty: Driver Side LED Headlight (2004-2008 Ford F-150) | Junkyard Index"',
+  );
+  expect(focusedHtml).toContain("Austin, TX");
+  expect(focusedHtml).not.toContain("78701");
 });
 
 test("a page preloads its own code, not every route's", async () => {

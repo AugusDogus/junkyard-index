@@ -1,3 +1,4 @@
+import { yardOgImageUrlFromCanonical } from "@junkyard-index/marketing/social-card";
 import { Schema } from "effect";
 
 // The API returns React server markup from the authenticated Worker binding.
@@ -37,9 +38,13 @@ export function yardDocument(shell: string, model: typeof YardDocument.Type, art
   )
     return null;
 
+  const imageUrl = yardOgImageUrlFromCanonical(model.canonical);
+
   const values = new Map([
     ["YARD_DOCUMENT_TITLE", escape(model.title)],
     ["YARD_DOCUMENT_DESCRIPTION", escape(model.description)],
+    ["YARD_DOCUMENT_IMAGE_ALT", escape(model.title)],
+    ["YARD_DOCUMENT_IMAGE", escape(imageUrl)],
     ["/YARD_CANONICAL_PATH", model.canonical],
     ["%2FYARD_CANONICAL_PATH", encodeURIComponent(model.canonical)],
     [marker, art + model.html],
@@ -55,7 +60,7 @@ export function yardDocument(shell: string, model: typeof YardDocument.Type, art
     : shell;
 
   return template.replace(
-    /YARD_DOCUMENT_TITLE|YARD_DOCUMENT_DESCRIPTION|\/YARD_CANONICAL_PATH|%2FYARD_CANONICAL_PATH|<div data-yard-content><\/div>/gu,
+    /YARD_DOCUMENT_TITLE|YARD_DOCUMENT_DESCRIPTION|YARD_DOCUMENT_IMAGE_ALT|YARD_DOCUMENT_IMAGE|\/YARD_CANONICAL_PATH|%2FYARD_CANONICAL_PATH|<div data-yard-content><\/div>/gu,
     (token) => values.get(token) ?? token,
   );
 }

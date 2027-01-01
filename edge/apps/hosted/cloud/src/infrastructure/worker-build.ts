@@ -6,6 +6,7 @@ export const accountUploadBudget = 1_500_000;
 export const apiUploadBudget = 1_275_000;
 export const dashboardUploadBudget = 4_300_000;
 export const marketingUploadBudget = 1_900_000;
+export const ogImageUploadBudget = 3_200_000;
 
 export const marketingCompatibility = {
   date: "2026-09-08",
@@ -28,6 +29,10 @@ export const apiBuild: NonNullable<WorkerProps["build"]> = { ...accountBuild };
 export const marketingBuild: NonNullable<WorkerProps["build"]> = {
   ...workerBuild,
   output: { strictExecutionOrder: false, keepNames: false, sourcemap: "hidden" },
+};
+
+export const ogImageBuild: NonNullable<WorkerProps["build"]> = {
+  ...marketingBuild,
 };
 
 export const dashboardBuild: NonNullable<WorkerProps["build"]> = {

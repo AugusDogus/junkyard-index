@@ -9,6 +9,7 @@ import {
   yardLabel,
   years,
 } from "../../../content/model-catalog.ts";
+import { carModelOgImageUrl } from "../../../content/social-card.ts";
 import InventoryLayout from "../../../layouts/InventoryLayout.astro";
 import DirectoryFreshness from "../../../components/DirectoryFreshness.astro";
 import ModelYardRows from "../../../components/ModelYardRows.astro";
@@ -72,6 +73,8 @@ const inlineLink =
 <InventoryLayout
   title={meta.title}
   description={meta.description}
+  ogImage={carModelOgImageUrl(make.slug, model.slug)}
+  ogImageAlt={`${name} at salvage yards`}
   {crumbs}
   {nodes}
   noIndexFollow={!model.indexable}

@@ -12,6 +12,8 @@ import {
 } from "@junkyard-index/marketing/parts-affiliate";
 import { planAction, type PricingViewer } from "@junkyard-index/marketing/pricing-plans";
 import {
+  isOgImagePath,
+  ogImagePrefix,
   openGraphImagePath,
   socialCardAssetPath,
   socialCardPath,
@@ -95,6 +97,8 @@ import { yardSnapshotFill } from "../alchemy.yard-snapshots.ts";
 import { recoverDashboardAsset } from "./infrastructure/read-dashboard-asset.ts";
 import type { ReadBucketClient } from "alchemy/Cloudflare/R2";
 import { Dashboard, type DashboardRenderer } from "./infrastructure/dashboard-worker.ts";
+import { OgImage, type OgImageRenderer } from "./infrastructure/og-image-worker.ts";
+import { serveOgImage } from "./infrastructure/og-image-route.ts";
 import { Account, type ViewerService } from "./infrastructure/account-worker.ts";
 import {
   serializedResponseText,
@@ -291,6 +295,7 @@ export const forwardInternalPhotoRequest = Effect.fnUntraced(function* (
 
 const serve = Effect.fnUntraced(function* (
   dashboard: DashboardRenderer,
+  ogImage: OgImageRenderer,
   account: ViewerService,
   api: InventoryReader,
   archive: ReadBucketClient,
@@ -840,6 +845,21 @@ const serve = Effect.fnUntraced(function* (
     );
   }
 
+  if (path.startsWith(`${ogImagePrefix}/`)) {
+    const assets = yield* decodeBinding(env.ASSETS);
+
+    return yield* serveOgImage({
+      account,
+      ogImage,
+      snapshots,
+      assets,
+      origin: url,
+      path,
+      method: request.method,
+      production: stage === "production",
+    });
+  }
+
   if (path.startsWith(photoPrefix) && !path.endsWith("/"))
     return yield* preservedPhotoResponse(path, photos);
 
@@ -1329,7 +1349,7 @@ const serve = Effect.fnUntraced(function* (
 
   let preloadedBountiesBody: string | undefined;
 
-  if (path === "/bounties" && request.method === "GET") {
+  if (path === "/bounties" && (request.method === "GET" || request.method === "HEAD")) {
     const cookie = sessionCookie(request.headers.cookie) ?? "";
 
     const loaded = yield* account
@@ -1731,7 +1751,12 @@ export default Marketing.make(
     if (!globalThis.__ALCHEMY_RUNTIME__ && process.env.JUNKYARD_MARKETING_ARTIFACT_DIR) {
       const self = yield* Cloudflare.Worker;
 
-      for (const name of [Account.LogicalId, Api.LogicalId, Dashboard.LogicalId]) {
+      for (const name of [
+        Account.LogicalId,
+        Api.LogicalId,
+        Dashboard.LogicalId,
+        OgImage.LogicalId,
+      ]) {
         const target = yield* Cloudflare.Worker.ref(name);
 
         yield* self.bind`${name}`({
@@ -1745,6 +1770,7 @@ export default Marketing.make(
     const api = yield* Cloudflare.Workers.bindWorker(Api);
     const account = yield* Cloudflare.Workers.bindWorker(Account);
     const dashboard = yield* Cloudflare.Workers.bindWorker(Dashboard);
+    const ogImage = yield* Cloudflare.Workers.bindWorker(OgImage);
 
     return {
       fetch: Effect.gen(function* () {
@@ -1769,6 +1795,7 @@ export default Marketing.make(
 
         const response = yield* serve(
           dashboard,
+          ogImage,
           account,
           api,
           archive,
@@ -1796,7 +1823,7 @@ export default Marketing.make(
         }
 
         if (
-          ((stage === "production" && isPhotoRead(url.pathname)) ||
+          ((stage === "production" && (isPhotoRead(url.pathname) || isOgImagePath(requestPath))) ||
             url.pathname.startsWith("/api/public/yards/")) &&
           response.headers["cache-control"]
         )

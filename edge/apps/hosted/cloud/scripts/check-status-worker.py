@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory(prefix="jyi-cutover-status-worker-") as directo
     subprocess.run(["bun", "run", "write:status-snapshots", str(snapshots)], check=True)
     snapshot_binding, snapshot_service, snapshot_extension = bucket(fixture, "DashboardAssets", snapshots)
     public = worker(fixture, "Marketing", f'''
-      (name="Account",service="assets"),(name="Dashboard",service="assets"),
+      (name="Account",service="assets"),(name="Dashboard",service="assets"),(name="OgImage",service="assets"),
       (name="ASSETS",service="assets"),(name="Api",service="Api"),
       (name="JUNKYARD_READ_INGRESS",text="http://localhost"),(name="PARALLEL_ORACLE_KEY",text="{key}")''')
     api = worker(fixture, "Api", f'''
