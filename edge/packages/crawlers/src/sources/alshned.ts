@@ -1,4 +1,4 @@
-import { Schema, documentedOverride, inventoryVin } from "../engine/public.ts";
+import { Schema, inventoryVin } from "../engine/public.ts";
 import {
   shopifyBalancedElements,
   shopifyCanonicalUrl,
@@ -357,7 +357,15 @@ export function parseAlshnedDetail(raw: string, card: ShopifyCatalogCard): Shopi
   }
 
   const visibleVins = extractVinClaims(lines.join("\n"));
-  const structuredVins = extractVinClaims(product.description);
+
+  // JSON-LD descriptions keep HTML entities such as `VIN#&nbsp;`, so decode them like the visible lines.
+  const structuredVins = extractVinClaims(
+    product.description
+      .split(/[\r\n\u2028\u2029]/u)
+      .map(shopifyHtmlText)
+      .join("\n"),
+  );
+
   const vinRaw = visibleVins[0] ?? "";
   const jsonVin = structuredVins[0] ?? "";
   const allVinClaims = [...new Set([...visibleVins, ...structuredVins])];
@@ -471,30 +479,8 @@ export function parseAlshnedDetail(raw: string, card: ShopifyCatalogCard): Shopi
 export const ALSHNED_SOURCE = createShopifyCatalogDetailSource({
   source: "alshned",
   requestProfile: "bot",
-  site: {
-    baseUrl: ORIGIN,
-    platform: "shopify",
-    transport: "http",
-    limits: {
-      spacingMs: documentedOverride(
-        2_500,
-        "Storefront HTML donor catalog uses a 2.5s request gap below Shopify throttling.",
-      ),
-      maxPagesPerChunk: documentedOverride(
-        32,
-        "32 pages at 2.5s spacing fit comfortably inside the 180s chunk wall budget.",
-      ),
-      // Temporary ceiling: 3 live Dec 29 donors carry a raw `&nbsp;` entity before
-      // the VIN in JSON-LD `Product.description`, pushing rejections to 6/53 (11.32%).
-      // Keep legacy JSON-LD parsing identical until owner approval to decode HTML
-      // entities in JSON-LD `description`, while holding immediately if 3+ good donors
-      // break (9/53 = 17.0% > 15%).
-      notReadMaxRatio: documentedOverride(
-        0.15,
-        "Temporary 15% cap for 3 known Alshned &nbsp; JSON-LD donors (6/53 = 11.32%) pending owner approval to decode HTML entities.",
-      ),
-    },
-  },
+  baseUrl: ORIGIN,
+  limitsPreset: "shopify-2.5s",
   ownerUrl: CONTACT_URL,
   catalogUrl: CATALOG_URL,
   validation: {
