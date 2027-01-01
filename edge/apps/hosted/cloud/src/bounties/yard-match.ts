@@ -23,6 +23,12 @@ export interface OpenBountyCandidate {
   readonly shippingCents: number;
 }
 
+export interface NearbyBountyCandidate extends OpenBountyCandidate {
+  readonly pickupOnly: boolean;
+  readonly destinationState: string | null;
+  readonly preferredYard: string | null;
+}
+
 export interface YardVehicleCandidate {
   readonly year: number;
   readonly make: string;
@@ -104,6 +110,9 @@ const OpenBountyRow = Schema.Struct({
   year_max: Schema.Int,
   make: Schema.String,
   model: Schema.String,
+  pickup_only: Schema.Boolean,
+  destination_state: Schema.NullOr(Schema.String),
+  preferred_yard: Schema.NullOr(Schema.String),
   destination_lat: Schema.NullOr(Schema.Number),
   destination_lng: Schema.NullOr(Schema.Number),
   bounty_cents: Schema.Int,
@@ -123,6 +132,9 @@ export const readOpenBountyCandidatesOption = Effect.gen(function* () {
       year_max,
       make,
       model,
+      delivery_preference = 'local_pickup' AS pickup_only,
+      destination_state,
+      preferred_yard,
       destination_lat,
       destination_lng,
       bounty_cents,
@@ -135,7 +147,7 @@ export const readOpenBountyCandidatesOption = Effect.gen(function* () {
   );
 
   return Option.some(
-    rows.map((row): OpenBountyCandidate => ({
+    rows.map((row): NearbyBountyCandidate => ({
       id: row.id,
       buyerUserId: row.buyer_user_id,
       partName: row.part_name,
@@ -143,6 +155,9 @@ export const readOpenBountyCandidatesOption = Effect.gen(function* () {
       yearMax: row.year_max,
       make: row.make,
       model: row.model,
+      pickupOnly: row.pickup_only,
+      destinationState: row.destination_state,
+      preferredYard: row.preferred_yard,
       destinationLat: roughDegrees(row.destination_lat),
       destinationLng: roughDegrees(row.destination_lng),
       bountyCents: row.bounty_cents,
@@ -151,7 +166,7 @@ export const readOpenBountyCandidatesOption = Effect.gen(function* () {
       shippingCents: row.shipping_cents,
     })),
   );
-}).pipe(Effect.orElseSucceed((): Option.Option<readonly OpenBountyCandidate[]> => Option.none()));
+}).pipe(Effect.orElseSucceed((): Option.Option<readonly NearbyBountyCandidate[]> => Option.none()));
 
 /**
  * The open requests, read again after 30 seconds. It keeps only a finished answer, so requests
@@ -171,7 +186,7 @@ export const createRecentOpenBounties = () => {
 };
 
 export const readOpenBountyCandidates = readOpenBountyCandidatesOption.pipe(
-  Effect.map(Option.getOrElse((): readonly OpenBountyCandidate[] => [])),
+  Effect.map(Option.getOrElse((): readonly NearbyBountyCandidate[] => [])),
 );
 
 export function parseYardBountiesSlug(path: string): string | null {

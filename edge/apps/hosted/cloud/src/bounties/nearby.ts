@@ -3,11 +3,11 @@ import type { NearbySavedSearchBounty, SavedSearchRow } from "@junkyard-index/se
 import { Effect, Option, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
-import { ROUGH_ERROR_MILES } from "./destination.ts";
+import { inPickupArea, PICKUP_RADIUS_MILES, ROUGH_ERROR_MILES } from "./destination.ts";
 import type { SnapshotReader } from "../yard-snapshots/stored-object.ts";
 import type { MatchedPlaces } from "./match-format.ts";
 import { liveMatches, storedMatches, type RequestMatches } from "./request-matches.ts";
-import { readOpenBountyCandidates, type OpenBountyCandidate } from "./yard-match.ts";
+import { readOpenBountyCandidates, type NearbyBountyCandidate } from "./yard-match.ts";
 
 export interface NearbyBountyMatch {
   readonly id: string;
@@ -32,12 +32,30 @@ export interface NearbyBountiesSummary {
   readonly radiusMiles: number;
 }
 
-const placesOf = (bounty: OpenBountyCandidate, matches: RequestMatches) =>
-  matches.places(bounty).pipe(Effect.orElseSucceed((): MatchedPlaces["places"] => []));
+const placesOf = Effect.fnUntraced(function* (
+  bounty: NearbyBountyCandidate,
+  matches: RequestMatches,
+) {
+  const places = yield* matches
+    .places(bounty)
+    .pipe(Effect.orElseSucceed((): MatchedPlaces["places"] => []));
+
+  if (bounty.pickupOnly === false) return places;
+
+  return places.map((cars) =>
+    cars.filter(({ lat, lng, location_name, state_abbr }) =>
+      inPickupArea(
+        bounty,
+        { lat, lng, locationName: location_name, stateAbbr: state_abbr },
+        PICKUP_RADIUS_MILES + ROUGH_ERROR_MILES,
+      ),
+    ),
+  );
+});
 
 /** Miles to the closest fitting car, or null when none is within the radius. */
 const closestCarWithin = Effect.fnUntraced(function* (
-  bounty: OpenBountyCandidate,
+  bounty: NearbyBountyCandidate,
   origin: { readonly lat: number; readonly lng: number },
   radiusMiles: number,
   matches: RequestMatches,
@@ -57,7 +75,7 @@ const closestCarWithin = Effect.fnUntraced(function* (
 
 /** Miles to the destination or a matching car, or null when neither can be within the radius. */
 const matchDistance = Effect.fnUntraced(function* (
-  bounty: OpenBountyCandidate,
+  bounty: NearbyBountyCandidate,
   origin: { readonly lat: number; readonly lng: number },
   radiusMiles: number,
   matches: RequestMatches,
@@ -223,7 +241,7 @@ export const readRecipientAlertLocation = Effect.fnUntraced(function* (
 });
 
 const hasDonorInWatchedYardsOrStates = Effect.fnUntraced(function* (
-  bounty: OpenBountyCandidate,
+  bounty: NearbyBountyCandidate,
   yardsLower: ReadonlySet<string>,
   statesUpper: ReadonlySet<string>,
   matches: RequestMatches,
