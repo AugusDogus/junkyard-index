@@ -65,6 +65,7 @@ import { useSaveAfterSignIn } from "./save-after-sign-in.tsx";
 import {
   buildPostSaveNotice,
   resolveFirstSavePrompt,
+  shouldSuppressThinAlert,
   type SavedSearchReceipt,
 } from "./saved-search-prompt.ts";
 import {
@@ -560,6 +561,7 @@ export function GuestSearch({
     openWindow: () => router.navigate({ href: saveHref, resetScroll: false }),
     closeWindow: closeSave,
     openLimit: () => openUpgrade({ kind: "save_search", criteriaSummary }),
+    onUpgrade: openUpgrade,
   });
 
   const effectiveSearchWithOrigin = withSearchOrigin(effectiveSearch, origin);
@@ -1206,13 +1208,14 @@ export function GuestSearch({
           activeFilterCount={activeFilterCount}
           hasClearableFilters={hasClearableFilters}
           makeHint={search.facets?.makes?.length === 1 ? (search.facets.makes[0] ?? null) : null}
-          suppressThinAlert={Boolean(
-            showQuickSaveCard ||
-            subscriptionNotice ||
-            postSaveNotice ||
-            firstSavePrompt ||
-            lockedFilters,
-          )}
+          suppressThinAlert={shouldSuppressThinAlert({
+            showQuickSaveCard,
+            subscriptionNotice,
+            hasPostSaveNotice: postSaveNotice !== null,
+            hasGuestSaveNotice: guestSave.noticeShown,
+            hasFirstSavePrompt: firstSavePrompt !== null,
+            hasLockedFilters: lockedFilters !== null,
+          })}
           save={accountSave ?? "/auth/sign-up?returnTo=" + callback}
           onSave={
             viewer === "guest"

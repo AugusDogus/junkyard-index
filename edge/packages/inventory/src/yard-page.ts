@@ -183,12 +183,16 @@ function document(
       ? "No new vehicles on the yard's list since " + date(lastArrival)
       : null;
 
-  const searchParams = new URLSearchParams({ "arrivalWindow[]": "7d" });
+  const alertSearchParams = new URLSearchParams();
 
-  if (name) searchParams.set("q", name);
-  searchParams.set("yards[]", yard.name);
-  searchParams.set("sources[]", yard.source);
-  searchParams.set("yardTypes[]", "all");
+  if (name) alertSearchParams.set("q", name);
+  alertSearchParams.set("yards[]", yard.name);
+  alertSearchParams.set("sources[]", yard.source);
+  alertSearchParams.set("yardTypes[]", "all");
+
+  const weeklySearchParams = new URLSearchParams({ "arrivalWindow[]": "7d" });
+
+  for (const [key, value] of alertSearchParams) weeklySearchParams.append(key, value);
 
   return {
     now,
@@ -198,7 +202,8 @@ function document(
     makes,
     badgesUntil,
     headerCount,
-    weeklyUrl: "/search?" + searchParams,
+    alertSearchUrl: "/search?" + alertSearchParams,
+    weeklyUrl: "/search?" + weeklySearchParams,
     yard,
     context,
     scope,

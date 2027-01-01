@@ -147,7 +147,33 @@ export interface SaveOutcomeNotice {
   readonly heading: string;
   readonly description: string;
   /** Without a link, trying again is what helps. */
-  readonly link: { readonly href: string; readonly label: string } | null;
+  readonly link: {
+    readonly href: string;
+    readonly label: string;
+    readonly primary?: boolean | undefined;
+  } | null;
+  readonly upgrade?: {
+    readonly label: string;
+    readonly returnTo: string;
+  } | null;
+}
+
+export function shouldSuppressThinAlert(input: {
+  readonly showQuickSaveCard: boolean;
+  readonly subscriptionNotice: boolean;
+  readonly hasPostSaveNotice: boolean;
+  readonly hasGuestSaveNotice: boolean;
+  readonly hasFirstSavePrompt: boolean;
+  readonly hasLockedFilters: boolean;
+}): boolean {
+  return (
+    input.showQuickSaveCard ||
+    input.subscriptionNotice ||
+    input.hasPostSaveNotice ||
+    input.hasGuestSaveNotice ||
+    input.hasFirstSavePrompt ||
+    input.hasLockedFilters
+  );
 }
 
 /** What to tell someone whose search saved itself after they signed in. */
@@ -157,17 +183,31 @@ export function buildSaveOutcomeNotice(outcome: SaveOutcome): SaveOutcomeNotice 
       const edit = `/saved-searches/${outcome.id}/edit`;
       const where = "Find it under Saved above, where you can also rename it.";
 
-      return outcome.tier === "full"
-        ? {
-            heading: `Saved "${outcome.name}"`,
-            description: `${where} Alerts are off until you turn them on.`,
-            link: { href: `${edit}?focus=alerts`, label: "Turn on alerts" },
-          }
-        : {
-            heading: `Saved "${outcome.name}"`,
-            description: `${where} Email and Discord alerts come with ${FullTrial.planLabel}.`,
-            link: { href: edit, label: "Rename" },
-          };
+      if (outcome.tier === "full") {
+        return {
+          heading: `Saved "${outcome.name}"`,
+          description: `${where} Alerts are off until you turn them on.`,
+          link: { href: `${edit}?focus=alerts`, label: "Turn on alerts", primary: true },
+        };
+      }
+
+      if (outcome.tier === "free") {
+        return {
+          heading: `Saved "${outcome.name}"`,
+          description: `${where} Start a ${FullTrial.SEVEN_DAY} free trial (for ${FullTrial.FIRST_TIME} subscribers) for daily email or Discord arrival alerts.`,
+          link: { href: edit, label: "Rename" },
+          upgrade: {
+            label: "Turn on arrival alerts",
+            returnTo: `${edit}?focus=alerts`,
+          },
+        };
+      }
+
+      return {
+        heading: `Saved "${outcome.name}"`,
+        description: `${where} Email and Discord alerts come with ${FullTrial.planLabel}.`,
+        link: { href: edit, label: "Rename" },
+      };
     }
 
     case "already_saved":

@@ -53,6 +53,19 @@ test("suggestSavedSearchName builds concise human names from search criteria and
       facets: { yards: ["Al's Auto Salvage - Main"], sources: ["alsauto"] },
     }),
   ).toBe("Al's Auto Salvage - Main");
+  expect(
+    suggestSavedSearchName({
+      query: "Chevrolet",
+      facets: { yards: ["Stricker Auto Parts"], sources: ["hollanderstores"] },
+      yardTypes: [],
+    }),
+  ).toBe("Chevrolet at Stricker Auto Parts");
+  expect(
+    suggestSavedSearchName({
+      query: "Stricker Auto Parts",
+      facets: { yards: ["Stricker Auto Parts"], sources: ["hollanderstores"] },
+    }),
+  ).toBe("Stricker Auto Parts");
   expect(suggestSavedSearchName({ facets: { trims: ["Si"], transmissions: ["Manual"] } })).toBe(
     "Si Manual",
   );
