@@ -90,6 +90,24 @@ const HERO_STYLE: TileStyle = {
   ],
 };
 
+const BOUNTY_TILE_STYLE: TileStyle = {
+  palette: "slate",
+  paintHex: "#6486ab",
+  darkPaint: true,
+  horizon: "hills",
+  fence: "block",
+  flipCar: false,
+  props: [
+    { name: "stack", x: 34 },
+    { name: "pole", x: 178 },
+    { name: "loader", x: 254 },
+  ],
+  landmarks: [
+    { name: "weeds", x: 26 },
+    { name: "barrels", x: 304 },
+  ],
+};
+
 const YARD_PALETTES: readonly OgTilePalette[] = ["olive", "slate", "warm"];
 
 const HERO_PAINTS: readonly { readonly hex: string; readonly dark: boolean }[] = [
@@ -138,38 +156,66 @@ function dominantBodyType(page: ModelPage): BodyType | null {
   return best;
 }
 
-function pickModelDrawing(page: ModelPage): NeededDrawing {
-  const makeKey = normalizeMakeKey(page.make.name);
-  const modelLower = page.model.name.trim().toLowerCase();
+function slugSegment(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+}
+
+function pickIndexedModelDrawing(input: {
+  readonly make: string;
+  readonly model: string;
+  readonly yearMin: number;
+  readonly yearMax: number;
+  readonly preferredBody?: BodyType | null | undefined;
+}): NeededDrawing | null {
+  const makeKey = normalizeMakeKey(input.make);
+  const modelLower = input.model.trim().toLowerCase();
   const entries = indexByMake.get(makeKey);
+  const preferredBody = input.preferredBody ?? null;
+
+  if (!entries) return null;
+
+  let best: {
+    readonly drawing: DrawingId;
+    readonly body: BodyType;
+    readonly score: number;
+  } | null = null;
+
+  for (const [key, [pattern, first, last, body, twin]] of Object.entries(entries)) {
+    if (!pattern.test(modelLower)) continue;
+
+    const overlaps = input.yearMin <= last && input.yearMax >= first;
+
+    const score =
+      (overlaps ? 100 : 0) + (preferredBody === body ? 20 : 0) + Math.min(last, 2026) / 1000;
+
+    if (best === null || score > best.score) {
+      best = {
+        drawing: twin ?? `${makeKey}_${key}`,
+        body,
+        score,
+      };
+    }
+  }
+
+  return best !== null ? { drawing: best.drawing, body: best.body } : null;
+}
+
+function pickModelDrawing(page: ModelPage): NeededDrawing {
   const preferredBody = dominantBodyType(page);
 
-  if (entries) {
-    let best: {
-      readonly drawing: DrawingId;
-      readonly body: BodyType;
-      readonly score: number;
-    } | null = null;
+  const indexed = pickIndexedModelDrawing({
+    make: page.make.name,
+    model: page.model.name,
+    yearMin: page.model.minYear,
+    yearMax: page.model.maxYear,
+    preferredBody,
+  });
 
-    for (const [key, [pattern, first, last, body, twin]] of Object.entries(entries)) {
-      if (!pattern.test(modelLower)) continue;
-
-      const overlaps = page.model.minYear <= last && page.model.maxYear >= first;
-
-      const score =
-        (overlaps ? 100 : 0) + (preferredBody === body ? 20 : 0) + Math.min(last, 2026) / 1000;
-
-      if (best === null || score > best.score) {
-        best = {
-          drawing: twin ?? `${makeKey}_${key}`,
-          body,
-          score,
-        };
-      }
-    }
-
-    if (best !== null) return { drawing: best.drawing, body: best.body };
-  }
+  if (indexed !== null) return indexed;
 
   if (preferredBody !== null) {
     const midYear = Math.round((page.model.minYear + page.model.maxYear) / 2);
@@ -259,6 +305,63 @@ function buildTileFromStyle(style: TileStyle, carMarkup: string): OgCarTile {
     flipCar: style.flipCar,
   };
 }
+
+export const buildBountyOgCard = Effect.fnUntraced(function* (
+  bounty: {
+    readonly partName: string;
+    readonly yearMin: number;
+    readonly yearMax: number;
+    readonly make: string;
+    readonly model: string;
+    readonly bountyCents: number;
+    readonly city: string | null;
+    readonly state: string | null;
+  },
+  assets: Assets,
+  origin: URL,
+  artCache?: Map<string, Art>,
+) {
+  const baseCard: Extract<OgCard, { readonly kind: "bounty" }> = {
+    kind: "bounty",
+    ...bounty,
+  };
+
+  const needed = pickIndexedModelDrawing({
+    make: bounty.make,
+    model: bounty.model,
+    yearMin: bounty.yearMin,
+    yearMax: bounty.yearMax,
+  });
+
+  if (needed === null) return baseCard;
+
+  const art = yield* readPageArt(assets, origin, writeNeeded([needed]), artCache).pipe(
+    Effect.catch(() => Effect.succeed<Art>({})),
+  );
+
+  const baseDefs = art["base"]?.trim() ?? "";
+  const carMarkup = resolveCarMarkup(art, needed);
+
+  if (!baseDefs || !carMarkup) return baseCard;
+
+  const seed = seedOf(`${slugSegment(bounty.make)}/${slugSegment(bounty.model)}`);
+  const paint = HERO_PAINTS[seed % HERO_PAINTS.length] ?? { hex: "#c05d52", dark: true };
+  const palette = YARD_PALETTES[(seed >>> 3) % YARD_PALETTES.length] ?? "slate";
+
+  const tile: OgCarTile = {
+    ...BOUNTY_TILE_STYLE,
+    palette,
+    paintHex: paint.hex,
+    darkPaint: paint.dark,
+    carMarkup,
+  };
+
+  return {
+    ...baseCard,
+    baseDefs,
+    tile,
+  } satisfies OgCard;
+});
 
 export const buildModelOgCard = Effect.fnUntraced(function* (
   page: ModelPage,

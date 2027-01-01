@@ -13,7 +13,12 @@ import {
   wrapLines,
   type OgCard,
 } from "./card.ts";
-import { buildMakeOgCard, buildModelOgCard, buildYardOgCard } from "./drawing-select.ts";
+import {
+  buildBountyOgCard,
+  buildMakeOgCard,
+  buildModelOgCard,
+  buildYardOgCard,
+} from "./drawing-select.ts";
 import { renderOgCardToPng, renderOgSvgToPng } from "./render.ts";
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -375,5 +380,170 @@ describe("OG SVG card builder and resvg PNG renderer", () => {
         ),
       ),
     ).toBeNull();
+  });
+
+  test("adds matching model car drawing to bounty cards, adapts for long part names, and keeps text-only layout when no drawing exists", async () => {
+    const f150ModelCard = await Effect.runPromise(
+      buildModelOgCard(
+        {
+          make: { name: "Ford", slug: "ford" },
+          model: {
+            name: "F-150",
+            slug: "f-150",
+            title: "Ford F-150",
+            count: 120,
+            minYear: 2004,
+            maxYear: 2008,
+            indexable: true,
+          },
+          yards: [],
+          arrivals: [],
+          siblings: [],
+          bodyTypes: { sample: "pickup" },
+        },
+        drawingAssets,
+        ORIGIN,
+        new Map(),
+      ),
+    );
+
+    expect(f150ModelCard).not.toBeNull();
+
+    if (!f150ModelCard) throw new Error("Expected f150ModelCard");
+
+    const f150BountyCard = await Effect.runPromise(
+      buildBountyOgCard(
+        {
+          partName: "Driver Side LED Headlight Assembly",
+          yearMin: 2004,
+          yearMax: 2008,
+          make: "Ford",
+          model: "F-150",
+          bountyCents: 15000,
+          city: "Austin",
+          state: "TX",
+        },
+        drawingAssets,
+        ORIGIN,
+        new Map(),
+      ),
+    );
+
+    expect(f150BountyCard.tile).toBeDefined();
+    expect(f150BountyCard.tile?.carMarkup).toBe(f150ModelCard.tile.carMarkup);
+    expect(f150BountyCard.tile?.paintHex).toBe(f150ModelCard.tile.paintHex);
+    expect(f150BountyCard.tile?.palette).toBe(f150ModelCard.tile.palette);
+
+    const f150BountySvg = buildOgSvg(f150BountyCard);
+    expect(f150BountySvg).toContain('id="og-tile-clip-0"');
+    expect(f150BountySvg).toContain('x="716" y="162" width="420" height="256"');
+    expect(f150BountySvg).toContain('id="t0-o-');
+    expect(f150BountySvg).toContain('class="si-tire"');
+    assertValid1200x630Png(await renderOgCardToPng(f150BountyCard));
+
+    // Medium-long part name shrinks cleanly to the compact right-hand car tile without truncating.
+    const compactBountyCard = await Effect.runPromise(
+      buildBountyOgCard(
+        {
+          partName: "Front Driver Side Complete MacPherson Strut and Coil Spring Assembly",
+          yearMin: 2006,
+          yearMax: 2011,
+          make: "Honda",
+          model: "Civic",
+          bountyCents: 12500,
+          city: "Denver",
+          state: "CO",
+        },
+        drawingAssets,
+        ORIGIN,
+        new Map(),
+      ),
+    );
+
+    expect(compactBountyCard.tile).toBeDefined();
+    const compactSvg = buildOgSvg(compactBountyCard);
+    expect(compactSvg).toContain('id="og-tile-clip-0"');
+    expect(compactSvg).toContain('x="786" y="184" width="350" height="212"');
+    expect(compactSvg).not.toContain("...");
+    assertValid1200x630Png(await renderOgCardToPng(compactBountyCard));
+
+    // Very long part name drops the drawing cleanly so text uses the full-width 3-line layout.
+    const longPartBountyCard = await Effect.runPromise(
+      buildBountyOgCard(
+        {
+          partName:
+            "OEM Complete Rear Differential Axle Assembly with 3.73 Limited Slip Carrier, Disc Brake Calipers, and ABS Wheel Speed Sensors",
+          yearMin: 2003,
+          yearMax: 2009,
+          make: "Chevrolet",
+          model: "Silverado 2500",
+          bountyCents: 37500,
+          city: "Rancho Cucamonga",
+          state: "CA",
+        },
+        drawingAssets,
+        ORIGIN,
+        new Map(),
+      ),
+    );
+
+    expect(longPartBountyCard.tile).toBeDefined();
+    const longPartSvg = buildOgSvg(longPartBountyCard);
+    expect(longPartSvg).not.toContain('id="og-tile-clip-0"');
+    expect(longPartSvg).not.toContain('class="si-tire"');
+    expect(longPartSvg).toMatch(/Rancho [A-Za-z ]+\.\.\., CA/u);
+    assertValid1200x630Png(await renderOgCardToPng(longPartBountyCard));
+
+    // Unrecognized/unindexed car model keeps the existing full-width text-only bounty layout.
+    const noDrawingCard = await Effect.runPromise(
+      buildBountyOgCard(
+        {
+          partName: "Driver Side LED Headlight Assembly",
+          yearMin: 2005,
+          yearMax: 2008,
+          make: "Toyota",
+          model: "Tacoma",
+          bountyCents: 15000,
+          city: "Austin",
+          state: "TX",
+        },
+        drawingAssets,
+        ORIGIN,
+        new Map(),
+      ),
+    );
+
+    expect(noDrawingCard.tile).toBeUndefined();
+    expect(noDrawingCard.baseDefs).toBeUndefined();
+    const noDrawingSvg = buildOgSvg(noDrawingCard);
+    expect(noDrawingSvg).not.toContain('id="og-tile-clip-0"');
+    expect(noDrawingSvg).not.toContain("<defs>");
+    expect(noDrawingSvg).toContain('font-size="58"');
+    assertValid1200x630Png(await renderOgCardToPng(noDrawingCard));
+
+    // Missing drawing assets also keep the full-width text-only bounty layout cleanly.
+    const emptyAssets = { fetch: async () => new Response(null, { status: 404 }) };
+
+    const missingArtCard = await Effect.runPromise(
+      buildBountyOgCard(
+        {
+          partName: "Driver Side LED Headlight Assembly",
+          yearMin: 2004,
+          yearMax: 2008,
+          make: "Ford",
+          model: "F-150",
+          bountyCents: 15000,
+          city: "Austin",
+          state: "TX",
+        },
+        emptyAssets,
+        ORIGIN,
+        new Map(),
+      ),
+    );
+
+    expect(missingArtCard.tile).toBeUndefined();
+    expect(missingArtCard.baseDefs).toBeUndefined();
+    assertValid1200x630Png(await renderOgCardToPng(missingArtCard));
   });
 });
