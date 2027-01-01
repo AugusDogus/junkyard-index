@@ -58,7 +58,7 @@ import type {
   StreamedPartReadResult,
   YardDropFlagEntry,
 } from "./handoff-store.ts";
-import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
+import { useIngestionTestClock } from "./ingestion-clock-test-fixtures.ts";
 import { CHECKPOINT_RESUME_ERROR } from "./schedule.ts";
 
 useIngestionTestClock();

@@ -11,6 +11,7 @@ import { createSourceProgressStore, runDuePass } from "../src/ingestion-worker.t
 import { IngestionDay } from "../src/ingestion/contracts.ts";
 import { loadEnginePriorRunSnapshot } from "../src/ingestion/engine-prior-run.ts";
 import type { HandoffBucket } from "../src/ingestion/handoff-store.ts";
+import { useIngestionTestClock } from "../src/ingestion/ingestion-clock-test-fixtures.ts";
 import { publishSourceCensus } from "../src/publication/source.ts";
 import { projectSearchRows } from "../src/search/publish.ts";
 import { runAlsautoCutover } from "./alsauto-vin-cutover.ts";
@@ -71,7 +72,7 @@ const setupSchema = Effect.gen(function* () {
     VALUES(true, 1000, '[]'::jsonb, '[]'::jsonb, 'native')`;
 });
 
-const now = new Date();
+const now = new Date(useIngestionTestClock());
 const DAY = Schema.decodeUnknownSync(IngestionDay)(now.toISOString().slice(0, 10));
 
 const acquired = now.toLocaleDateString("en-US", {

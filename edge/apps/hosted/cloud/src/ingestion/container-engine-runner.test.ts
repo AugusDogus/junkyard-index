@@ -64,7 +64,7 @@ import {
   UNIFIED_ENGINE_LIVE_SOURCES,
 } from "./engine-runner.ts";
 import type { HandoffBucket } from "./handoff-store.ts";
-import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
+import { useIngestionTestClock } from "./ingestion-clock-test-fixtures.ts";
 
 const NOW_MS = useIngestionTestClock();
 const DAY = Schema.decodeUnknownSync(IngestionDay)(new Date(NOW_MS).toISOString().slice(0, 10));

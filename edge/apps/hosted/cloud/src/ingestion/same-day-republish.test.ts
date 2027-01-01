@@ -64,7 +64,7 @@ import {
 } from "./day-store.ts";
 import type { ProgressCheckpoint, StreamedPartReadResult } from "./handoff-store.ts";
 import { activeLargeSources, CHECKPOINT_RESUME_ERROR, dueSources } from "./schedule.ts";
-import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
+import { useIngestionTestClock } from "./ingestion-clock-test-fixtures.ts";
 
 useIngestionTestClock();
 

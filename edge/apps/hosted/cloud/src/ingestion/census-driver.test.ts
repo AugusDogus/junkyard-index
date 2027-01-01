@@ -70,7 +70,7 @@ import {
 } from "./schedule.ts";
 import { inProcessSaveWorker } from "./remote-save.fixtures.ts";
 import { saveBesideDatabase } from "./remote-save.ts";
-import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
+import { useIngestionTestClock } from "./ingestion-clock-test-fixtures.ts";
 
 const NOW_MS = useIngestionTestClock();
 

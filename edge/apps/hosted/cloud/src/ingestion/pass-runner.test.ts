@@ -54,7 +54,7 @@ import {
   formatCheckpointCooldownError,
 } from "./schedule.ts";
 import { isWorkerHttpSource } from "./worker-http-sources.ts";
-import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
+import { useIngestionTestClock } from "./ingestion-clock-test-fixtures.ts";
 
 useIngestionTestClock();
 
