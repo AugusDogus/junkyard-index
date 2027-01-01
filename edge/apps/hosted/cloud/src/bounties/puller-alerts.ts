@@ -100,6 +100,10 @@ function parseFavoriteYards(raw: string): readonly string[] {
 }
 
 // A shared chain or generic name cannot identify a pickup branch from a distance.
+function yardBlocklistKey(normalized: string): string {
+  return normalized.replace(/\b(?:and|n)\b| /gu, "");
+}
+
 const nonspecificYardNames = new Set(
   [
     sourceDisplayNames.row52,
@@ -144,10 +148,15 @@ const nonspecificYardNames = new Set(
     "Pull",
     "Auto",
     "Auto Parts",
+    "Auto Recyclers",
     "Auto Salvage",
+    "Used Auto Parts",
+    "Salvage",
     "Salvage Yard",
     "Junkyard",
-  ].map(normalizeYardText),
+  ]
+    .map(normalizeYardText)
+    .map(yardBlocklistKey),
 );
 
 function yardMatchesFavorite(
@@ -160,7 +169,10 @@ function yardMatchesFavorite(
   if (normalized.length < 4) return false;
 
   if (allowPartial === false) {
-    return favorites.includes(normalized) && nonspecificYardNames.has(normalized) === false;
+    return (
+      favorites.includes(normalized) &&
+      nonspecificYardNames.has(yardBlocklistKey(normalized)) === false
+    );
   }
 
   return favorites.some((fav) => normalized.includes(fav) || fav.includes(normalized));

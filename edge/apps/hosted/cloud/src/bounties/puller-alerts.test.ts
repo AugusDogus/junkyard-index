@@ -188,10 +188,29 @@ describe("North Las Vegas Civic pickup", () => {
             { ...puller, frequentYards: preferredYard },
           ]);
 
-        expect(matches("Pick-n-Pull")).toHaveLength(0);
-        expect(matches("Nevada Pic-A-Part")).toHaveLength(0);
-        expect(matches("Auto Parts")).toHaveLength(0);
+        for (const name of [
+          "Pick-n-Pull",
+          "Pick and Pull",
+          "Pick & Pull",
+          "Pull & Save",
+          "PullAPart",
+          "WrenchAPart",
+          "UPullIt",
+          "LKQ",
+          "Nevada Pic-A-Part",
+          "Auto Parts",
+          "Junk Yard",
+          "Salvage",
+          "Used Auto Parts",
+          "Auto Recyclers",
+        ]) {
+          expect(matches(name), name).toHaveLength(0);
+        }
+
         expect(matches(branch.locationName)).toHaveLength(1);
+        expect(matches("Nevada Pic-A-Part North Las Vegas")).toHaveLength(1);
+        expect(matches("Wrench-A-Part Austin")).toHaveLength(1);
+        expect(matches("Central Auto Liquidators")).toHaveLength(1);
       }
     },
   );
