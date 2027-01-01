@@ -910,6 +910,12 @@ The tests compare this census with exported configured yards, including every Ho
 | ----------------------- | ----------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------- | ---------- |
 | `genesismetalrecycling` | `MADISON` Genesis Metal Recycling (Madison, North Carolina) | `both` | [Self-service pricing and paid parts pulling](https://genesismetalrecycling.com/parts-list/) | high       |
 
+### wangelinsparts
+
+| Source           | Yard (canonical location code)                | Type           | Evidence                                                                | Confidence |
+| ---------------- | --------------------------------------------- | -------------- | ----------------------------------------------------------------------- | ---------- |
+| `wangelinsparts` | `DAVENPORT` Wangelin's Auto (Davenport, Iowa) | `self_service` | [Pick and pull your own parts](https://www.wangelinsauto.com/car-parts) | high       |
+
 ### upickitaz
 
 | Source      | Yard (canonical location code)                                                   | Type           | Evidence                                                                                   | Confidence |

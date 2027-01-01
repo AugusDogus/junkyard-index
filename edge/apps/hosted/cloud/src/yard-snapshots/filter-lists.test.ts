@@ -79,6 +79,7 @@ test(
         expect(sources).toContain("upullitne");
         expect(sources).toContain("upickitaz");
         expect(sources).toContain("genesismetalrecycling");
+        expect(sources).toContain("wangelinsparts");
 
         for (const source of ["row52", "brandywine", "thoroldauto"])
           expect(sources.map(String)).not.toContain(source);
