@@ -54,13 +54,16 @@ export const withSearchArt = Effect.fnUntraced(function* (
   response: SerializedResponse,
   assets: { fetch(request: Request): Promise<Response> },
   origin: URL,
+  cache?: Map<string, Art>,
 ) {
   const needed = response.headers.find(([name]) => name === drawingsHeader)?.[1];
   const headers = response.headers.filter(([name]) => name !== drawingsHeader);
 
   if (!needed) return { ...response, headers };
 
-  const art = yield* readPageArt(assets, origin, needed).pipe(Effect.orElseSucceed(() => null));
+  const art = yield* readPageArt(assets, origin, needed, cache).pipe(
+    Effect.orElseSucceed(() => null),
+  );
 
   if (art === null) return { ...response, headers };
 

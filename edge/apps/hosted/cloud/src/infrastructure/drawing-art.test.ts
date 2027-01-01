@@ -1,3 +1,4 @@
+import type { Art } from "@junkyard-index/marketing/stand-in/page-art";
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import { drawingsHeader, withSearchArt } from "./drawing-art.ts";
@@ -47,13 +48,15 @@ test("a search page without drawings is passed on as it is", async () => {
 });
 
 test("a search page gets the art it needs and loses the list", async () => {
+  const cache = new Map<string, Art>();
+
   const assets = site({
     "/build-data/drawings/base.json": '{"base":"<b/>","suv":"<s/>","van":"<v/>"}',
     "/build-data/drawings/testmake.json": '{"testmake_a-1":"<a/>"}',
   });
 
   const result = await Effect.runPromise(
-    withSearchArt(response("testmake_a-1:suv,suv"), assets, origin),
+    withSearchArt(response("testmake_a-1:suv,suv"), assets, origin, cache),
   );
 
   expect(read(result)).toEqual({
@@ -63,6 +66,7 @@ test("a search page gets the art it needs and loses the list", async () => {
   expect(result.headers).toEqual([["content-type", "application/json"]]);
 
   // The files are read once.
-  await Effect.runPromise(withSearchArt(response("testmake_a-1:suv"), assets, origin));
+  expect(cache.get("base")?.base).toBe("<b/>");
+  await Effect.runPromise(withSearchArt(response("testmake_a-1:suv"), assets, origin, cache));
   expect(assets.asked).toHaveLength(2);
 });
