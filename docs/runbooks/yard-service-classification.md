@@ -904,6 +904,13 @@ The tests compare this census with exported configured yards, including every Ho
 | -------------- | ------------------------------------------- | -------------- | --------------------------------------------------------------------------- | ---------- |
 | `upullitdavie` | `UPULLIT-DAVIE` U Pull It Davie (Davie, FL) | `self_service` | Davie’s Premier Self-Service Auto Parts ([yard](https://upullitdavie.com/)) | high       |
 
+### upickitaz
+
+| Source      | Yard (canonical location code)                                                   | Type           | Evidence                                                                                   | Confidence |
+| ----------- | -------------------------------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------ | ---------- |
+| `upickitaz` | `FLAGSTAFF` U-Pick-It Arizona - Flagstaff (Flagstaff, Arizona)                   | `self_service` | "Pull your own parts" at the [Flagstaff and Prescott Valley yards](https://upickitaz.com/) | high       |
+| `upickitaz` | `PRESCOTT VALLEY` U-Pick-It Arizona - Prescott Valley (Prescott Valley, Arizona) | `self_service` | [Yard entry and parts removal](https://upickitaz.com/how-it-works/)                        | high       |
+
 ### upullitne
 
 | Source      | Yard (canonical location code)                                   | Type           | Evidence                                                                             | Confidence |

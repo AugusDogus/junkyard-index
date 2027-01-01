@@ -170,6 +170,7 @@ const sourceFloors = {
   acepickapart: 724,
   thoroldauto: 304,
   paulthin: 332,
+  upickitaz: 793,
   yard_os: 1,
 } satisfies Record<typeof CensusSource.Type, number>;
 

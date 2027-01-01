@@ -57,6 +57,7 @@ import { createSourceCensus } from "../migrations/source-census.ts";
 import { createSourcePause } from "../migrations/source-pause.ts";
 import { createVehicleObservation } from "../migrations/vehicle-observation.ts";
 import { seedPaulthinCensusBaseline } from "../migrations/paulthin-census-baseline.ts";
+import { seedUpickitazCensusBaseline } from "../migrations/upickitaz-census-baseline.ts";
 import { seedUpullitneCensusBaseline } from "../migrations/upullitne-census-baseline.ts";
 import { createYardPageContexts } from "../migrations/yard-page-context.ts";
 import { seedSourceCensusBaseline } from "../publication/baseline.ts";
@@ -378,9 +379,9 @@ const ChunkSourcePayloadJson = Schema.fromJsonString(
 );
 
 describe("UNIFIED_ENGINE_LIVE_SOURCES routing allowlist", () => {
-  test("enables all 78 verified HTTP and proxy cutover sources (including acepickapart, paulthin, upullitne, and the dormant owner-paused alsauto) while keeping held-back proxy and Category B sources on legacy", () => {
-    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(78);
-    expect(new Set(UNIFIED_ENGINE_LIVE_SOURCES).size).toBe(78);
+  test("enables all 79 verified HTTP and proxy cutover sources (including acepickapart, paulthin, upullitne, and the dormant owner-paused alsauto) while keeping held-back proxy and Category B sources on legacy", () => {
+    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(79);
+    expect(new Set(UNIFIED_ENGINE_LIVE_SOURCES).size).toBe(79);
 
     const httpCount = UNIFIED_ENGINE_LIVE_SOURCES.filter(
       (s) => getUnifiedEngineSource(s)?.transport === "http",
@@ -390,7 +391,7 @@ describe("UNIFIED_ENGINE_LIVE_SOURCES routing allowlist", () => {
       (s) => getUnifiedEngineSource(s)?.transport === "proxy",
     ).length;
 
-    expect(httpCount).toBe(67);
+    expect(httpCount).toBe(68);
     expect(proxyCount).toBe(11);
     expect(isUnifiedEngineLiveSource("acepickapart")).toBe(true);
     expect(getUnifiedEngineSource("acepickapart")?.transport).toBe("http");
@@ -398,6 +399,8 @@ describe("UNIFIED_ENGINE_LIVE_SOURCES routing allowlist", () => {
     expect(getUnifiedEngineSource("paulthin")?.transport).toBe("http");
     expect(isUnifiedEngineLiveSource("upullitne")).toBe(true);
     expect(getUnifiedEngineSource("upullitne")?.transport).toBe("http");
+    expect(isUnifiedEngineLiveSource("upickitaz")).toBe(true);
+    expect(getUnifiedEngineSource("upickitaz")?.transport).toBe("http");
     expect(isUnifiedEngineLiveSource("alsauto")).toBe(true);
     expect(getUnifiedEngineSource("alsauto")?.transport).toBe("proxy");
 
@@ -6300,7 +6303,7 @@ describe("EnginePhotoMirror R2 host wiring", () => {
     expect(isUnifiedEngineLiveSource("chesterfield")).toBe(false);
     expect(isUnifiedEngineLiveSource("utpap")).toBe(false);
     expect(isUnifiedEngineLiveSource("vinplus")).toBe(false);
-    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(78);
+    expect(UNIFIED_ENGINE_LIVE_SOURCES.length).toBe(79);
 
     const MIRROR_ORIGIN = "https://junkyardindex.com";
     const MIRROR_TOKEN = "jacksused-test-token";
@@ -6497,6 +6500,151 @@ describe("EnginePhotoMirror R2 host wiring", () => {
       }).pipe(Effect.provide(PgliteClient.layer({}))),
     );
   });
+
+  test("upickitaz publishes both lots through the HTTP Worker as backfill without arrival alerts", async () => {
+    const r2 = createMemoryR2Bucket();
+
+    const lots = [
+      { name: "Flagstaff", path: "flagstaff", count: 782, offset: 10000, nonce: "aa1234" },
+      { name: "Prescott Valley", path: "prescott", count: 1601, offset: 20000, nonce: "bb5678" },
+    ];
+
+    const ajaxUrl = "https://upickitaz.com/wp-admin/admin-ajax.php";
+    const requests: string[] = [];
+
+    const makes = Array.from(
+      { length: 16 },
+      (_, i) => `<option value="Make${i}">Make${i}</option>`,
+    ).join("");
+
+    const serve = (request: typeof EngineFetchPayloadJson.Type) => {
+      const params = new URLSearchParams(request.body);
+      const isListing = request.url === ajaxUrl;
+
+      const lot = lots.find((item) =>
+        isListing
+          ? params.get("lot") === item.name && params.get("nonce") === item.nonce
+          : request.url === `https://upickitaz.com/search-inventory-${item.path}/`,
+      );
+
+      if (lot === undefined) throw new Error("Unexpected U-Pick-It request");
+      requests.push(request.url);
+
+      if (isListing === false) {
+        return `<html><head><script>var yardconnectPublic = {"ajax_url":"${ajaxUrl}","nonce":"${lot.nonce}"};</script></head>
+          <body><input type="hidden" name="lot" value="${lot.name}"/><select name="make">${makes}</select></body></html>`;
+      }
+
+      const rows = Array.from({ length: lot.count }, (_, i) => {
+        const stock = String(lot.offset + i).padStart(12, "0");
+
+        return `<tr><td><svg data-stock-number="${stock}"></svg></td><td>Honda</td><td>Civic</td><td>2014</td><td>YARD 201</td><td>${DAY}</td></tr>`;
+      });
+
+      return `<table class="yardconnect-vehicles-table"><tr><th>Image</th><th>Make</th><th>Model</th><th>Year</th><th>Yard Row</th><th>Date Set</th></tr>${rows.join("")}</table>`;
+    };
+
+    const config = ConfigProvider.layer(
+      ConfigProvider.fromUnknown({
+        INGESTION_CONTAINER_SECRET: "test-secret",
+        INGESTION_ENABLED_SOURCES: "upickitaz",
+      }),
+    );
+
+    const missing = () => Effect.succeed<{ readonly status: "missing" }>({ status: "missing" });
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedUpickitazCensusBaseline;
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+        const run = () =>
+          runDuePass(
+            { day: DAY, requestedSources: ["upickitaz"], republish: false },
+            dbLayer,
+            () => Effect.die("Unexpected legacy HTTP request"),
+            () => Effect.die("Unexpected legacy container request"),
+            () => Effect.void,
+            () => Effect.void,
+            () => Effect.void,
+            () => Effect.succeed(true),
+            missing,
+            (source) => createSourceProgressStore(r2.bucket, source),
+            { load: missing, save: () => Effect.void },
+            { load: missing, merge: () => Effect.void, reserve: () => Effect.void },
+            { load: () => Effect.succeed([]), merge: () => Effect.void },
+            { load: missing, merge: () => Effect.void },
+            { load: () => Effect.succeed({}), save: () => Effect.void },
+            () => Effect.succeed({}),
+            () => Effect.void,
+            () => Effect.succeed(false),
+            {
+              saveCensus: publishSourceCensus,
+              engineBucket: r2.bucket,
+              callHttpWorkerEngineFetch: (body) => {
+                const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+                const html = serve(req);
+
+                return Effect.succeed({
+                  status: 200,
+                  text: JSON.stringify({
+                    ok: true,
+                    status: 200,
+                    finalUrl: req.url,
+                    headers: { "content-type": "text/html; charset=utf-8" },
+                    setCookies: [],
+                    body: html,
+                    bodyEncoding: "utf8",
+                    bytes: Buffer.byteLength(html),
+                  }),
+                });
+              },
+            },
+          );
+
+        const first = yield* run();
+        const second = yield* run();
+
+        const published = yield* sql`
+          SELECT location_code, count(*)::int AS total, min(vin) AS first_key
+          FROM inventory.vehicle WHERE source='upickitaz' AND first_sighting='yard_backfill'
+          AND missing_since_at IS NULL GROUP BY location_code ORDER BY location_code`;
+
+        const [search] = yield* sql`
+          SELECT count(*)::int AS total, count(*) FILTER (WHERE alert_eligible)::int AS alerts
+          FROM search.vehicle WHERE source='upickitaz'`;
+
+        return { first, second, published, search };
+      }).pipe(Effect.provide(Layer.mergeAll(PgliteClient.layer({}), config))),
+    );
+
+    expect(result.first.outcomes).toMatchObject([
+      { source: "upickitaz", status: "published", accepted: 2383 },
+    ]);
+    expect(result.second.dueCount).toBe(0);
+    expect(result.published).toEqual([
+      {
+        location_code: "FLAGSTAFF",
+        total: 782,
+        first_key: "~nv1:upickitaz:FLAGSTAFF:000000010000:g1",
+      },
+      {
+        location_code: "PRESCOTT VALLEY",
+        total: 1601,
+        first_key: "~nv1:upickitaz:PRESCOTT%20VALLEY:000000020000:g1",
+      },
+    ]);
+    expect(result.search).toEqual({ total: 2383, alerts: 0 });
+    expect(requests).toEqual([
+      "https://upickitaz.com/search-inventory-flagstaff/",
+      ajaxUrl,
+      "https://upickitaz.com/search-inventory-prescott/",
+      ajaxUrl,
+    ]);
+    expect(r2.keys().filter((key) => key.startsWith(`engine-parts/${DAY}/upickitaz/`))).toEqual([]);
+  }, 30_000);
 
   test("upullitne clears stale yard_arrival_baseline via migration 83, resolves multi-page grid cards and R2 photo mirroring through runDuePass as yard_backfill without legacy TAP or yardsmartapp URL leaks", async () => {
     const SEARCH_URL = "https://upullitne.com/search-inventory/";

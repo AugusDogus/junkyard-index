@@ -95,6 +95,7 @@ import { SPARTAN_SOURCE } from "@junkyard-index/crawlers/sources/spartan";
 import { SPEEDYS_SOURCE } from "@junkyard-index/crawlers/sources/speedys";
 import { STANDARDUPIC_SOURCE } from "@junkyard-index/crawlers/sources/standardupic";
 import { TRITOWN_SOURCE } from "@junkyard-index/crawlers/sources/tritown";
+import { UPICKITAZ_SOURCE } from "@junkyard-index/crawlers/sources/upickitaz";
 import { UPULLITNE_SOURCE } from "@junkyard-index/crawlers/sources/upullitne";
 import { UPULLITWA_SOURCE } from "@junkyard-index/crawlers/sources/upullitwa";
 import { UWRENCH_SOURCE } from "@junkyard-index/crawlers/sources/uwrench";
@@ -247,7 +248,8 @@ export const UNIFIED_ENGINE_LIVE_SOURCES = [
   // HTTP Worker batch: Jupiter WP AJAX (1)
   "acepickapart",
 
-  // HTTP Worker batch: YardConnect Pro (1)
+  // HTTP Worker batch: YardConnect Pro (2)
+  "upickitaz",
   "upullitne",
 
   // Proxy Container batch: VinPlus Proxy (4)
@@ -364,6 +366,7 @@ const UNIFIED_ENGINE_SOURCE_REGISTRY: Readonly<
   pratt: registerEngineSource(PRATT_SOURCE),
   acepickapart: registerEngineSource(ACEPICKAPART_SOURCE),
   upullitne: registerEngineSource(UPULLITNE_SOURCE),
+  upickitaz: registerEngineSource(UPICKITAZ_SOURCE),
   pickers: registerEngineSource(PICKERS_SOURCE),
   littleton: registerEngineSource(LITTLETON_SOURCE),
   pipes: registerEngineSource(PIPES_SOURCE),

@@ -102,6 +102,7 @@ const manualSearchUrls: Partial<Record<IngestionSource, string>> = {
   sandw: "https://www.sandwauto.com/inventory-search",
   indianriver: "https://indianriverautosalvage.com/inventory-3/",
   upullitne: "https://upullitne.com/search-inventory/",
+  upickitaz: "https://upickitaz.com/search-inventory/",
   pullnsave: "https://www.pullnsave.com/inventory/",
   tearapart: "https://tearapart.com/inventory/",
   upullrparts: "https://upullrparts.com/inventory/",
@@ -133,6 +134,8 @@ const manualSearchUrls: Partial<Record<IngestionSource, string>> = {
 
 function manualSearchExplanation(source: IngestionSource): string {
   switch (source) {
+    case "upickitaz":
+      return "Select the make and model, then match the year, yard row and date set.";
     case "alsauto":
       return "Search the parts inventory by VIN or lot number, then confirm availability with Al's Auto Salvage.";
     case "chasencars":
@@ -185,6 +188,10 @@ function manualSearchExplanation(source: IngestionSource): string {
 
 /** The provider's link for a vehicle, whether or not its source is shown. */
 const scopedInventory: Partial<Record<IngestionSource, readonly string[]>> = {
+  upickitaz: [
+    "https://upickitaz.com/search-inventory-flagstaff/",
+    "https://upickitaz.com/search-inventory-prescott/",
+  ],
   pickers: [
     "https://pickerstxk.com/Home/Inventory",
     "https://pickerslongview.com/Home/Inventory",

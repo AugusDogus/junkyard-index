@@ -22,6 +22,7 @@ import {
   optionalCleanText,
   parseCalendarDate,
   parseUsSlashDate,
+  readTagAttribute,
   yardDefinition,
   type YardConfig,
 } from "./html-table.ts";
@@ -37,7 +38,8 @@ export interface YardConnectProConfig {
   readonly source: IngestionSource;
   readonly label: string;
   readonly origin: string;
-  readonly searchPath: string;
+  /** Use each yard's inventory website when the form pins a hidden location. */
+  readonly searchPath: `/${string}` | "yard-website";
   readonly locationParam?: string | undefined;
   readonly locationSelectName?: string | undefined;
   readonly partsUrl?: string | null | undefined;
@@ -335,8 +337,32 @@ function validateLocationDropdownParity(
   }
 }
 
-export function parseYardConnectBootstrap(html: string, config: YardConnectProConfig) {
-  assertCompleteHtmlDocument(html, config.label);
+export function parseYardConnectBootstrap(
+  html: string,
+  config: YardConnectProConfig,
+  yard?: YardConnectProYardConfig,
+) {
+  const document = assertCompleteHtmlDocument(html, config.label);
+
+  if (config.searchPath === "yard-website") {
+    const inputs = [...document.matchAll(/<input\b[^>]*>/giu)].filter(
+      ([tag]) => readTagAttribute(tag, "name") === config.locationParam,
+    );
+
+    const field = inputs[0]?.[0] ?? "";
+
+    const matches =
+      Boolean(yard?.locationParamValue) &&
+      inputs.length === 1 &&
+      readTagAttribute(field, "type") === "hidden" &&
+      readTagAttribute(field, "value") === yard?.locationParamValue;
+
+    if (matches === false) {
+      throw new Error(
+        `${config.label} yard "${yard?.code ?? "unknown"}" has a missing or mismatched hidden location.`,
+      );
+    }
+  }
 
   const payload = extractYardConnectPublicPayload(html, config.label);
   const expectedOrigin = URL.parse(config.origin)?.origin;
@@ -1015,7 +1041,19 @@ export function createYardConnectProSource(
     throw new Error(`${config.label} YardConnect Pro config must declare at least one yard.`);
   }
 
-  const searchUrl = `${config.origin}${config.searchPath}`;
+  const perYard = config.searchPath === "yard-website";
+
+  const searchUrl = (yard: YardConnectProYardConfig): string => {
+    if (perYard === false) return `${config.origin}${config.searchPath}`;
+    const url = URL.parse(yard.websiteUrl ?? "");
+
+    if (url?.origin === config.origin) return url.href;
+
+    throw new Error(
+      `${config.label} yard "${yard.code}" needs an inventory page on ${config.origin}.`,
+    );
+  };
+
   const bootstrapKey = `${config.source}:bootstrap`;
   const yards = config.yards.map((yard) => yardDefinition({ source: config.source, ...yard }));
   const yardConfigByCode = new Map(config.yards.map((yard) => [yard.code, yard]));
@@ -1065,7 +1103,7 @@ export function createYardConnectProSource(
       extraHeaders: {
         Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
         "X-Requested-With": "XMLHttpRequest",
-        Referer: searchUrl,
+        Referer: searchUrl(input.yard),
       },
       yardCode: input.yard.code,
     };
@@ -1092,24 +1130,29 @@ export function createYardConnectProSource(
       },
     },
     start: () => ({
-      pages: [
+      pages: (perYard ? config.yards : config.yards.slice(0, 1)).map((yard) =>
         htmlPageRequest({
-          key: bootstrapKey,
+          key: perYard ? `${bootstrapKey}:${yard.code}` : bootstrapKey,
           kind: "directory",
-          url: searchUrl,
+          yardCode: perYard ? yard.code : undefined,
+          url: searchUrl(yard),
           retryableStatuses: RETRYABLE_5XX,
           deferrableStatuses: DEFERRABLE_STATUSES,
           extraHeaders: { Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8" },
         }),
-      ],
+      ),
       initialState: { ajaxUrl: null, nonce: null, pageParamKey: null, pendingByYard: {} },
     }),
     async read(page, body, ctx) {
-      if (page.key === bootstrapKey) {
-        const bootstrap = parseYardConnectBootstrap(body.body, config);
+      if (page.kind === "directory") {
+        const target = perYard ? yardConfigByCode.get(page.yardCode ?? "") : undefined;
+        const bootstrap = parseYardConnectBootstrap(body.body, config, target);
+        const targets = target === undefined ? config.yards : [target];
 
         return {
-          next: config.yards.map((yard) =>
+          // Finish this form's listings before the next bootstrap replaces its nonce.
+          nextPlacement: "front",
+          next: targets.map((yard) =>
             buildAjaxPageRequest({
               ajaxUrl: bootstrap.ajaxUrl,
               nonce: bootstrap.nonce,
@@ -1409,7 +1452,7 @@ export function createYardConnectProSource(
         section: null,
         row: usableText(row.row),
         space: null,
-        detailsUrl: null,
+        detailsUrl: perYard ? yard.websiteUrl : null,
         partsUrl: config.partsUrl ?? null,
         pricesUrl: config.pricesUrl ?? null,
         engine: usableText(row.engine),

@@ -77,6 +77,7 @@ test(
         const { sources } = yield* dashboardFilterOptions(store);
         expect(sources).toContain("pyp");
         expect(sources).toContain("upullitne");
+        expect(sources).toContain("upickitaz");
 
         for (const source of ["row52", "brandywine", "thoroldauto"])
           expect(sources.map(String)).not.toContain(source);
