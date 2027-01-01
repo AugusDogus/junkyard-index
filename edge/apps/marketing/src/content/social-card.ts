@@ -1,3 +1,4 @@
+import { mix, seedOf } from "../components/stand-in/seed.ts";
 import { siteOrigin } from "./site-origin.ts";
 
 export const socialCardAssetPath = "/social-card.png";
@@ -12,6 +13,7 @@ export const ogImagePrefix = `/og/${ogImageVersion}`;
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const MAX_SLUG_LENGTH = 80;
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+const BOUNTY_TOKEN_RE = /^[0-9a-f]{12}$/u;
 const YARD_CANONICAL_RE = /^\/junkyards\/([a-z0-9]+(?:-[a-z0-9]+)*)\/([a-z0-9]+(?:-[a-z0-9]+)*)$/u;
 
 function isValidSlug(value: string): boolean {
@@ -26,12 +28,62 @@ export function isOgImagePath(path: string): boolean {
   return path.startsWith(`${ogImagePrefix}/`) && path.endsWith(".png");
 }
 
-export function bountyOgImagePath(id: string): string | null {
-  return isValidBountyOgId(id) ? `${ogImagePrefix}/bounty/${id.toLowerCase()}.png` : null;
+export function formatCityState(city: string | null, state: string | null): string | null {
+  const cleanCity = city?.trim() ?? "";
+  const cleanState = state?.trim().toUpperCase() ?? "";
+
+  if (cleanCity && cleanState) return `${cleanCity}, ${cleanState}`;
+
+  if (cleanCity) return cleanCity;
+
+  if (cleanState) return cleanState;
+
+  return null;
 }
 
-export function bountyOgImageUrl(id: string): string {
-  const path = bountyOgImagePath(id);
+export interface BountyOgTokenInput {
+  readonly status: string;
+  readonly partName: string;
+  readonly yearMin: number;
+  readonly yearMax: number;
+  readonly make: string;
+  readonly model: string;
+  readonly bountyCents: number;
+  readonly destinationCity: string | null;
+  readonly destinationState: string | null;
+}
+
+/**
+ * Deterministic 12-hex-char terms token for bounty OG image paths so price, part,
+ * vehicle, location, or status edits bust both Cloudflare edge and social app caches.
+ */
+export function bountyOgToken(bounty: BountyOgTokenInput): string {
+  const canonical = [
+    bounty.status.trim().toLowerCase(),
+    String(bounty.bountyCents),
+    bounty.partName.trim(),
+    String(bounty.yearMin),
+    String(bounty.yearMax),
+    bounty.make.trim(),
+    bounty.model.trim(),
+    bounty.destinationCity?.trim() ?? "",
+    bounty.destinationState?.trim().toUpperCase() ?? "",
+  ].join("\u001f");
+
+  const primary = seedOf(canonical);
+  const secondary = mix(seedOf(`bounty-og:${canonical}`), primary);
+
+  return primary.toString(16).padStart(8, "0") + (secondary >>> 16).toString(16).padStart(4, "0");
+}
+
+export function bountyOgImagePath(id: string, bounty: BountyOgTokenInput): string | null {
+  return isValidBountyOgId(id)
+    ? `${ogImagePrefix}/bounty/${id.toLowerCase()}/${bountyOgToken(bounty)}.png`
+    : null;
+}
+
+export function bountyOgImageUrl(id: string, bounty: BountyOgTokenInput): string {
+  const path = bountyOgImagePath(id, bounty);
 
   return path === null ? socialCardUrl : `${siteOrigin}${path}`;
 }
@@ -79,7 +131,7 @@ export function carModelOgImageUrl(makeSlug: string, modelSlug: string): string 
 }
 
 export type OgImageRoute =
-  | { readonly kind: "bounty"; readonly id: string }
+  | { readonly kind: "bounty"; readonly id: string; readonly token: string }
   | { readonly kind: "yard"; readonly stateSlug: string; readonly yardSlug: string }
   | { readonly kind: "make"; readonly makeSlug: string }
   | { readonly kind: "model"; readonly makeSlug: string; readonly modelSlug: string };
@@ -93,12 +145,14 @@ export function parseOgImageRoute(path: string): OgImageRoute | null {
 
   const segments = rest.split("/");
 
-  if (segments.length === 2 && segments[0] === "bounty") {
+  if (segments.length === 3 && segments[0] === "bounty") {
     const id = segments[1] ?? "";
+    const token = segments[2] ?? "";
 
-    if (!isValidBountyOgId(id) || id !== id.toLowerCase()) return null;
+    if (!isValidBountyOgId(id) || id !== id.toLowerCase() || !BOUNTY_TOKEN_RE.test(token))
+      return null;
 
-    return { kind: "bounty", id };
+    return { kind: "bounty", id, token };
   }
 
   if (segments.length === 3 && segments[0] === "yard") {

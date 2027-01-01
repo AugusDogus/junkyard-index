@@ -1,6 +1,8 @@
 import type { FenceName, HorizonName, LandmarkName, PropName } from "./scene-art.ts";
 import { mix, seedOf } from "./seed.ts";
 
+export { seedOf };
+
 const regions: Readonly<Record<Exclude<HorizonName, "plains">, string>> = {
   mesa: "AZ NM UT NV",
   peaks: "CO WY MT ID WA OR AK BC AB",

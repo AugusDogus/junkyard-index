@@ -1349,7 +1349,7 @@ const serve = Effect.fnUntraced(function* (
 
   let preloadedBountiesBody: string | undefined;
 
-  if (path === "/bounties" && (request.method === "GET" || request.method === "HEAD")) {
+  if (path === "/bounties" && request.method === "GET") {
     const cookie = sessionCookie(request.headers.cookie) ?? "";
 
     const loaded = yield* account

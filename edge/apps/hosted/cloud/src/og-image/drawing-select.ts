@@ -2,8 +2,12 @@ import type { BodyType } from "@junkyard-index/inventory/search-card";
 import type { MakePage } from "@junkyard-index/marketing/make-catalog";
 import type { ModelPage } from "@junkyard-index/marketing/model-catalog";
 import { drawingFor, drawingIndex } from "@junkyard-index/marketing/stand-in/drawing-index";
-import { type NeededDrawing, writeNeeded } from "@junkyard-index/marketing/stand-in/page-art";
-import { yardPlace } from "@junkyard-index/marketing/stand-in/scene";
+import {
+  type Art,
+  type NeededDrawing,
+  writeNeeded,
+} from "@junkyard-index/marketing/stand-in/page-art";
+import { seedOf, yardPlace } from "@junkyard-index/marketing/stand-in/scene";
 import { Effect } from "effect";
 import { readPageArt } from "../infrastructure/drawing-art.ts";
 import type { OgCard, OgCarTile, OgTilePalette } from "./card.ts";
@@ -85,17 +89,6 @@ const HERO_STYLE: TileStyle = {
     { name: "barrels", x: 458 },
   ],
 };
-
-function hashSeed(input: string): number {
-  let hash = 2166136261;
-
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-
-  return hash >>> 0;
-}
 
 const YARD_PALETTES: readonly OgTilePalette[] = ["olive", "slate", "warm"];
 
@@ -191,14 +184,14 @@ function pickModelDrawing(page: ModelPage): NeededDrawing {
     return { drawing, body: preferredBody };
   }
 
-  return { drawing: "sedan", body: "sedan" };
+  return { drawing: "covered", body: null };
 }
 
 function pickMakeDrawings(page: MakePage): readonly NeededDrawing[] {
   const makeKey = normalizeMakeKey(page.name);
   const entries = indexByMake.get(makeKey);
 
-  if (!entries) return [{ drawing: "sedan", body: "sedan" }];
+  if (!entries) return [{ drawing: "covered", body: null }];
 
   const picked: NeededDrawing[] = [];
   const seen = new Set<string>();
@@ -233,7 +226,24 @@ function pickMakeDrawings(page: MakePage): readonly NeededDrawing[] {
     }
   }
 
-  return picked.length > 0 ? picked : [{ drawing: "sedan", body: "sedan" }];
+  return picked.length > 0 ? picked : [{ drawing: "covered", body: null }];
+}
+
+function resolveCarMarkup(
+  art: Readonly<Record<string, string>>,
+  needed: NeededDrawing,
+): string | null {
+  const fallbackKey = needed.body ?? "covered";
+  const primary = art[needed.drawing]?.trim() ?? "";
+
+  // pageArt emits a <use href="#si-<body>"/> shim when a model file lacks the drawing;
+  // in standalone OG SVGs we must inline concrete geometry rather than an unresolved <use>.
+  const concrete =
+    primary && !primary.includes(`<use href="#si-${fallbackKey}"/>`)
+      ? primary
+      : (art[fallbackKey]?.trim() ?? "");
+
+  return concrete.length > 0 ? concrete : null;
 }
 
 function buildTileFromStyle(style: TileStyle, carMarkup: string): OgCarTile {
@@ -254,13 +264,16 @@ export const buildModelOgCard = Effect.fnUntraced(function* (
   page: ModelPage,
   assets: Assets,
   origin: URL,
+  artCache?: Map<string, Art>,
 ) {
   const needed = pickModelDrawing(page);
-  const art = yield* readPageArt(assets, origin, writeNeeded([needed]));
-  const baseDefs = art["base"] ?? "";
-  const carMarkup = art[needed.drawing] ?? art[needed.body ?? "sedan"] ?? "";
+  const art = yield* readPageArt(assets, origin, writeNeeded([needed]), artCache);
+  const baseDefs = art["base"]?.trim() ?? "";
+  const carMarkup = resolveCarMarkup(art, needed);
 
-  const seed = hashSeed(`${page.make.slug}/${page.model.slug}`);
+  if (!baseDefs || !carMarkup) return null;
+
+  const seed = seedOf(`${page.make.slug}/${page.model.slug}`);
   const paint = HERO_PAINTS[seed % HERO_PAINTS.length] ?? { hex: "#c05d52", dark: true };
   const palette = YARD_PALETTES[(seed >>> 3) % YARD_PALETTES.length] ?? "slate";
 
@@ -284,10 +297,13 @@ export const buildMakeOgCard = Effect.fnUntraced(function* (
   page: MakePage,
   assets: Assets,
   origin: URL,
+  artCache?: Map<string, Art>,
 ) {
   const needed = pickMakeDrawings(page);
-  const art = yield* readPageArt(assets, origin, writeNeeded(needed));
-  const baseDefs = art["base"] ?? "";
+  const art = yield* readPageArt(assets, origin, writeNeeded(needed), artCache);
+  const baseDefs = art["base"]?.trim() ?? "";
+
+  if (!baseDefs) return null;
 
   const tiles: OgCarTile[] = [];
 
@@ -296,27 +312,28 @@ export const buildMakeOgCard = Effect.fnUntraced(function* (
       const item = needed[i];
       const style = SHOWCASE_STYLES[i];
 
-      if (!item || !style) continue;
-      const carMarkup = art[item.drawing] ?? art[item.body ?? "sedan"] ?? "";
+      if (!item || !style) return null;
+      const carMarkup = resolveCarMarkup(art, item);
 
-      if (carMarkup) tiles.push(buildTileFromStyle(style, carMarkup));
+      if (!carMarkup) return null;
+      tiles.push(buildTileFromStyle(style, carMarkup));
     }
   } else {
     const item = needed[0];
-    const seed = hashSeed(page.slug);
+    const seed = seedOf(page.slug);
     const paint = HERO_PAINTS[seed % HERO_PAINTS.length] ?? { hex: "#c05d52", dark: true };
     const palette = YARD_PALETTES[(seed >>> 3) % YARD_PALETTES.length] ?? "olive";
-    const carMarkup = item ? (art[item.drawing] ?? art[item.body ?? "sedan"] ?? "") : "";
+    const carMarkup = item ? resolveCarMarkup(art, item) : null;
 
-    if (carMarkup) {
-      tiles.push({
-        ...HERO_STYLE,
-        palette,
-        paintHex: paint.hex,
-        darkPaint: paint.dark,
-        carMarkup,
-      });
-    }
+    if (!carMarkup) return null;
+
+    tiles.push({
+      ...HERO_STYLE,
+      palette,
+      paintHex: paint.hex,
+      darkPaint: paint.dark,
+      carMarkup,
+    });
   }
 
   return {
@@ -336,11 +353,15 @@ export const buildYardOgCard = Effect.fnUntraced(function* (
   },
   assets: Assets,
   origin: URL,
+  artCache?: Map<string, Art>,
 ) {
-  const art = yield* readPageArt(assets, origin, "sedan");
-  const baseDefs = art["base"] ?? "";
+  const art = yield* readPageArt(assets, origin, "covered", artCache);
+  const baseDefs = art["base"]?.trim() ?? "";
+
+  if (!baseDefs) return null;
+
   const place = yardPlace(yard.yardKey, yard.state);
-  const seed = hashSeed(yard.yardKey);
+  const seed = seedOf(yard.yardKey);
   const palette = YARD_PALETTES[seed % YARD_PALETTES.length] ?? "olive";
 
   return {

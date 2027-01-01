@@ -7,7 +7,26 @@ export const PREVIEW_SMOKE_PATHS = [
   "/auth/sign-in",
   "/api/auth/ok",
   "/api/dashboard/search?q=Civic",
+  "/og/v1/make/ford.png",
 ] as const;
+
+const OG_SMOKE_PATH = "/og/v1/make/ford.png";
+const FALLBACK_SOCIAL_CARD_PATH = "/social-card-v2.png";
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+
+function hasPngSignature(bytes: Uint8Array): boolean {
+  return bytes.byteLength >= PNG_SIGNATURE.length && PNG_SIGNATURE.every((b, i) => bytes[i] === b);
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+
+  for (let i = 0; i < a.byteLength; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+
+  return true;
+}
 
 const DEFAULT_READY_MAX_ATTEMPTS = 20;
 const DEFAULT_READY_INTERVAL_MS = 3_000;
@@ -145,6 +164,43 @@ export async function smokeCheckPreview(
           if (Option.isNone(Schema.decodeUnknownOption(AuthOkResponse)(data))) {
             throw new Error(
               `Expected preview /api/auth/ok to return ok:true, got ${JSON.stringify(data)}`,
+            );
+          }
+        }
+
+        if (path === OG_SMOKE_PATH) {
+          const contentType = res.headers.get("content-type") ?? "";
+
+          if (!contentType.toLowerCase().includes("image/png")) {
+            throw new Error(
+              `Expected preview ${OG_SMOKE_PATH} to return image/png, got ${contentType || "<missing>"}`,
+            );
+          }
+
+          const ogBytes = new Uint8Array(await res.arrayBuffer());
+
+          if (!hasPngSignature(ogBytes)) {
+            throw new Error(
+              `Expected preview ${OG_SMOKE_PATH} to return valid PNG bytes (got ${ogBytes.byteLength} bytes).`,
+            );
+          }
+
+          const fallbackRes = await fetchImpl(
+            `${base}${FALLBACK_SOCIAL_CARD_PATH}`,
+            requestInit(requestTimeoutMs),
+          );
+
+          if (fallbackRes.status !== 200) {
+            throw new Error(
+              `Expected preview ${FALLBACK_SOCIAL_CARD_PATH} to return HTTP 200 for OG comparison, got HTTP ${fallbackRes.status}.`,
+            );
+          }
+
+          const fallbackBytes = new Uint8Array(await fallbackRes.arrayBuffer());
+
+          if (bytesEqual(ogBytes, fallbackBytes)) {
+            throw new Error(
+              `Expected preview ${OG_SMOKE_PATH} to render a custom PNG, not the shared ${FALLBACK_SOCIAL_CARD_PATH} fallback.`,
             );
           }
         }

@@ -1182,6 +1182,7 @@ export const mutateBounty = Effect.fnUntraced(function* (
 
 const PublicBountyOgRow = Schema.Struct({
   id: Schema.String,
+  status: Schema.Literals(["open", "claimed", "pulled", "shipped", "completed"]),
   part_name: Schema.String,
   year_min: Schema.Int,
   year_max: Schema.Int,
@@ -1194,6 +1195,7 @@ const PublicBountyOgRow = Schema.Struct({
 
 export interface PublicBountyOg {
   readonly id: string;
+  readonly status: "open" | "claimed" | "pulled" | "shipped" | "completed";
   readonly partName: string;
   readonly yearMin: number;
   readonly yearMax: number;
@@ -1214,6 +1216,7 @@ export const readPublicBountyOgById = Effect.fnUntraced(function* (bountyId: str
   const [row] = yield* Schema.decodeUnknownEffect(Schema.Array(PublicBountyOgRow))(
     yield* sql`SELECT
         id::text AS id,
+        status,
         part_name,
         year_min,
         year_max,
@@ -1232,6 +1235,7 @@ export const readPublicBountyOgById = Effect.fnUntraced(function* (bountyId: str
 
   return {
     id: row.id,
+    status: row.status,
     partName: row.part_name,
     yearMin: row.year_min,
     yearMax: row.year_max,

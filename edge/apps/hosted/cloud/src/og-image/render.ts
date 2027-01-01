@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { initWasm, Resvg } from "@resvg/resvg-wasm";
 import resvgWasm from "@resvg/resvg-wasm/index_bg.wasm";
 import { Predicate } from "effect";
-import geist400Bin from "./fonts/geist-400.ttf.bin";
 import geist500Bin from "./fonts/geist-500.ttf.bin";
 import geist700Bin from "./fonts/geist-700.ttf.bin";
 import { buildOgSvg, OG_WIDTH, type OgCard } from "./card.ts";
@@ -20,11 +19,7 @@ function toUint8Array(asset: ArrayBuffer | string): Uint8Array {
 
 function getFontBuffers(): Uint8Array[] {
   if (cachedFontBuffers === null) {
-    cachedFontBuffers = [
-      toUint8Array(geist400Bin),
-      toUint8Array(geist500Bin),
-      toUint8Array(geist700Bin),
-    ];
+    cachedFontBuffers = [toUint8Array(geist500Bin), toUint8Array(geist700Bin)];
   }
 
   return [...cachedFontBuffers];

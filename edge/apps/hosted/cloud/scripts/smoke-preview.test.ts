@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { PREVIEW_SMOKE_PATHS, smokeCheckPreview } from "./smoke-preview.ts";
 
 const PREVIEW_URL = "https://preview-pr-1355.augusdogus.workers.dev";
+const CUSTOM_OG_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+const FALLBACK_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9, 9]);
 
 function previewResponse(body: string, status = 200): Response {
   return new Response(body, {
@@ -10,7 +12,7 @@ function previewResponse(body: string, status = 200): Response {
   });
 }
 
-test("smokeCheckPreview passes when all routes return 200 with noindex and /api/auth/ok is ok:true", async () => {
+test("smokeCheckPreview passes when all routes return 200 with noindex, /api/auth/ok is ok:true, and OG PNG differs from fallback", async () => {
   const seenPaths: string[] = [];
 
   await smokeCheckPreview(PREVIEW_URL, {
@@ -31,11 +33,75 @@ test("smokeCheckPreview passes when all routes return 200 with noindex and /api/
         });
       }
 
+      if (path === "/og/v1/make/ford.png") {
+        return new Response(CUSTOM_OG_PNG, {
+          status: 200,
+          headers: {
+            "content-type": "image/png",
+            "x-robots-tag": "noindex, nofollow",
+          },
+        });
+      }
+
+      if (path === "/social-card-v2.png") {
+        return new Response(FALLBACK_PNG, {
+          status: 200,
+          headers: {
+            "content-type": "image/png",
+            "x-robots-tag": "noindex, nofollow",
+          },
+        });
+      }
+
       return previewResponse("ok", 200);
     },
   });
 
-  expect(seenPaths).toEqual(["/", ...PREVIEW_SMOKE_PATHS]);
+  expect(seenPaths).toEqual(["/", ...PREVIEW_SMOKE_PATHS, "/social-card-v2.png"]);
+});
+
+test("smokeCheckPreview fails when /og/v1/make/ford.png returns the shared fallback card or non-PNG content", async () => {
+  await expect(
+    smokeCheckPreview(PREVIEW_URL, {
+      paths: ["/og/v1/make/ford.png"],
+      sleepImpl: async () => {},
+      log: () => {},
+      fetchImpl: async (url) => {
+        const path = new URL(url).pathname;
+
+        if (path === "/") return previewResponse("ok", 200);
+
+        return new Response(FALLBACK_PNG, {
+          status: 200,
+          headers: {
+            "content-type": "image/png",
+            "x-robots-tag": "noindex, nofollow",
+          },
+        });
+      },
+    }),
+  ).rejects.toThrow("not the shared /social-card-v2.png fallback");
+
+  await expect(
+    smokeCheckPreview(PREVIEW_URL, {
+      paths: ["/og/v1/make/ford.png"],
+      sleepImpl: async () => {},
+      log: () => {},
+      fetchImpl: async (url) => {
+        const path = new URL(url).pathname;
+
+        if (path === "/") return previewResponse("ok", 200);
+
+        return new Response("<html>error</html>", {
+          status: 200,
+          headers: {
+            "content-type": "text/html",
+            "x-robots-tag": "noindex, nofollow",
+          },
+        });
+      },
+    }),
+  ).rejects.toThrow("Expected preview /og/v1/make/ford.png to return image/png");
 });
 
 test("smokeCheckPreview retries transient workers.dev 404 without x-robots-tag beyond 4 attempts", async () => {
