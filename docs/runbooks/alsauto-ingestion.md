@@ -42,28 +42,51 @@ deployed. Start a fresh run after retirement. Do not resume a VIN-era checkpoint
    bun scripts/alsauto-vin-cutover.ts --retire /secure/alsauto-before.json
    ```
 
-   The script takes the publisher's source lock. It requires exactly 776 active
-   Franklin VINs and one arrival baseline. It saves every column of those rows
-   and the baseline, then reads back and verifies the file before writing to
-   Postgres. Existing files are protected unless you append `--force`.
-   It freezes last-seen times, marks the cars missing and clears only Franklin's
-   arrival baseline in one transaction. It leaves the census baseline intact.
+   The script takes the publisher's source lock and locks the arrival baseline,
+   vehicle and observation tables in that order. It requires exactly 776 active
+   Franklin VINs and one arrival baseline. It saves those rows and their retained
+   observations, then reads back and verifies the file before writing to Postgres.
+   It freezes last-seen times, marks the cars missing and clears Franklin's
+   arrival baseline in one transaction. The vehicle trigger removes the saved
+   observations. The census baseline stays intact.
 
-2. Immediately publish a fresh Franklin census. The prior loader sees zero
-   active vehicles. The publisher refreshes search and establishes the new
+   If a database write fails after the backup was saved, keep the file and
+   verify the transaction rolled back. Retry with a fresh backup path and use
+   that path for undo. Existing backups are protected unless you append `--force`.
+
+2. After retirement commits, resume `alsauto` and immediately trigger a fresh
+   Franklin census. A paused source returns `paused_source` and cannot publish.
+   Use the daily ingestion Worker's base URL and operator key.
+
+   ```sh
+   bun run source-pause:authority resume alsauto &&
+     curl --fail-with-body --silent --show-error "${INGESTION_WORKER_URL%/}/run" \
+       -H "Authorization: Bearer ${INGESTION_OPERATOR_KEY}" \
+       --json '{"sources":["alsauto"],"republish":true}'
+   ```
+
+   HTTP 202 confirms submission. Follow the run through `GET /status` with the
+   same authorization header until publication commits. The prior loader sees
+   zero active vehicles. The publisher refreshes search and establishes the new
    arrival baseline. Check that each active lot appears once, all are
    `yard_backfill`, none are eligible for alerts and all 776 VINs are missing.
-   Resume ordinary scheduling only after verification. Keep the backup.
-   A later ordinary publish can purge rows missing for three days.
+   Keep the backup. A later publish can purge rows missing for three days.
 
-3. If the first publish fails, keep the source paused and check that no
-   publication committed. Undo before retrying or reverting the deployment.
+3. If submission or publication fails, pause `alsauto` again before undo.
+
+   ```sh
+   bun run source-pause:authority pause alsauto
+   ```
+
+   Wait for outstanding runs to finish and confirm no publication committed.
+   Only then undo the retirement before retrying or reverting the deployment.
 
    ```sh
    bun scripts/alsauto-vin-cutover.ts --undo /secure/alsauto-before.json
    ```
 
-   Undo restores all 776 rows and the original arrival baseline atomically.
-   It refuses a damaged file, changed retirement rows, active cars or a new
-   baseline. After a successful publish, leave the backup intact and reconcile
-   the new census separately to avoid reactivating duplicate cars.
+   Undo restores all 776 vehicles, their retained observations and the original
+   arrival baseline atomically. It refuses a damaged file, changed retirement
+   rows, new observations on retired VINs, active cars or a new baseline.
+   After a successful publish, leave the backup intact and reconcile the new
+   census separately to avoid reactivating duplicate cars.

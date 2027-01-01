@@ -280,6 +280,29 @@ function replay(first: string, last: string, priorState?: PriorRunSnapshot) {
   );
 }
 
+test("rejects a foreign redirect even when the listing is valid", () => {
+  const { pages, initialState } = ALSAUTO_SOURCE.start();
+  const [page] = pages;
+
+  if (page === undefined) throw new Error("Missing first Franklin listing request.");
+
+  expect(() =>
+    ALSAUTO_SOURCE.read(
+      page,
+      {
+        finalUrl: "https://example.org/latest-inventory",
+        status: 200,
+        fetchedAt: Date.now(),
+        cache: { cfCacheStatus: null, ageSeconds: null },
+        contentType: "text/html",
+        bytes: Buffer.byteLength(opening),
+        body: opening,
+      },
+      { state: initialState },
+    ),
+  ).toThrow(/redirect/u);
+});
+
 test("only requests listings and keeps leading zeroes in stable lot identities across runs", async () => {
   const parsed = parseAlsautoListing(opening, 1);
   expect(parsed.hasNext).toBe(true);
@@ -346,7 +369,7 @@ test("rejects malformed lots, foreign yard evidence, missing cards and broken pa
     opening.replace("19 records", "18 records"),
     opening.replace("page=2", "page=3"),
     opening.replace(">Next<", ">End<"),
-    opening.replace("19 records", "1081 records"),
+    opening.replace("19 records", "1081 records").replace("Page 1 of 2", "Page 1 of 61"),
   ])
     expect(() => parseAlsautoListing(bad, 1)).toThrow();
 });
