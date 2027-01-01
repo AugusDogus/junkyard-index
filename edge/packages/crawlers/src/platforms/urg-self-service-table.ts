@@ -198,6 +198,13 @@ export function createUrgPaginatedTableSource(
   const quarantineSet = new Set(config.quarantinePositions ?? []);
   const cacheBustParam = config.cacheBust === true ? "cb" : undefined;
 
+  /**
+   * The VIN a row must not share with another row. Quarantined rows are never published, and a yard
+   * can list one held car under two stock numbers, so only their stock and record must be unique.
+   */
+  const yardFloorVin = (r: UrgTableRow): string | null =>
+    quarantineSet.has(r.row.trim()) ? null : urgValidVin(r.vin, r.year, config.vinValidation);
+
   const makePageReq = (pageNum: number): PageRequest =>
     buildUrgPageRequest({
       key: `${config.source}:page:${pageNum}`,
@@ -525,7 +532,7 @@ export function createUrgPaginatedTableSource(
 
         for (const r of hiddenRows) {
           const fp = buildTableRowFingerprint(r, config.parsePhoto(r.imageCellHtml, r.stock));
-          const vin = urgValidVin(r.vin, r.year, config.vinValidation);
+          const vin = yardFloorVin(r);
           const stock = config.parseStock(r.stock);
 
           if (
@@ -688,7 +695,7 @@ export function createUrgPaginatedTableSource(
             }
           }
 
-          const vin = urgValidVin(r.vin, r.year, config.vinValidation);
+          const vin = yardFloorVin(r);
           const stock = config.parseStock(r.stock);
 
           const isRepeat =

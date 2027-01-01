@@ -35,6 +35,7 @@ const VIN_C = "2HGFA16869H320430";
 const VIN_D = "5FNRL5H67CB037475";
 const VIN_E = "4T1BF1FK3DU256789";
 const VIN_DEP = "1G1ZB5ST5LF900001";
+const VIN_HOLD = "1G1AB1F56A7177211";
 
 function htmlEntry(
   source: RecordedPageEntry["envelope"]["source"],
@@ -561,6 +562,175 @@ describe("createUrgPaginatedTableSource fail-closed guards & Set Date tie recove
       const outcome = repeatRes.finalOutcome.outcomes[0];
       expect(outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)).toBe(true);
     }
+  });
+
+  describe("quarantined rows that share a VIN", () => {
+    type Row = Parameters<typeof tableRowHtml>[0];
+
+    const floorRow = (idx: number, overrides: Partial<Row> = {}): Row => ({
+      year: "2014",
+      make: "TOYOTA",
+      model: "COROLLA",
+      row: "12",
+      date: "2026-12-30",
+      vin: `2T1BURHE0EC${String(100000 + idx)}`,
+      stock: String(300000 + idx),
+      ...overrides,
+    });
+
+    const holdRow = (stock: string, overrides: Partial<Row> = {}): Row => ({
+      year: "2010",
+      make: "CHEVROLET",
+      model: "COBALT",
+      row: "HOLD",
+      date: "2026-12-30",
+      vin: VIN_HOLD,
+      stock,
+      freshSet: "Fresh Set",
+      ...overrides,
+    });
+
+    const floorRows = Array.from({ length: 20 }, (_, idx) => floorRow(idx));
+
+    const replayRows = (
+      rows: readonly Row[],
+      opts: {
+        readonly search?: { readonly date: string; readonly rows: readonly Row[] };
+        readonly priorCars?: readonly CensusVehicle[];
+      } = {},
+    ) => {
+      const lastPage = Math.ceil(rows.length / 9);
+
+      const pages = Array.from({ length: lastPage }, (_, idx) =>
+        htmlEntry(
+          "alln1",
+          idx === 0 ? baseUrl : `${baseUrl}&pagenum=${idx + 1}`,
+          makePageHtml(idx + 1, lastPage, rows.slice(idx * 9, idx * 9 + 9).map(tableRowHtml)),
+        ),
+      );
+
+      if (opts.search !== undefined) {
+        const { date, rows: found } = opts.search;
+        pages.push(
+          htmlEntry(
+            "alln1",
+            `${baseUrl}&search=${date}`,
+            makePageHtml(1, 1, found.map(tableRowHtml), date),
+          ),
+        );
+      }
+
+      const priorCars = opts.priorCars ?? [];
+
+      return Effect.runPromise(
+        replayRecordedRun({
+          definition: demoSource,
+          recording: { source: "alln1", day: DAY, runId: "quarantined-vin-test", pages },
+          priorState: {
+            priorCountsByYard: new Map([["MO42", priorCars.length]]),
+            priorVehiclesByYard: new Map([["MO42", priorCars]]),
+          },
+        }),
+      );
+    };
+
+    const stocksOf = (res: Awaited<ReturnType<typeof replayRows>>) =>
+      res.vehicles.map((v) => v.vehicle.stockNumber).sort();
+
+    const rejectedOf = (res: Awaited<ReturnType<typeof replayRows>>) =>
+      res.rejectedDetails.map((r) => [r.reason, r.vin, r.context?.stockNumber]);
+
+    const keptDetail = (res: Awaited<ReturnType<typeof replayRows>>): string | null => {
+      if (!ChunkRunOutcome.$is("Failed")(res.finalOutcome)) return null;
+      const outcome = res.finalOutcome.outcomes[0];
+
+      return outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)
+        ? outcome.detail
+        : null;
+    };
+
+    test("rejects both HOLD rows and accepts every yard-floor car", async () => {
+      const res = await replayRows([holdRow("262694"), holdRow("262693"), ...floorRows]);
+
+      expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+      expect(stocksOf(res)).toEqual(floorRows.map((r) => r.stock));
+      expect(rejectedOf(res)).toEqual([
+        ['Quarantined position "HOLD".', VIN_HOLD, "262694"],
+        ['Quarantined position "HOLD".', VIN_HOLD, "262693"],
+      ]);
+    });
+
+    test.each(["before", "after"])(
+      "accepts the yard-floor car when a HOLD row with its VIN is listed %s it",
+      async (position) => {
+        const floor = floorRow(50, { vin: VIN_HOLD, year: "2010" });
+        const hold = holdRow("262694");
+        const pair = position === "before" ? [hold, floor] : [floor, hold];
+
+        const res = await replayRows([...pair, ...floorRows], {
+          priorCars: [makePriorVehicle("alln1", "MO42", VIN_HOLD, "262694")],
+        });
+
+        expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+        expect(stocksOf(res)).toEqual([...floorRows, floor].map((r) => r.stock));
+        expect(rejectedOf(res)).toEqual([['Quarantined position "HOLD".', VIN_HOLD, "262694"]]);
+
+        if (!ChunkRunOutcome.$is("Complete")(res.finalOutcome)) return;
+        const outcome = res.finalOutcome.outcomes[0];
+        expect(outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)).toBe(
+          true,
+        );
+
+        if (outcome !== undefined && VerifiedYardOutcomes.$is("AcceptedYard")(outcome)) {
+          expect(outcome.keptVehicles).toEqual([]);
+        }
+      },
+    );
+
+    test.each<[string, readonly [Row, Row]]>([
+      ["HOLD rows share a stock number", [holdRow("262694"), holdRow("262694", { vin: VIN_D })]],
+      ["HOLD rows are identical", [holdRow("262694"), holdRow("262694")]],
+      ["HOLD rows without a stock number are identical", [holdRow(""), holdRow("")]],
+      ["yard-floor rows share a VIN", [floorRow(50), floorRow(51, { vin: floorRow(50).vin })]],
+    ])("fails closed when two %s", async (_name, pair) => {
+      const res = await replayRows([...pair, ...floorRows]);
+
+      expect(keptDetail(res)).toContain("page 1 repeated a donor VIN, stock, or record");
+      expect(res.vehicles).toEqual([]);
+    });
+
+    // HOLD row 262694 ends page 2 and starts page 3, so one car of its Set Date is hidden.
+    const tieDate = "2026-12-25";
+    const shownHold = holdRow("262694", { date: tieDate });
+
+    const tieRows = [
+      ...floorRows.slice(0, 17),
+      shownHold,
+      shownHold,
+      ...floorRows.slice(17).map((r) => ({ ...r, date: "2026-12-20" })),
+    ];
+
+    test("recovers a hidden HOLD row that shares a VIN across a Set Date tie", async () => {
+      const res = await replayRows(tieRows, {
+        search: { date: tieDate, rows: [shownHold, holdRow("262693", { date: tieDate })] },
+      });
+
+      expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+      expect(stocksOf(res)).toEqual(floorRows.map((r) => r.stock));
+      expect(rejectedOf(res).map(([, , stock]) => stock)).toEqual(["262694", "262693"]);
+    });
+
+    test.each<[string, Row]>([
+      ["yard-floor VIN", floorRow(50, { date: tieDate, vin: floorRow(0).vin })],
+      ["stock number on a HOLD row", holdRow(floorRow(0).stock, { date: tieDate })],
+    ])("fails closed when a Set Date search repeats a %s", async (_name, hidden) => {
+      const res = await replayRows(tieRows, {
+        search: { date: tieDate, rows: [shownHold, hidden] },
+      });
+
+      expect(ChunkRunOutcome.$is("Failed")(res.finalOutcome)).toBe(true);
+      expect(keptDetail(res)).toContain("repeated an already admitted VIN, stock, or record");
+    });
   });
 });
 
