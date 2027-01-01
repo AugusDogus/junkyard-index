@@ -98,10 +98,16 @@ function parseFavoriteYards(raw: string): readonly string[] {
     .filter((token) => token.length >= 4);
 }
 
-function yardMatchesFavorite(yardName: string, favorites: readonly string[]): boolean {
+function yardMatchesFavorite(
+  yardName: string,
+  favorites: readonly string[],
+  allowPartial: boolean,
+): boolean {
   const normalized = normalizeYardText(yardName);
 
   if (normalized.length < 4) return false;
+
+  if (allowPartial === false) return favorites.includes(normalized);
 
   return favorites.some((fav) => normalized.includes(fav) || fav.includes(normalized));
 }
@@ -167,12 +173,19 @@ export function matchPullersForBounty(
 
     const favorites = parseFavoriteYards(puller.frequentYards);
     const matchedYards: MatchedPullerYard[] = [];
-    let matchedByFavoriteYard = false;
+    const favoriteYards = new Set<string>();
+    const allowPartial = pickupOnly === false || destination.withinRadius;
     let closestDistanceMiles = destination.withinRadius ? destination.distanceMiles : null;
 
     for (const yard of pickupOnly ? pickupYards : donorYards) {
       const { distanceMiles, withinRadius } = distanceTo(yard.lat, yard.lng);
-      const byFavorite = yardMatchesFavorite(yard.locationName, favorites);
+
+      const byFavorite = yardMatchesFavorite(
+        yard.locationName,
+        favorites,
+        allowPartial || withinRadius,
+      );
+
       const yardState = yard.stateAbbr.trim().toUpperCase();
 
       // A yard with no coordinates cannot override a known long trip to the buyer.
@@ -182,7 +195,7 @@ export function matchPullersForBounty(
           (distanceMiles === null &&
             (destination.distanceMiles === null || destination.withinRadius)));
 
-      if (byFavorite) matchedByFavoriteYard = true;
+      if (byFavorite) favoriteYards.add(yard.locationName);
 
       if (withinRadius || byFavorite || byState) {
         matchedYards.push({
@@ -199,10 +212,8 @@ export function matchPullersForBounty(
     }
 
     const preferredMatch = Boolean(
-      bounty.preferredYard && yardMatchesFavorite(bounty.preferredYard, favorites),
+      bounty.preferredYard && yardMatchesFavorite(bounty.preferredYard, favorites, allowPartial),
     );
-
-    if (preferredMatch) matchedByFavoriteYard = true;
 
     const matched =
       matchedYards.length > 0 || destination.withinRadius || byDestinationState || preferredMatch;
@@ -210,8 +221,8 @@ export function matchPullersForBounty(
     if (matched === false) continue;
 
     matchedYards.sort((a, b) => {
-      const aFav = yardMatchesFavorite(a.locationName, favorites) ? 0 : 1;
-      const bFav = yardMatchesFavorite(b.locationName, favorites) ? 0 : 1;
+      const aFav = favoriteYards.has(a.locationName) ? 0 : 1;
+      const bFav = favoriteYards.has(b.locationName) ? 0 : 1;
 
       if (aFav !== bFav) return aFav - bFav;
 
@@ -227,7 +238,7 @@ export function matchPullersForBounty(
       puller,
       matchedYards: matchedYards.slice(0, 3),
       closestDistanceMiles,
-      matchedByFavoriteYard,
+      matchedByFavoriteYard: preferredMatch || favoriteYards.size > 0,
     });
   }
 
@@ -479,20 +490,31 @@ const findPullersForBounty = Effect.fnUntraced(function* (bountyId: string) {
     ? sql`${base.where} AND (card->>'isMissing')::boolean IS NOT TRUE`
     : sql`WHERE (card->>'isMissing')::boolean IS NOT TRUE`;
 
+  const destState = bounty.destinationState?.trim().toUpperCase() || null;
+
+  // The cosine of the central angle is largest for the nearest yard.
   const [yardRows, pullerRows] = yield* Effect.all(
     [
       Schema.decodeUnknownEffect(Schema.Array(LiveDonorYardRow))(
-        yield* sql`SELECT
-          coalesce(card->>'locationName', '') AS location_name,
-          coalesce(card->>'locationCity', '') AS location_city,
-          coalesce(card->>'stateAbbr', '') AS state_abbr,
-          (card #>> '{_geoloc,lat}')::float8 AS lat,
-          (card #>> '{_geoloc,lng}')::float8 AS lng,
-          count(*)::int AS vehicle_count
-        FROM search.vehicle
-        ${where}
-        GROUP BY 1, 2, 3, 4, 5
-        LIMIT 250`,
+        yield* sql`SELECT * FROM (
+          SELECT
+            coalesce(card->>'locationName', '') AS location_name,
+            coalesce(card->>'locationCity', '') AS location_city,
+            coalesce(card->>'stateAbbr', '') AS state_abbr,
+            (card #>> '{_geoloc,lat}')::float8 AS lat,
+            (card #>> '{_geoloc,lng}')::float8 AS lng,
+            count(*)::int AS vehicle_count
+          FROM search.vehicle
+          ${where}
+          GROUP BY 1, 2, 3, 4, 5
+        ) AS yards
+        ORDER BY
+          sin(radians(${bounty.destinationLat}::float8)) * sin(radians(lat)) +
+          cos(radians(${bounty.destinationLat}::float8)) * cos(radians(lat)) *
+          cos(radians(lng - ${bounty.destinationLng}::float8)) DESC NULLS LAST,
+          (upper(trim(state_abbr)) = ${destState}::text) DESC,
+          vehicle_count DESC, location_name ASC, location_city, state_abbr, lat, lng
+        LIMIT 1000`,
       ).pipe(Effect.orElseSucceed(() => [])),
       Schema.decodeUnknownEffect(Schema.Array(PullerCandidateRow))(
         yield* sql`SELECT
