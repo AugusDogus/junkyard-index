@@ -66,6 +66,8 @@ function makeDetailHtml(input: {
   readonly vendor: string;
   readonly vin: string;
   readonly jsonVin?: string;
+  readonly visibleVinLine?: string;
+  readonly jsonDescription?: string;
   readonly stock?: string | null;
   readonly inStock?: boolean;
 }): string {
@@ -97,7 +99,8 @@ function makeDetailHtml(input: {
     "@type": "Product",
     name: input.title,
     url,
-    description: `VIN: ${input.jsonVin ?? input.vin}\nExterior Color: Black`,
+    description:
+      input.jsonDescription ?? `VIN: ${input.jsonVin ?? input.vin}\nExterior Color: Black`,
     brand: { name: input.vendor },
     image: [`${ORIGIN}/cdn/shop/files/${input.handle}.jpg?v=12345`],
     offers: [offer],
@@ -105,7 +108,7 @@ function makeDetailHtml(input: {
 
   return wrapDoc(
     url,
-    `<script type="application/ld+json">${jsonLd}</script><div class="product__description"><h2>${input.heading ?? input.title}</h2>\n<p>VIN: ${input.vin}<br>Exterior Color: Black<br>Engine: 3.6L V6<br>Transmission: Automatic</p></div>`,
+    `<script type="application/ld+json">${jsonLd}</script><div class="product__description"><h2>${input.heading ?? input.title}</h2>\n<p>${input.visibleVinLine ?? `VIN: ${input.vin}`}<br>Exterior Color: Black<br>Engine: 3.6L V6<br>Transmission: Automatic</p></div>`,
   );
 }
 
@@ -155,14 +158,51 @@ describe("alshned unified-engine source", () => {
     expect(donor.reasons).toHaveLength(0);
     expect(donor.status).toBe("active");
     expect(donor.engine).toBe("3.6L V6");
+  });
 
-    // Raw &nbsp; in JSON-LD description preserves exact legacy conflicting-native-vin check.
-    const nbspDonor = parseAlshnedDetail(
-      makeDetailHtml({ ...card, vin: "1G4ZP5SS8HU100001", jsonVin: "&nbsp;1G4ZP5SS8HU100001" }),
-      firstCard,
-    );
+  describe("JSON-LD VIN claims with HTML entities", () => {
+    const vin = "5N1DL0MM0JC513265";
+    const otherVin = "5N1DL0MM2JC513266";
+    const title = "Donor vehicle 2018 Infiniti QX60 White";
+    const handle = "donor-vehicle-2018-infiniti-qx60-white";
+    const card = { id: handle, url: `${ORIGIN}/products/${handle}`, title, meta: "Infiniti" };
 
-    expect(nbspDonor.reasons).toContain("conflicting-native-vin");
+    const parseWithDescription = (jsonDescription: string) =>
+      parseAlshnedDetail(
+        makeDetailHtml({
+          handle,
+          title,
+          vendor: "Infiniti",
+          vin,
+          visibleVinLine: `VIN#&nbsp;${vin}`,
+          jsonDescription,
+        }),
+        card,
+      );
+
+    test.each([
+      `VIN#&nbsp;${vin}`,
+      `VIN: &#160;${vin}`,
+      `VIN#&#xA0;${vin}`,
+      `Mileage: 90,000\r\nVIN#&nbsp;${vin}&nbsp;\r\nExterior Color: White`,
+    ])("accepts a matching claim: %j", (description) => {
+      const donor = parseWithDescription(description);
+
+      expect(donor.reasons).toEqual([]);
+      expect(donor.status).toBe("active");
+      expect(donor.vin).toBe(vin);
+      expect(donor.extraObservedVins).toEqual([vin]);
+    });
+
+    test.each([
+      ["a different VIN", `VIN#&nbsp;${otherVin}`],
+      ["two VINs on separate lines", `VIN#&nbsp;${vin}\nVIN#&nbsp;${otherVin}`],
+      ["two VINs separated by a bare carriage return", `VIN#&nbsp;${vin}\rVIN#&nbsp;${otherVin}`],
+      ["two VINs on one line", `VIN#&nbsp;${vin}&nbsp;${otherVin}`],
+      ["no VIN", "Exterior Color: White"],
+    ])("rejects %s", (_label, description) => {
+      expect(parseWithDescription(description).reasons).toContain("conflicting-native-vin");
+    });
   });
 
   test("fails closed on mismatched canonical URL or missing footer attribution", () => {
@@ -226,7 +266,7 @@ describe("alshned unified-engine source", () => {
     }
   });
 
-  test("uses bot UA profile, protects live prior car via valid JSON-LD VIN when visible VIN and SKU break, and enforces temporary 15% cap", async () => {
+  test("uses bot UA profile, protects live prior car via valid JSON-LD VIN when visible VIN and SKU break, and enforces the 10% cap", async () => {
     const firstReq = ALSHNED_SOURCE.start().pages[0];
     expect(firstReq?.userAgentProfile).toBe("bot");
     expect(firstReq?.extraHeaders).toBeUndefined();
@@ -238,7 +278,7 @@ describe("alshned unified-engine source", () => {
         vendor: "Honda",
       }));
 
-    // 10 donors: 9 valid + 1 broken visible VIN + missing SKU but valid JSON-LD VIN (10% <= 15% cap).
+    // 10 donors: 9 valid + 1 broken visible VIN + missing SKU but valid JSON-LD VIN (10% is at the cap).
     const cards10 = makeCards(10);
     const protectedVin = "1G4ZP5SS8HU100001";
 
@@ -317,14 +357,14 @@ describe("alshned unified-engine source", () => {
       }
     }
 
-    // 2 broken out of 10 (20% > 15% temporary cap) must hold the yard immediately.
+    // 2 broken out of 10 (20% > 10% cap) must hold the yard immediately.
     const heldRun = await Effect.runPromise(
       replayRecordedRun({
         definition: ALSHNED_SOURCE,
         recording: {
           source: "alshned",
           day: DAY,
-          runId: "alshned-over-15pct",
+          runId: "alshned-over-10pct",
           pages: [
             rec(CONTACT_URL, makeContactHtml()),
             rec(CATALOG_URL, makeCatalogHtml(CATALOG_URL, 1, 10, cards10, null)),
@@ -349,7 +389,7 @@ describe("alshned unified-engine source", () => {
 
       if (outcome !== undefined && VerifiedYardOutcomes.$is("KeptYard")(outcome)) {
         expect(outcome.reason).toBe("unreadable-slice-cap-exceeded");
-        expect(outcome.detail).toContain("> 15%");
+        expect(outcome.detail).toContain("> 10%");
       }
     }
   });
