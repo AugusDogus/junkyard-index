@@ -248,6 +248,37 @@ test("Discord alerts stay off after recovery when Discord is no longer set up", 
     }),
   ));
 
+test("edits made while paused are kept, and alerts come back unless the edit turned them off", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const camry = { query: "camry", filters: { minYear: 2004 } };
+
+      for (const [edit, on] of [
+        [camry, "email+discord"],
+        [{ query: "", filters: {} }, ""],
+        [{ ...camry, emailAlertsEnabled: false }, "discord"],
+        [{ ...camry, discordAlertsEnabled: false }, "email"],
+      ] as const) {
+        yield* sql`DELETE FROM alerts.saved_search`;
+        yield* sync("active");
+        yield* save("both", true, true);
+        yield* sync("past_due");
+        yield* mutateSavedSearch(
+          "user",
+          "free",
+          { action: "update", id: "both", name: "both", ...edit },
+          Effect.succeed(40),
+        );
+        yield* sync("active");
+        expect(yield* searches).toMatchObject([{ on, paused: "" }]);
+        expect(yield* sql`SELECT query,filters FROM alerts.saved_search`).toEqual([
+          { query: edit.query, filters: JSON.stringify(edit.filters) },
+        ]);
+      }
+    }),
+  ));
+
 for (const [name, status, price] of [
   ["a cancelled plan", "canceled", prices.fullMonthly],
   ["an expired first payment", "incomplete_expired", prices.fullMonthly],

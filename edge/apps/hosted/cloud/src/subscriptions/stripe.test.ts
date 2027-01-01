@@ -648,6 +648,49 @@ test("bind before checkout, retry with the same key, reconcile access and stop a
   );
 }, 15000);
 
+for (const [name, status, expected] of [
+  [
+    "a failed payment keeps an earlier pause and adds the alerts still on",
+    "past_due",
+    { email: false, discord: false, emailPaused: true, discordPaused: true },
+  ],
+  [
+    "a sync that never had a plan drops a leftover pause and leaves alerts alone",
+    "canceled",
+    { email: false, discord: true, emailPaused: false, discordPaused: false },
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const settings = billing(async () =>
+        Response.json({ data: [subscription(status)], has_more: false }),
+      );
+
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* createAuth;
+          yield* createAlertPreferences;
+          yield* addSavedSearchAlertPause;
+          yield* sql`CREATE SCHEMA billing`;
+          yield* createStripeBilling;
+          yield* sql`INSERT INTO auth."user"(id,name,email) VALUES('user','Fixture','fixture@example.invalid')`;
+          yield* sql`INSERT INTO billing.stripe_customer(user_id,customer_id,live) VALUES('user','cus_1',true)`;
+          yield* sql`INSERT INTO alerts.saved_search(id,user_id,name,query,filters,discord_alerts_enabled,email_alerts_paused_for_billing)
+          VALUES ('a','user','Test','corolla','{}',true,true)`;
+          yield* syncStripeCustomer(settings, "cus_1");
+          expect(
+            yield* sql`SELECT email_alerts_enabled AS email, discord_alerts_enabled AS discord,
+            email_alerts_paused_for_billing AS "emailPaused", discord_alerts_paused_for_billing AS "discordPaused"
+            FROM alerts.saved_search`,
+          ).toEqual([expected]);
+        }).pipe(Effect.provide(PgliteClient.layer())),
+      );
+    },
+    15000,
+  );
+
 test("Full checkout grants a 7-day free trial only to first-time subscribers", async () => {
   const seenTrialDays: Array<string | null> = [];
   let priorStripeSub = false;
@@ -686,6 +729,8 @@ test("Full checkout grants a 7-day free trial only to first-time subscribers", a
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* createAuth;
+      yield* createAlertPreferences;
+      yield* addSavedSearchAlertPause;
       yield* sql`CREATE SCHEMA billing`;
       yield* createStripeBilling;
       yield* sql`INSERT INTO auth."user"(id,name,email) VALUES

@@ -309,7 +309,7 @@ test("downgraded owners can stop one channel without touching delivered or other
   expect(await intents(id)).toEqual([]);
 });
 
-test("editing, switching off or deleting a search while alerts are paused forgets the matching pause", async () => {
+test("a paused alert is forgotten only when its channel is set, its target is removed or its search is deleted", async () => {
   const { id } = await write("free", draft);
 
   const pause = () =>
@@ -340,7 +340,12 @@ test("editing, switching off or deleting a search while alerts are paused forget
   await pause();
   await write("free", { ...edit, discordAlertsEnabled: false });
   expect(await paused()).toEqual([{ email: true, discord: false }]);
-  await write("free", { ...edit, query: "accord" });
+  await pause();
+  await write("free", { ...edit, query: "accord", filters: { makes: ["HONDA"], minYear: 2004 } });
+  expect(await paused()).toEqual([{ email: true, discord: true }]);
+  await write("free", { ...edit, query: "", filters: {} });
+  expect(await paused()).toEqual([{ email: false, discord: false }]);
+  await write("free", edit);
   expect(await paused()).toEqual([{ email: false, discord: false }]);
 
   for (const channel of ["email", "discord"] as const) {

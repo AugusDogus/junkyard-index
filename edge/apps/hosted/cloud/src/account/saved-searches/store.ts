@@ -186,8 +186,9 @@ const update = Effect.fnUntraced(function* (
 
   const email = draft.emailAlertsEnabled ?? old.emailAlertsEnabled;
   const discord = draft.discordAlertsEnabled ?? old.discordAlertsEnabled;
+  const canAlert = hasSavedSearchAlertTarget(draft.query, draft.filters);
 
-  if ((email || discord) && !hasSavedSearchAlertTarget(draft.query, draft.filters))
+  if ((email || discord) && !canAlert)
     return yield* new SavedSearchProblem({
       status: 400,
       message: ALERT_TARGET_REQUIRED_MESSAGE,
@@ -204,8 +205,8 @@ const update = Effect.fnUntraced(function* (
 
   yield* sql`UPDATE alerts.saved_search SET name=${draft.name}, query=${draft.query}, filters=${JSON.stringify(draft.filters)},
     email_alerts_enabled=${email}, discord_alerts_enabled=${discord},
-    email_alerts_paused_for_billing=email_alerts_paused_for_billing AND NOT ${changed || draft.emailAlertsEnabled !== undefined},
-    discord_alerts_paused_for_billing=discord_alerts_paused_for_billing AND NOT ${changed || draft.discordAlertsEnabled !== undefined},
+    email_alerts_paused_for_billing=email_alerts_paused_for_billing AND ${canAlert && draft.emailAlertsEnabled === undefined},
+    discord_alerts_paused_for_billing=discord_alerts_paused_for_billing AND ${canAlert && draft.discordAlertsEnabled === undefined},
     search_match_version=search_match_version+${Number(changed)},
     email_config_version=email_config_version+${Number(emailChanged)}, discord_config_version=discord_config_version+${Number(discordChanged)},
     email_start_sequence=CASE WHEN ${startEmail} THEN ${start}::bigint ELSE email_start_sequence END,
