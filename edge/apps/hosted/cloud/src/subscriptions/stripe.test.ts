@@ -3,6 +3,7 @@ import { PgliteClient } from "@effect/sql-pglite";
 import { SqlClient } from "effect/sql";
 import { createAuth } from "../migrations/auth.ts";
 import { createAlertPreferences } from "../migrations/alert-preferences.ts";
+import { addSavedSearchAlertPause } from "../migrations/saved-search-alert-pause.ts";
 import { createStripeBilling } from "../migrations/stripe.ts";
 import { readInboxEntitlement } from "../alert-inbox/entitlement.ts";
 import { startStripeCheckout, stripeCustomer, syncStripeCustomer } from "./stripe-store.ts";
@@ -599,6 +600,7 @@ test("bind before checkout, retry with the same key, reconcile access and stop a
       const sql = yield* SqlClient.SqlClient;
       yield* createAuth;
       yield* createAlertPreferences;
+      yield* addSavedSearchAlertPause;
       yield* sql`CREATE SCHEMA billing`;
       yield* createStripeBilling;
       yield* sql`INSERT INTO auth."user"(id,name,email) VALUES('user','Fixture','fixture@example.invalid')`;

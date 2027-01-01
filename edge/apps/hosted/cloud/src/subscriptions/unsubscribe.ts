@@ -44,7 +44,7 @@ export const unsubscribe = Effect.fnUntraced(function* (
 
   if (request.mode === "inspect") {
     const [row] = yield* Schema.decodeUnknownEffect(Saved)(
-      yield* sql`SELECT name,email_alerts_enabled AS enabled FROM alerts.saved_search WHERE id=${request.id}`,
+      yield* sql`SELECT name,email_alerts_enabled OR email_alerts_paused_for_billing AS enabled FROM alerts.saved_search WHERE id=${request.id}`,
     );
 
     if (!row) return { kind: "missing" };
@@ -60,7 +60,7 @@ export const unsubscribe = Effect.fnUntraced(function* (
       const rows = yield* Schema.decodeUnknownEffect(
         Schema.Array(Schema.Struct({ id: Schema.String })),
       )(
-        yield* sql`UPDATE alerts.saved_search SET email_alerts_enabled=false,
+        yield* sql`UPDATE alerts.saved_search SET email_alerts_enabled=false,email_alerts_paused_for_billing=false,
         email_config_version=email_config_version+1, updated_at=now() WHERE ${owner} RETURNING id`,
       );
 

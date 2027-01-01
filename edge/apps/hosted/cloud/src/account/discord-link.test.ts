@@ -6,6 +6,7 @@ import { ConfigProvider, Effect, ManagedRuntime, Redacted, Schema } from "effect
 import { SqlClient } from "effect/sql";
 import { createAlertPreferences } from "../migrations/alert-preferences.ts";
 import { createAuth } from "../migrations/auth.ts";
+import { addSavedSearchAlertPause } from "../migrations/saved-search-alert-pause.ts";
 import { handleLiveAuthRequest, type LiveAuthConfig } from "./auth-handler.ts";
 import { savedSearchDiscordReady } from "./saved-searches/store.ts";
 import { sessionIdentity } from "./session.ts";
@@ -167,7 +168,13 @@ const botConfig = ConfigProvider.layer(
 );
 
 beforeAll(
-  () => db.runPromise(createAuth.pipe(Effect.andThen(createAlertPreferences), Effect.asVoid)),
+  () =>
+    db.runPromise(
+      createAuth.pipe(
+        Effect.andThen(createAlertPreferences),
+        Effect.andThen(addSavedSearchAlertPause),
+      ),
+    ),
   30000,
 );
 
@@ -235,11 +242,31 @@ test("connecting Discord links it to the signed-in password user and makes alert
     (await post("/api/auth/sign-in/email", { email: "driver@example.invalid", password })).status,
   ).toBe(200);
 
+  // Alerts paused by a failed payment must not bring Discord back after this.
+  await db.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO alerts.saved_search(id,user_id,name,query,filters,
+        email_alerts_paused_for_billing,discord_alerts_paused_for_billing)
+        VALUES('paused',${user},'Paused','civic','{}',true,true)`;
+    }),
+  );
+
   expect(await act("disconnect_discord")).toMatchObject({
     ok: true,
     state: { discord: { appInstalled: false } },
   });
   expect(await db.runPromise(savedSearchDiscordReady(user))).toBe(false);
+  expect(
+    await db.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+
+        return yield* sql`SELECT email_alerts_paused_for_billing AS email, discord_alerts_paused_for_billing AS discord
+          FROM alerts.saved_search`;
+      }),
+    ),
+  ).toEqual([{ email: true, discord: false }]);
 });
 
 test("a Discord account linked to someone else is refused without moving it or switching users", async () => {
