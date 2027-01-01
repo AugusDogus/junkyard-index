@@ -114,6 +114,8 @@ const snapshot = Effect.fnUntraced(function* (source: string) {
 
   return yield* sql`SELECT
     (SELECT jsonb_agg(v ORDER BY vin) FROM inventory.vehicle v WHERE source=${source}) AS vehicles,
+    (SELECT jsonb_agg(o ORDER BY vin) FROM inventory.vehicle_observation o
+      JOIN inventory.vehicle v USING(vin) WHERE v.source=${source}) AS observations,
     (SELECT to_jsonb(b) FROM inventory.yard_arrival_baseline b WHERE source=${source}) AS baseline,
     (SELECT jsonb_agg(b) FROM inventory.source_census_baseline b WHERE source=${source}) AS census,
     (SELECT jsonb_agg(s ORDER BY vin) FROM search.vehicle s WHERE source=${source}) AS search`;
@@ -171,7 +173,11 @@ test(
         const backup = readFileSync(path, "utf8");
         const saved: unknown = JSON.parse(backup);
         expect(saved).toMatchObject({
-          snapshot: { vehicles: before[0]?.vehicles, baseline: before[0]?.baseline },
+          snapshot: {
+            vehicles: before[0]?.vehicles,
+            observations: [],
+            baseline: before[0]?.baseline,
+          },
         });
         const after = yield* snapshot("alsauto");
         expect(after[0]?.baseline).toBeNull();
@@ -188,6 +194,37 @@ test(
         expect((yield* loadEnginePriorRunSnapshot("alsauto")).priorCountsByYard.size).toBe(0);
         yield* sql`UPDATE inventory.vehicle SET color='Blue' WHERE source='alsauto' AND stock_number='73195267'`;
         expect(yield* snapshot("alsauto")).toEqual(after);
+        yield* runAlsautoCutover(["--undo", path]);
+        expect(yield* snapshot("alsauto")).toEqual(before);
+      }),
+    ),
+  20_000,
+);
+
+test(
+  "restores all three observations after retirement and refuses to overwrite a later observation",
+  () =>
+    rehearsal(776, (path) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO inventory.vehicle_observation(vin,observed_at)
+          SELECT vin,last_seen_at + row_number() OVER (ORDER BY vin)
+          FROM inventory.vehicle WHERE source='alsauto' ORDER BY vin LIMIT 3`;
+        const before = yield* snapshot("alsauto");
+        expect(before[0]?.observations).toHaveLength(3);
+
+        yield* runAlsautoCutover(["--retire", path]);
+        const saved: unknown = JSON.parse(readFileSync(path, "utf8"));
+        expect(saved).toMatchObject({ snapshot: { observations: before[0]?.observations } });
+        expect((yield* snapshot("alsauto"))[0]?.observations).toBeNull();
+
+        yield* sql`INSERT INTO inventory.vehicle_observation(vin,observed_at)
+          VALUES ('1FADP3F20GL000001',${prior - 1500})`;
+        const changed = yield* snapshot("alsauto");
+        expect((yield* Effect.result(runAlsautoCutover(["--undo", path])))._tag).toBe("Failure");
+        expect(yield* snapshot("alsauto")).toEqual(changed);
+        yield* sql`DELETE FROM inventory.vehicle_observation WHERE vin='1FADP3F20GL000001'`;
+
         yield* runAlsautoCutover(["--undo", path]);
         expect(yield* snapshot("alsauto")).toEqual(before);
       }),

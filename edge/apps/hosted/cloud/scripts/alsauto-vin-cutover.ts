@@ -24,6 +24,7 @@ const Snapshot = Schema.Struct({
       missing_since_at: Schema.Null,
     }),
   ).check(Schema.isBetweenLength(EXPECTED, EXPECTED)),
+  observations: Schema.Array(Schema.Struct({ vin: Schema.String, observed_at: Schema.Natural })),
   baseline: Schema.Struct({ ...franklin, established_at: Schema.Int }),
 });
 
@@ -41,12 +42,12 @@ function readBackup(path: string) {
   const backup: unknown = JSON.parse(readFileSync(path, "utf8"));
 
   // Validate without decoding away columns that this script never edits.
-  if (
-    Schema.is(Backup)(backup) &&
-    backup.sha256 === digest(backup.snapshot) &&
-    new Set(backup.snapshot.vehicles.map((row) => row.vin)).size === EXPECTED
-  ) {
-    return backup.snapshot;
+  if (Schema.is(Backup)(backup) && backup.sha256 === digest(backup.snapshot)) {
+    const { vehicles, observations } = backup.snapshot;
+    const vins = new Set(vehicles.map((row) => row.vin));
+
+    if (vins.size === EXPECTED && observations.every((row) => vins.delete(row.vin)))
+      return backup.snapshot;
   }
 
   throw new CutoverRefused({ message: "Invalid Franklin backup. Check the original file." });
@@ -86,16 +87,19 @@ const undo = Effect.fnUntraced(function* (path: string) {
 
   const sql = yield* SqlClient.SqlClient;
 
+  const baseline = yield* sql`SELECT 1 FROM inventory.yard_arrival_baseline WHERE source='alsauto'`;
+
   const live = yield* sql`SELECT 1 FROM inventory.vehicle
     WHERE source='alsauto' AND missing_since_at IS NULL LIMIT 1`;
-
-  const baseline = yield* sql`SELECT 1 FROM inventory.yard_arrival_baseline WHERE source='alsauto'`;
 
   if (live.length || baseline.length)
     return yield* new CutoverRefused({
       message:
         "Franklin has active inventory or an arrival baseline. Check for a later publish before restoring.",
     });
+
+  yield* sql`INSERT INTO inventory.yard_arrival_baseline(source,location_code,established_at)
+    VALUES ('alsauto','franklin',${snapshot.baseline.established_at})`;
 
   // Only reverse this retirement. A changed or reassigned VIN rolls back the whole restore.
   const restored = yield* sql`UPDATE inventory.vehicle v SET
@@ -104,6 +108,7 @@ const undo = Effect.fnUntraced(function* (path: string) {
     FROM jsonb_populate_recordset(NULL::inventory.vehicle,${JSON.stringify(snapshot.vehicles)}::jsonb) b
     JOIN inventory.yard y ON (y.source,y.code)=(b.source,b.location_code)
     WHERE v.source='alsauto' AND v.vin=b.vin
+      AND NOT EXISTS (SELECT 1 FROM inventory.vehicle_observation o WHERE o.vin=v.vin)
       AND to_jsonb(v) = to_jsonb(b) || jsonb_build_object(
         'missing_since_at',${snapshot.retiredAt}::bigint,'missing_run_count',1,
         'last_seen_at',${effectiveLastSeenAtSql(sql, "b", "y")},'kept_last_seen_at',NULL)
@@ -113,8 +118,11 @@ const undo = Effect.fnUntraced(function* (path: string) {
     return yield* new CutoverRefused({
       message: "Retired rows differ from the backup. Check for changes before restoring.",
     });
-  yield* sql`INSERT INTO inventory.yard_arrival_baseline(source,location_code,established_at)
-    VALUES ('alsauto','franklin',${snapshot.baseline.established_at})`;
+
+  // The vehicle update fires the release trigger, so restore observations last.
+  yield* sql`INSERT INTO inventory.vehicle_observation(vin,observed_at)
+    SELECT vin,observed_at FROM jsonb_populate_recordset(
+      NULL::inventory.vehicle_observation,${JSON.stringify(snapshot.observations)}::jsonb)`;
 });
 
 const retire = Effect.fnUntraced(function* (path: string, force: boolean) {
@@ -123,10 +131,14 @@ const retire = Effect.fnUntraced(function* (path: string, force: boolean) {
   const baselines = yield* sql<{
     row: unknown;
   }>`SELECT to_jsonb(b) AS row FROM inventory.yard_arrival_baseline b
-    WHERE source='alsauto' FOR UPDATE`;
+    WHERE source='alsauto'`;
 
   const rows = yield* sql<{ row: unknown }>`SELECT to_jsonb(v) AS row FROM inventory.vehicle v
-    WHERE source='alsauto' AND missing_since_at IS NULL ORDER BY vin FOR UPDATE`;
+    WHERE source='alsauto' AND missing_since_at IS NULL ORDER BY vin`;
+
+  const observations = yield* sql<{ row: unknown }>`SELECT to_jsonb(o) AS row
+    FROM inventory.vehicle_observation o JOIN inventory.vehicle v USING(vin)
+    WHERE v.source='alsauto' AND v.missing_since_at IS NULL ORDER BY vin`;
 
   const [clock] = yield* sql<{
     ms: number;
@@ -135,6 +147,7 @@ const retire = Effect.fnUntraced(function* (path: string, force: boolean) {
   const snapshot = {
     retiredAt: clock?.ms,
     vehicles: rows.map((r) => r.row),
+    observations: observations.map((r) => r.row),
     baseline: baselines[0]?.row,
   };
 
@@ -148,14 +161,14 @@ const retire = Effect.fnUntraced(function* (path: string, force: boolean) {
         }),
     });
 
+    const cleared = yield* sql`DELETE FROM inventory.yard_arrival_baseline
+      WHERE source='alsauto' AND location_code='franklin' RETURNING source`;
+
     const retired = yield* sql`UPDATE inventory.vehicle v SET
         last_seen_at=${effectiveLastSeenAtSql(sql)}, kept_last_seen_at=NULL,
         missing_since_at=${snapshot.retiredAt}, missing_run_count=1
       FROM inventory.yard y WHERE v.source='alsauto' AND v.location_code='franklin'
         AND (y.source,y.code)=(v.source,v.location_code) AND v.missing_since_at IS NULL RETURNING v.vin`;
-
-    const cleared = yield* sql`DELETE FROM inventory.yard_arrival_baseline
-      WHERE source='alsauto' AND location_code='franklin' RETURNING source`;
 
     if (retired.length === EXPECTED && cleared.length === 1) return;
 
@@ -191,6 +204,10 @@ export const runAlsautoCutover = Effect.fnUntraced(function* (args: readonly str
     Effect.gen(function* () {
       yield* sql`SET LOCAL lock_timeout='5s'`;
       yield* sql`SELECT pg_advisory_xact_lock(hashtext('inventory.source_census'),hashtext('alsauto'))`;
+
+      // Follow the publisher's lock order and keep the trigger's inputs stable.
+      yield* sql`LOCK TABLE inventory.yard_arrival_baseline,inventory.vehicle,
+        inventory.vehicle_observation IN SHARE ROW EXCLUSIVE MODE`;
 
       if (command.mode === "undo") yield* undo(command.path);
       else yield* retire(command.path, command.force);
