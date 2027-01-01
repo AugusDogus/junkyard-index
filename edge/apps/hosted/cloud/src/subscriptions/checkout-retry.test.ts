@@ -4,7 +4,9 @@ import { expect, test } from "bun:test";
 import { Effect, Redacted } from "effect";
 import { Cookies, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
+import { createAlertPreferences } from "../migrations/alert-preferences.ts";
 import { createAuth } from "../migrations/auth.ts";
+import { addSavedSearchAlertPause } from "../migrations/saved-search-alert-pause.ts";
 import { createStripeBilling } from "../migrations/stripe.ts";
 import {
   checkoutReturnTo,
@@ -99,6 +101,8 @@ const withBuyer = <A, E>(program: Effect.Effect<A, E, SqlClient.SqlClient>) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* createAuth;
+      yield* createAlertPreferences;
+      yield* addSavedSearchAlertPause;
       yield* sql`CREATE SCHEMA billing`;
       yield* createStripeBilling;
       yield* sql`INSERT INTO auth."user"(id,name,email) VALUES(${user.id},'Buyer',${user.email})`;

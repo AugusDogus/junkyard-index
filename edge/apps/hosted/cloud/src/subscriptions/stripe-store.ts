@@ -140,6 +140,12 @@ export const syncStripeCustomer = Effect.fnUntraced(function* (
       } else if (binding.overview === "active-full" || binding.overview === "needs_attention") {
         // Starting a first checkout also syncs as "none", but no plan ended then.
         yield* stopAlerts(binding.user_id, false);
+      } else if (binding.overview === "none" && overview === "none") {
+        // No plan to recover, so a leftover pause must not switch alerts on at a later checkout.
+        yield* sql`UPDATE alerts.saved_search
+          SET email_alerts_paused_for_billing=false, discord_alerts_paused_for_billing=false
+          WHERE user_id=${binding.user_id}
+            AND (email_alerts_paused_for_billing OR discord_alerts_paused_for_billing)`;
       }
 
       return overview;

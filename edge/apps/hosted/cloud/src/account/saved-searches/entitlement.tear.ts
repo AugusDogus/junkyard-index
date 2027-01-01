@@ -10,12 +10,13 @@ import { createAuth } from "../../migrations/auth.ts";
 import { createCrawlerPublication } from "../../migrations/crawler-publication.ts";
 import { createInventory } from "../../migrations/inventory.ts";
 import { addPublicationClock } from "../../migrations/publication-clock.ts";
+import { addSavedSearchAlertPause } from "../../migrations/saved-search-alert-pause.ts";
 import { createSearchVisibility } from "../../migrations/search-visibility.ts";
 import { createSearch } from "../../migrations/search.ts";
 import { createSourceCensus } from "../../migrations/source-census.ts";
 import { createStripeBilling } from "../../migrations/stripe.ts";
 import { createYardPoints } from "@junkyard-index/search/yard-point";
-import { mutateSavedSearch } from "./store.ts";
+import { mutateSavedSearch, SavedSearchProblem } from "./store.ts";
 
 const USER_ID = "user-entitlement-1";
 const DIGEST_FULL = "a".repeat(64);
@@ -116,6 +117,7 @@ async function getRuntime(): Promise<ManagedRuntime.ManagedRuntime<SqlClient.Sql
         yield* sql`CREATE SCHEMA IF NOT EXISTS billing`;
         yield* createStripeBilling;
         yield* createAlertPreferences;
+        yield* addSavedSearchAlertPause;
         yield* createAlertHandoff;
         yield* createAlertInbox;
       }),
@@ -165,6 +167,14 @@ function makeRenderAlertPayload(searchId: string, seq: number): string {
     },
   });
 }
+
+// Only a refusal the store expects counts as "not done". Anything else, such as a
+// missing column, must fail the run.
+const succeeds = <A, E, R>(mutation: Effect.Effect<A, E | SavedSearchProblem, R>) =>
+  mutation.pipe(
+    Effect.as(true),
+    Effect.catchIf(Schema.is(SavedSearchProblem), () => Effect.succeed(false)),
+  );
 
 async function applyAction(h: EntitlementHarness, action: Act): Promise<Reply> {
   if (action.op === "advance_day") {
@@ -276,41 +286,37 @@ async function applyAction(h: EntitlementHarness, action: Act): Promise<Reply> {
   }
 
   if (action.op === "disable_email") {
-    const ok = await h
-      .run(
+    const ok = await h.run(
+      succeeds(
         mutateSavedSearch(
           USER_ID,
           "full",
           { action: "alerts", id: h.searchId, channel: "email", enabled: false },
           Effect.succeed(h.pubSeq),
         ),
-      )
-      .then(() => {
-        h.emailEnabled = false;
+      ),
+    );
 
-        return true;
-      })
-      .catch(() => false);
+    if (ok) h.emailEnabled = false;
 
     return { op: "mutate", action: "disable_email", ok };
   }
 
-  const ok = await h
-    .run(
+  const ok = await h.run(
+    succeeds(
       mutateSavedSearch(
         USER_ID,
         "free",
         { action: "delete", id: h.searchId },
         Effect.succeed(h.pubSeq),
       ),
-    )
-    .then(() => {
-      h.searchDeleted = true;
-      h.emailEnabled = false;
+    ),
+  );
 
-      return true;
-    })
-    .catch(() => false);
+  if (ok) {
+    h.searchDeleted = true;
+    h.emailEnabled = false;
+  }
 
   return { op: "mutate", action: "delete_search", ok };
 }
