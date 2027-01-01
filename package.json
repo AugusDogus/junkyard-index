@@ -5,11 +5,11 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "check": "oxlint . && bun run typecheck",
+    "check": "bun run lint && bun run typecheck",
     "format:check": "oxfmt --check .",
     "format:write": "oxfmt --write .",
     "lint": "oxlint --ignore-pattern 'edge/**' .",
-    "lint:fix": "oxlint --fix .",
+    "lint:fix": "bun run lint --fix",
     "test": "bun test src",
     "typecheck": "tsc --noEmit"
   },
