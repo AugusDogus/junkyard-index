@@ -348,7 +348,7 @@ describe("createUrgPaginatedTableSource fail-closed guards & Set Date tie recove
     },
     vinValidation: "syntax",
     dateFormat: "ymd",
-    quarantinePositions: ["HOLD"],
+    quarantinePositions: ["HOLD", "YARD VAN", "REBUILDER"],
     parsePhoto: () => null,
     parseStock: (s) => urgOptionalText(s),
     parseRow: (r) => urgOptionalText(r),
@@ -719,6 +719,25 @@ describe("createUrgPaginatedTableSource fail-closed guards & Set Date tie recove
       expect(stocksOf(res)).toEqual(floorRows.map((r) => r.stock));
       expect(rejectedOf(res).map(([, , stock]) => stock)).toEqual(["262694", "262693"]);
     });
+
+    test.each(["HOLD", "YARD VAN", "REBUILDER"])(
+      "recovers a hidden %s row that shares a VIN with a yard-floor car from page 1",
+      async (position) => {
+        const { vin } = floorRow(0);
+        const hidden = holdRow("262693", { row: position, date: tieDate, vin, year: "2014" });
+
+        const res = await replayRows(tieRows, {
+          search: { date: tieDate, rows: [shownHold, hidden] },
+        });
+
+        expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+        expect(stocksOf(res)).toEqual(floorRows.map((r) => r.stock));
+        expect(rejectedOf(res)).toEqual([
+          ['Quarantined position "HOLD".', VIN_HOLD, "262694"],
+          [`Quarantined position "${position}".`, vin, "262693"],
+        ]);
+      },
+    );
 
     test.each<[string, Row]>([
       ["yard-floor VIN", floorRow(50, { date: tieDate, vin: floorRow(0).vin })],

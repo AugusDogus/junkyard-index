@@ -162,7 +162,7 @@ immediately preceding page, dated with both that page's last Set Date and the
 current page's first. It is counted once as a duplicate row and never
 admitted twice. Every other VIN, stock or record repeat still fails, except a
 VIN repeated by a quarantined row (`HOLD`, `YARD VAN`, `REBUILDER`): All-N-1
-listed one held car under two stock numbers on January 1, 2027. Any
+listed one held car under two stock numbers on January 1, 2027. Any other
 repeat fails once the catalog stops being ordered by Set Date. Each repeat
 stands for exactly one hidden donor of that date. Pending tie dates, their
 repeat counts and the census donors of each date are kept in the checkpoint,
