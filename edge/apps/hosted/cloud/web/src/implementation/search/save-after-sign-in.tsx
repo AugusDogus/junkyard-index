@@ -7,6 +7,7 @@ import { AuthDialog } from "../auth/auth-dialog.tsx";
 import { saveSearchOnce } from "../saved-searches/client.ts";
 import { SaveSearch, type SaveOutcome } from "./save-search.ts";
 import { buildSaveOutcomeNotice } from "./saved-search-prompt.ts";
+import type { UpgradeTrigger } from "./upgrade-modal.tsx";
 
 interface SearchPage {
   /** The search on the page, with what is typed but not searched yet. */
@@ -23,6 +24,8 @@ interface SearchPage {
   readonly closeWindow: () => Promise<void>;
   /** The free account's one search is in use. */
   readonly openLimit: () => void;
+  /** Opens the inline trial upgrade modal (e.g. turning on arrival alerts right after a free save). */
+  readonly onUpgrade: (trigger: UpgradeTrigger) => void;
 }
 
 type SignInFor =
@@ -161,6 +164,7 @@ export function useSaveAfterSignIn(page: SearchPage) {
         outcome={shown.outcome}
         retrying={retrying}
         onRetry={() => void retry(shown.submission)}
+        onUpgrade={page.onUpgrade}
         onDismiss={() => setShown(null)}
       />
     ),
@@ -188,19 +192,22 @@ export function useSaveAfterSignIn(page: SearchPage) {
   };
 }
 
-function SaveOutcomeNotice({
+export function SaveOutcomeNotice({
   outcome,
   retrying,
   onRetry,
+  onUpgrade,
   onDismiss,
 }: {
   readonly outcome: SaveOutcome;
   readonly retrying: boolean;
   readonly onRetry: () => void;
+  readonly onUpgrade: (trigger: UpgradeTrigger) => void;
   readonly onDismiss: () => void;
 }) {
   const box = useRef<HTMLElement>(null);
   const notice = buildSaveOutcomeNotice(outcome);
+  const upgrade = notice.upgrade;
 
   // The button that asked for this may be gone, and the notice sits above the results.
   useEffect(() => box.current?.focus(), [outcome]);
@@ -222,11 +229,31 @@ function SaveOutcomeNotice({
           Dismiss
         </button>
         {notice.link ? (
-          <a href={notice.link.href}>{notice.link.label}</a>
+          <a
+            href={notice.link.href}
+            className={notice.link.primary ? "guest-btn-primary" : undefined}
+          >
+            {notice.link.label}
+          </a>
         ) : (
           <button type="button" disabled={retrying} aria-busy={retrying} onClick={onRetry}>
             {retrying && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
             Try again
+          </button>
+        )}
+        {upgrade && (
+          <button
+            type="button"
+            className="guest-btn-primary"
+            onClick={() =>
+              onUpgrade({
+                kind: "alert_cta",
+                surface: "search_saved",
+                returnTo: upgrade.returnTo,
+              })
+            }
+          >
+            {upgrade.label}
           </button>
         )}
       </div>

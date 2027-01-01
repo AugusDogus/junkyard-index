@@ -92,6 +92,12 @@ describe("YardPage.document metadata", () => {
     expect(doc.description).toContain("3 vehicles at LKQ Pick Your Part - Durham in Durham, NC");
     expect(doc.description).toContain("(1 new this week)");
     expect(doc.description).toContain("Updated Dec 19, 2026.");
+    expect(doc.alertSearchUrl).toBe(
+      "/search?yards%5B%5D=LKQ+Pick+Your+Part+-+Durham&sources%5B%5D=pyp&yardTypes%5B%5D=all",
+    );
+    expect(doc.weeklyUrl).toBe(
+      "/search?arrivalWindow%5B%5D=7d&yards%5B%5D=LKQ+Pick+Your+Part+-+Durham&sources%5B%5D=pyp&yardTypes%5B%5D=all",
+    );
   });
 
   test("formats make subpage titles with in-stock counts and includes city when absent from headline", () => {
@@ -114,6 +120,12 @@ describe("YardPage.document metadata", () => {
     expect(doc.title).toBe("BMW at LKQ Pick Your Part - Westside Yard (2 in Stock) | Dayton, OH");
     expect(doc.description).toContain("(1 new this week)");
     expect(doc.description).toContain("yard row");
+    expect(doc.alertSearchUrl).toBe(
+      "/search?q=BMW&yards%5B%5D=LKQ+Pick+Your+Part+-+Westside+Yard&sources%5B%5D=pyp&yardTypes%5B%5D=all",
+    );
+    expect(doc.weeklyUrl).toBe(
+      "/search?arrivalWindow%5B%5D=7d&q=BMW&yards%5B%5D=LKQ+Pick+Your+Part+-+Westside+Yard&sources%5B%5D=pyp&yardTypes%5B%5D=all",
+    );
   });
 
   test("keeps a per-yard hidden yard page alive for 60 days with an honest empty state while sibling yards remain active", () => {

@@ -436,7 +436,7 @@ function YardView({
   const overflowMakes = p.makes.filter((m) => !visibleMakeKeys.has(m.key));
 
   const searchHref = p.name ? "/search?q=" + encodeURIComponent(p.name) : "/search";
-  const alertHref = FullTrial.signupHref(false, searchHref);
+  const alertHref = FullTrial.signupHref(false, p.alertSearchUrl);
   // Keep one alert message per screen: short/empty yards show only the footer alert card.
   const showHeaderAlert = !dormant && v.page === 1 && v.total > 5;
 
@@ -706,9 +706,7 @@ function YardView({
           <div className="lg:col-span-7">
             <p className="text-muted-foreground max-w-[60ch] text-sm leading-relaxed text-pretty sm:text-base">
               Get email or Discord alerts when new {p.name ? p.name + " " : ""}arrivals hit{" "}
-              {y.headline}
-              {y.city ? " or nearby " + y.city + " yards" : " or any other yard we track"}.{" "}
-              {FullTrial.alertNote}
+              {y.headline}. {FullTrial.alertNote}
             </p>
             <div className="mt-5 flex flex-col gap-2.5 sm:flex-row sm:justify-end">
               <a href={searchHref} className={btnOutline + " h-10 px-4"}>

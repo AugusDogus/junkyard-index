@@ -84,9 +84,10 @@ export function suggestSavedSearchName(search: SearchUrl): string {
 
   const yards = search.facets?.yards;
   const sources = search.facets?.sources;
+  const queryText = search.query?.trim() ?? "";
 
   const baseSubject =
-    search.query?.trim() ||
+    queryText ||
     [
       ...(search.facets?.makes ?? []).slice(0, 2),
       ...(yards ?? []).slice(0, 1),
@@ -107,7 +108,15 @@ export function suggestSavedSearchName(search: SearchUrl): string {
 
   const subject = baseSubject || specFallback;
 
+  const singleYard = yards?.length === 1 ? yards[0]?.trim() : "";
+
+  const yardSuffix =
+    queryText && singleYard && !queryText.toLowerCase().includes(singleYard.toLowerCase())
+      ? `at ${singleYard}`
+      : "";
+
   const extras = [
+    yardSuffix,
     !subject && (search.facets?.colors?.length ?? 0) > 0
       ? (search.facets?.colors ?? []).slice(0, 2).join("/")
       : "",

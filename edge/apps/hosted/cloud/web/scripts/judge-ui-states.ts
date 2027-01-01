@@ -1153,6 +1153,155 @@ const CASES: readonly StateCase[] = [
     },
   },
   {
+    name: "search-guest-save-outcome-mobile-dark",
+    path: "/search?q=civic",
+    viewport: MOBILE,
+    theme: "dark",
+    signedIn: false,
+    billingOverview: "stripe-checkout",
+    trialEligible: true,
+    savedPayload: SAVED_FREE_EMPTY,
+    searchPayload: {
+      viewer: "guest",
+      nbHits: 3,
+      extraFullServiceCount: 0,
+      hits: SAMPLE_CARDS,
+    },
+    expectText: 'Saved "civic"',
+    forbidText: ["Searching inventory"],
+    checkSearchCards: true,
+    interact: async (page) => {
+      let signedUp = false;
+      const checkoutBodies: string[] = [];
+
+      // http://ui-matrix.test is not a secure context (no crypto.randomUUID), and client-side
+      // router.invalidate() checks navigator.userAgent for HeadlessChrome in SearchAccess.
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "userAgent", {
+          configurable: true,
+          value:
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+        });
+
+        if (!("randomUUID" in crypto)) {
+          let seq = 0;
+          Object.defineProperty(crypto, "randomUUID", {
+            configurable: true,
+            value: () => {
+              seq += 1;
+
+              return `550e8400-e29b-41d4-a716-${String(seq).padStart(12, "0")}`;
+            },
+          });
+        }
+      });
+
+      await page.route("**/api/auth/sign-up/email", async (route) => {
+        signedUp = true;
+        await route.fulfill({
+          status: 200,
+          json: {
+            token: "tok-guest-save",
+            user: { id: "u-guest-save", email: "buyer@example.com", name: "Buyer" },
+          },
+        });
+      });
+
+      await page.route("**/api/dashboard/search*", async (route) => {
+        if (new URL(route.request().url()).pathname !== "/api/dashboard/search") {
+          await route.fallback();
+
+          return;
+        }
+
+        await route.fulfill({
+          status: 200,
+          json: {
+            viewer: signedUp ? "free" : "guest",
+            nbHits: 3,
+            extraFullServiceCount: 0,
+            hits: SAMPLE_CARDS,
+          },
+        });
+      });
+
+      await page.route("**/api/dashboard/saved-searches", async (route) => {
+        if (route.request().method() === "POST") {
+          await route.fulfill({
+            status: 200,
+            json: { outcome: "saved", id: "s-guest-1", name: "civic", tier: "free" },
+          });
+
+          return;
+        }
+
+        await route.fulfill({
+          status: 200,
+          json: {
+            owner: "candidate",
+            tier: "free",
+            discordReady: false,
+            searches: [
+              {
+                id: "s-guest-1",
+                name: "civic",
+                query: "civic",
+                filters: {},
+                emailAlertsEnabled: false,
+                discordAlertsEnabled: false,
+              },
+            ],
+          },
+        });
+      });
+
+      await page.route("**/api/dashboard/billing-checkout", async (route) => {
+        checkoutBodies.push(route.request().postData() ?? "");
+        await route.fulfill({ status: 200, json: {} });
+      });
+
+      await page.getByRole("button", { name: "Save search" }).click();
+      const authDialog = page.locator('[data-slot="dialog-content"]');
+      await authDialog.waitFor({ state: "visible" });
+      await authDialog.locator('input[name="name"]').fill("Buyer");
+      await authDialog.locator('input[type="email"]').fill("buyer@example.com");
+      await authDialog.locator('input[type="password"]').fill("Hunter2!StrongPass");
+      await authDialog.locator('[data-slot="checkbox"]').click();
+      await authDialog.getByRole("button", { name: /create account/i }).click();
+
+      const notice = page.getByRole("status", { name: "Saved search result" });
+      await notice.waitFor({ state: "visible" });
+      await notice.getByRole("link", { name: "Rename" }).waitFor({ state: "visible" });
+
+      if ((await page.getByRole("button", { name: "Get arrival alerts" }).count()) !== 0) {
+        throw new Error(
+          "Expected thin-results Get arrival alerts button to be suppressed while SaveOutcomeNotice is visible",
+        );
+      }
+
+      await notice.getByRole("button", { name: "Turn on arrival alerts" }).click();
+
+      const upgradeDialog = page.locator('[data-slot="dialog-content"]');
+      await upgradeDialog.waitFor({ state: "visible" });
+      await upgradeDialog.getByRole("button", { name: "Start 7\u2011day free trial" }).waitFor();
+      await upgradeDialog.locator('[data-slot="checkbox"]').click();
+      await upgradeDialog.getByRole("button", { name: "Start 7\u2011day free trial" }).click();
+      await page.waitForTimeout(150);
+
+      const parsedBody = checkoutBodies[0] ? JSON.parse(checkoutBodies[0]) : null;
+
+      if (parsedBody?.returnTo !== "/saved-searches/s-guest-1/edit?focus=alerts") {
+        throw new Error(
+          `Expected guest-save checkout returnTo=/saved-searches/s-guest-1/edit?focus=alerts, got ${JSON.stringify(parsedBody)}`,
+        );
+      }
+
+      await upgradeDialog.getByRole("button", { name: "Close" }).click();
+      await upgradeDialog.waitFor({ state: "hidden" });
+      await notice.waitFor({ state: "visible" });
+    },
+  },
+  {
     name: "search-guest-locked-state-desktop-dark",
     path: "/search?states%5B%5D=Texas&yardTypes%5B%5D=all",
     viewport: DESKTOP,

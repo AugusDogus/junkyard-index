@@ -3,6 +3,7 @@ import {
   buildPostSaveNotice,
   buildSaveOutcomeNotice,
   resolveFirstSavePrompt,
+  shouldSuppressThinAlert,
 } from "./saved-search-prompt.ts";
 
 const baseInput = {
@@ -202,7 +203,7 @@ describe("buildPostSaveNotice", () => {
 });
 
 describe("buildSaveOutcomeNotice", () => {
-  test("says where a saved search is and how to rename it, and mentions alerts quietly", () => {
+  test("offers an inline arrival-alert trial upgrade for Free accounts, primary alerts link for Full, and quiet copy for Lite", () => {
     const free = buildSaveOutcomeNotice({
       outcome: "saved",
       id: "s1",
@@ -212,8 +213,14 @@ describe("buildSaveOutcomeNotice", () => {
 
     expect(free.heading).toBe('Saved "Civic"');
     expect(free.description).toContain("rename");
-    expect(free.description).toContain("alerts come with full access");
+    expect(free.description).toContain("7\u2011day free trial");
+    expect(free.description).not.toContain("$0");
+    expect(free.description).not.toContain("\u2014");
     expect(free.link).toEqual({ href: "/saved-searches/s1/edit", label: "Rename" });
+    expect(free.upgrade).toEqual({
+      label: "Turn on arrival alerts",
+      returnTo: "/saved-searches/s1/edit?focus=alerts",
+    });
 
     const full = buildSaveOutcomeNotice({
       outcome: "saved",
@@ -223,7 +230,23 @@ describe("buildSaveOutcomeNotice", () => {
     });
 
     expect(full.description).toContain("Alerts are off");
-    expect(full.link?.href).toBe("/saved-searches/s1/edit?focus=alerts");
+    expect(full.link).toEqual({
+      href: "/saved-searches/s1/edit?focus=alerts",
+      label: "Turn on alerts",
+      primary: true,
+    });
+    expect(full.upgrade).toBeUndefined();
+
+    const lite = buildSaveOutcomeNotice({
+      outcome: "saved",
+      id: "s1",
+      name: "Civic",
+      tier: "lite",
+    });
+
+    expect(lite.description).toContain("alerts come with full access");
+    expect(lite.link).toEqual({ href: "/saved-searches/s1/edit", label: "Rename" });
+    expect(lite.upgrade).toBeUndefined();
   });
 
   test("says when nothing was saved, and offers another try only when that helps", () => {
@@ -235,5 +258,22 @@ describe("buildSaveOutcomeNotice", () => {
     expect(
       buildSaveOutcomeNotice({ outcome: "failed", status: 503, message: "Later." }),
     ).toMatchObject({ description: "Later.", link: null });
+  });
+});
+
+describe("shouldSuppressThinAlert", () => {
+  const clear = {
+    showQuickSaveCard: false,
+    subscriptionNotice: false,
+    hasPostSaveNotice: false,
+    hasGuestSaveNotice: false,
+    hasFirstSavePrompt: false,
+    hasLockedFilters: false,
+  };
+
+  test("suppresses the thin-results alert banner when SaveOutcomeNotice is shown so Free users do not see two competing trial buttons", () => {
+    expect(shouldSuppressThinAlert(clear)).toBe(false);
+    expect(shouldSuppressThinAlert({ ...clear, hasGuestSaveNotice: true })).toBe(true);
+    expect(shouldSuppressThinAlert({ ...clear, hasPostSaveNotice: true })).toBe(true);
   });
 });

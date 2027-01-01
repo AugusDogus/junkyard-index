@@ -88,6 +88,8 @@ test("safeCheckoutReturn and postCheckoutDestination preserve same-site search, 
     "/search?minYear=2006",
     "/search?radius=50",
     "/search?makes%5B%5D=Honda",
+    "/search?yards%5B%5D=PICK-n-PULL+San+Antonio&sources%5B%5D=picknpullsa&yardTypes%5B%5D=all",
+    "/search?q=Chevrolet&yards%5B%5D=Stricker+Auto+Parts&sources%5B%5D=hollanderstores&yardTypes%5B%5D=all",
     "/search?q=YV4C*85**********",
   ]) {
     const dest = new URL(AuthPage.postCheckoutDestination(targetedSearch), AuthPage.site);

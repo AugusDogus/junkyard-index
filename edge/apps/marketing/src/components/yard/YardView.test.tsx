@@ -443,6 +443,79 @@ describe("YardView contextual alert placement", () => {
 
     expect(yardHtml(dormantDoc, [])).not.toContain('data-alert-cta="yard_header"');
   });
+
+  test("preserves yard and make search filters in arrival alert links while keeping secondary search links guest-friendly", () => {
+    const yardDoc = {
+      ...makeYardDocument({ makes: ["Ford", "Honda"] }),
+      page: { ...makeYardDocument({ makes: ["Ford", "Honda"] }).page, total: 12 },
+    };
+
+    const html = yardHtml(yardDoc, []);
+
+    const expectedYardReturn = encodeURIComponent(
+      "/subscribe?tier=full&interval=annual&returnTo=" + encodeURIComponent(yardDoc.alertSearchUrl),
+    );
+
+    expect(yardDoc.alertSearchUrl).toContain("yards%5B%5D=PICK-n-PULL+San+Antonio");
+    expect(yardDoc.alertSearchUrl).toContain("sources%5B%5D=picknpullsa");
+    expect(yardDoc.alertSearchUrl).toContain("yardTypes%5B%5D=all");
+    expect(yardDoc.alertSearchUrl).not.toContain("arrivalWindow");
+    expect(html).toContain(`href="/auth/sign-up?returnTo=${expectedYardReturn}"`);
+    expect(html).toContain('href="/search"');
+    expect(html).toContain(
+      "Get email or Discord alerts when new arrivals hit PICK-n-PULL San Antonio.",
+    );
+    expect(html).not.toContain("or nearby San Antonio yards");
+    expect(html).not.toContain("or any other yard we track");
+
+    const makeContext = makeYardDocument({ makes: ["Ford", "Honda"] });
+    const makeRoute = YardDetailRoute.parse(makeContext.yard.path.href + "/make/ford");
+
+    if (!makeRoute) throw new Error("Expected yard make route");
+
+    const makeDoc = YardPage.document(
+      makeContext.context,
+      makeRoute,
+      [{ key: "FORD", name: "Ford", slug: "ford", models: [] }],
+      Array.from({ length: 8 }, (_, index) => ({
+        vin: `1FA6P8CF5H510000${index}`,
+        year: 2015,
+        make: "Ford",
+        model: `Model${index}`,
+        source_model: `Model${index}`,
+        trim: "SE",
+        engine: null,
+        color: "Blue",
+        stock_number: `S${index}`,
+        section: "A",
+        row: "10",
+        space: null,
+        image_url: null,
+        details_url: null,
+        available_date: "2026-12-20",
+        observed_arrival_at: null,
+        first_seen_at: Date.UTC(2026, 11, 19),
+        missing_since_at: null,
+      })),
+      Date.UTC(2026, 11, 20, 12, 0, 0),
+      "https://junkyardindex.com",
+    );
+
+    if (!makeDoc) throw new Error("Expected make document");
+
+    const makeHtml = yardHtml(makeDoc, []);
+
+    const expectedMakeReturn = encodeURIComponent(
+      "/subscribe?tier=full&interval=annual&returnTo=" + encodeURIComponent(makeDoc.alertSearchUrl),
+    );
+
+    expect(makeDoc.alertSearchUrl).toContain("q=Ford");
+    expect(makeDoc.alertSearchUrl).toContain("yards%5B%5D=PICK-n-PULL+San+Antonio");
+    expect(makeDoc.alertSearchUrl).toContain("sources%5B%5D=picknpullsa");
+    expect(makeDoc.alertSearchUrl).not.toContain("arrivalWindow");
+    expect(makeHtml).toContain(`href="/auth/sign-up?returnTo=${expectedMakeReturn}"`);
+    expect(makeHtml).toContain('href="/search?q=Ford"');
+  });
 });
 
 describe("YardView vehicle photo lightbox triggers", () => {
