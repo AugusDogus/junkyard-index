@@ -54,6 +54,9 @@ import {
   formatCheckpointCooldownError,
 } from "./schedule.ts";
 import { isWorkerHttpSource } from "./worker-http-sources.ts";
+import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
+
+useIngestionTestClock();
 
 const DAY = Schema.decodeUnknownSync(IngestionDay)("2026-12-26");
 const T0 = Date.parse(`${DAY}T22:00:00.000Z`);

@@ -105,8 +105,9 @@ import {
 import { createSourceProgressStore, runDuePass } from "../ingestion-worker.ts";
 import { isWorkerHttpSource } from "./worker-http-sources.ts";
 import { ConfigProvider } from "effect";
+import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
 
-const NOW_MS = Date.now();
+const NOW_MS = useIngestionTestClock();
 const DAY = Schema.decodeUnknownSync(IngestionDay)(new Date(NOW_MS).toISOString().slice(0, 10));
 
 // SAFETY: DAY is schema-validated against /^\d{4}-\d{2}-\d{2}$/u.

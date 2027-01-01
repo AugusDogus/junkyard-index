@@ -103,6 +103,9 @@ import type { BetterStackFetch, ProviderReportState } from "./better-stack-provi
 import { IngestionDay, type ChunkResponse, type IngestionSourceDay } from "./contracts.ts";
 import type { RunDiagnostics } from "./run-diagnostics.ts";
 import { packCensusState } from "./urgiis-terminal-bridge.ts";
+import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
+
+useIngestionTestClock();
 
 const DAY = Schema.decodeUnknownSync(IngestionDay)("2026-12-27");
 const T0 = Date.parse("2026-12-27T05:00:00Z");
