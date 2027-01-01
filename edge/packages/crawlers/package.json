@@ -149,6 +149,7 @@
     "./sources/autorecycler": "./src/sources/autorecycler.ts",
     "./sources/acepickapart": "./src/sources/acepickapart.ts",
     "./sources/genesismetalrecycling": "./src/sources/genesismetalrecycling.ts",
+    "./sources/wangelinsparts": "./src/sources/wangelinsparts.ts",
     "./sources/upickitaz": "./src/sources/upickitaz.ts",
     "./sources/upullitne": "./src/sources/upullitne.ts"
   },

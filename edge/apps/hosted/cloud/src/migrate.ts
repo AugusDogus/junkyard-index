@@ -101,6 +101,7 @@ import { seedGenesismetalrecyclingCensusBaseline } from "./migrations/genesismet
 import { seedPaulthinCensusBaseline } from "./migrations/paulthin-census-baseline.ts";
 import { seedUpickitazCensusBaseline } from "./migrations/upickitaz-census-baseline.ts";
 import { seedUpullitneCensusBaseline } from "./migrations/upullitne-census-baseline.ts";
+import { seedWangelinspartsCensusBaseline } from "./migrations/wangelinsparts-census-baseline.ts";
 import { addSavedSearchAlertPause } from "./migrations/saved-search-alert-pause.ts";
 
 const migrate = PgMigrator.run({
@@ -191,6 +192,7 @@ const migrate = PgMigrator.run({
     "84_saved_search_alert_pause": addSavedSearchAlertPause,
     "85_upickitaz_census_baseline": seedUpickitazCensusBaseline,
     "86_genesismetalrecycling_census_baseline": seedGenesismetalrecyclingCensusBaseline,
+    "87_wangelinsparts_census_baseline": seedWangelinspartsCensusBaseline,
   }),
 });
 

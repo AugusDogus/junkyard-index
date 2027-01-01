@@ -794,6 +794,74 @@ describe("YardConnect Pro engine execution", () => {
     ]);
   });
 
+  const singleYardConfig = makeConfig({
+    locationParam: undefined,
+    locationSelectName: undefined,
+    yards: [
+      {
+        code: "MAIN",
+        name: "Single Yard",
+        operator: "Single Yard",
+        address: "1 Main",
+        city: "Lincoln",
+        state: "NE",
+        stateName: "Nebraska",
+        postalCode: "68507",
+        lat: 40.87,
+        lng: -96.62,
+        websiteUrl: `${ORIGIN}/`,
+        phone: "402-555-0199",
+        email: null,
+        initialMinimumCount: 1,
+      },
+    ],
+  });
+
+  test("single-yard forms reject mixed-case location fields", () => {
+    for (const field of [
+      '<select name="LoCaTiOn"></select>',
+      '<input type="hidden" name="LOT" value="North">',
+    ]) {
+      const html = renderBootstrapHtml({}).replace("<body>", `<body>${field}`);
+      expect(() => parseYardConnectBootstrap(html, singleYardConfig)).toThrow(/location/u);
+    }
+  });
+
+  test("single-yard listings reject location columns and card labels even without values", async () => {
+    const source = createYardConnectProSource(singleYardConfig);
+    const { pages, initialState } = source.start();
+    const [form] = pages;
+
+    if (form === undefined) throw new Error("Expected a search form");
+
+    const { next, state } = await source.read(form, toPageBody(renderBootstrapHtml({})), {
+      state: initialState,
+    });
+
+    const page = next?.[0];
+
+    if (page === undefined || state === undefined) throw new Error("Expected a listing request");
+
+    const cars = [
+      {
+        vehicleId: "1",
+        stockNumber: "000000000443",
+        year: 2007,
+        make: "GMC",
+        model: "W4500",
+        location: "",
+      },
+    ];
+
+    const html = renderAjaxHtml({ tableVehicles: cars, gridVehicles: cars });
+    const read = (listing: string) => source.read(page, toPageBody(listing), { state });
+
+    await expect(read(html)).rejects.toThrow(/location column/u);
+    await expect(
+      read(html.replace("<th>Location</th>", "").replace("<td></td>", "")),
+    ).rejects.toThrow(/location label/u);
+  });
+
   test("single-yard 100%-photo site finishes in 1 GET + 1 POST with zero extra pagination", async () => {
     const cars: readonly SyntheticVehicle[] = [
       {
@@ -813,29 +881,6 @@ describe("YardConnect Pro engine execution", () => {
         photoUrl: signedRailsUrl("single-2"),
       },
     ];
-
-    const singleYardConfig = makeConfig({
-      locationParam: undefined,
-      locationSelectName: undefined,
-      yards: [
-        {
-          code: "MAIN",
-          name: "Single Yard",
-          operator: "Single Yard",
-          address: "1 Main",
-          city: "Lincoln",
-          state: "NE",
-          stateName: "Nebraska",
-          postalCode: "68507",
-          lat: 40.87,
-          lng: -96.62,
-          websiteUrl: `${ORIGIN}/`,
-          phone: "402-555-0199",
-          email: null,
-          initialMinimumCount: 1,
-        },
-      ],
-    });
 
     const source = createYardConnectProSource(singleYardConfig);
 

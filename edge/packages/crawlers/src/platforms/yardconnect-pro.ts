@@ -366,7 +366,7 @@ export function parseYardConnectBootstrap(
 
   if (config.locationParam === undefined) {
     for (const [tag] of document.matchAll(/<(?:input|select)\b[^>]*>/giu)) {
-      const name = readTagAttribute(tag, "name");
+      const name = readTagAttribute(tag, "name")?.toLowerCase();
 
       if (name === "lot" || name === "location") {
         throw new Error(
@@ -444,7 +444,12 @@ function mapTableHeaders(headers: readonly string[], label: string) {
 const cellValue = (cells: readonly string[], idx: number): string | null =>
   idx >= 0 && (cells[idx]?.length ?? 0) > 0 ? (cells[idx] ?? null) : null;
 
-function createTableParser(label: string) {
+interface YardConnectListingOptions {
+  readonly label: string;
+  readonly singleYard?: boolean;
+}
+
+function createTableParser({ label, singleYard }: YardConnectListingOptions) {
   let found = false;
   let closed = false;
   let depth = 0;
@@ -556,6 +561,12 @@ function createTableParser(label: string) {
           if (row.hasTh && !row.hasTd && headerNames === null) {
             headerNames = row.cells.map((h) => h.toLowerCase());
             colMap = mapTableHeaders(headerNames, label);
+
+            if (singleYard && colMap.location >= 0) {
+              throw new Error(
+                `${label} single-yard table has a location column. Check the yard configuration before publishing.`,
+              );
+            }
           } else if (row.hasTd && headerNames !== null && colMap !== null) {
             if (row.cells.length !== headerNames.length) {
               throw new Error(
@@ -598,7 +609,7 @@ function createTableParser(label: string) {
   };
 }
 
-function createGridCardParser(label: string) {
+function createGridCardParser({ label, singleYard }: YardConnectListingOptions) {
   let found = false;
   let closed = false;
   let gridDepth = 0;
@@ -704,6 +715,12 @@ function createGridCardParser(label: string) {
           const key = normalizeUpper(labelParts.join("").replace(/:+\s*$/u, ""));
           const val = detachHtmlString(normalizeSpace(valueParts.join("")));
 
+          if (singleYard && key === "LOCATION") {
+            throw new Error(
+              `${label} single-yard card has a location label. Check the yard configuration before publishing.`,
+            );
+          }
+
           if (key.length > 0 && val.length > 0) details.set(key, val);
 
           return;
@@ -806,10 +823,10 @@ function createPaginationParser() {
 
 export async function parseYardConnectAjaxResponse(
   body: PageBody,
-  options: { readonly label: string },
+  options: YardConnectListingOptions,
 ): Promise<YardConnectAjaxPage> {
-  const table = createTableParser(options.label);
-  const grid = createGridCardParser(options.label);
+  const table = createTableParser(options);
+  const grid = createGridCardParser(options);
   const pagination = createPaginationParser();
   const sections = [table, grid, pagination] as const;
 
@@ -1199,7 +1216,10 @@ export function createYardConnectProSource(
         throw new Error(`${config.label} missing bootstrap ajaxUrl or nonce.`);
       }
 
-      const parsed = await parseYardConnectAjaxResponse(body, { label: config.label });
+      const parsed = await parseYardConnectAjaxResponse(body, {
+        label: config.label,
+        singleYard: config.locationParam === undefined && yard.tableLocationLabel === undefined,
+      });
 
       if (parsed.kind === "empty") {
         if (pageNumber > 1) {

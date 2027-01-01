@@ -172,6 +172,7 @@ const sourceFloors = {
   paulthin: 332,
   upickitaz: 793,
   genesismetalrecycling: 96,
+  wangelinsparts: 45,
   yard_os: 1,
 } satisfies Record<typeof CensusSource.Type, number>;
 

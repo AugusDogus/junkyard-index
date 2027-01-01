@@ -100,6 +100,7 @@ import { UPICKITAZ_SOURCE } from "@junkyard-index/crawlers/sources/upickitaz";
 import { UPULLITNE_SOURCE } from "@junkyard-index/crawlers/sources/upullitne";
 import { UPULLITWA_SOURCE } from "@junkyard-index/crawlers/sources/upullitwa";
 import { UWRENCH_SOURCE } from "@junkyard-index/crawlers/sources/uwrench";
+import { WANGELINSPARTS_SOURCE } from "@junkyard-index/crawlers/sources/wangelinsparts";
 import { WELLER_SOURCE } from "@junkyard-index/crawlers/sources/weller";
 import { WHITEBRADSTREET_SOURCE } from "@junkyard-index/crawlers/sources/whitebradstreet";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
@@ -249,10 +250,11 @@ export const UNIFIED_ENGINE_LIVE_SOURCES = [
   // HTTP Worker batch: Jupiter WP AJAX (1)
   "acepickapart",
 
-  // HTTP Worker batch: YardConnect Pro (3)
+  // HTTP Worker batch: YardConnect Pro (4)
   "genesismetalrecycling",
   "upickitaz",
   "upullitne",
+  "wangelinsparts",
 
   // Proxy Container batch: VinPlus Proxy (4)
   "pickers",
@@ -370,6 +372,7 @@ const UNIFIED_ENGINE_SOURCE_REGISTRY: Readonly<
   upullitne: registerEngineSource(UPULLITNE_SOURCE),
   upickitaz: registerEngineSource(UPICKITAZ_SOURCE),
   genesismetalrecycling: registerEngineSource(GENESISMETALRECYCLING_SOURCE),
+  wangelinsparts: registerEngineSource(WANGELINSPARTS_SOURCE),
   pickers: registerEngineSource(PICKERS_SOURCE),
   littleton: registerEngineSource(LITTLETON_SOURCE),
   pipes: registerEngineSource(PIPES_SOURCE),

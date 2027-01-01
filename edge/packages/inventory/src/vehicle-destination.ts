@@ -104,6 +104,7 @@ const manualSearchUrls: Partial<Record<IngestionSource, string>> = {
   upullitne: "https://upullitne.com/search-inventory/",
   upickitaz: "https://upickitaz.com/search-inventory/",
   genesismetalrecycling: "https://genesismetalrecycling.com/inventory-search/",
+  wangelinsparts: "https://wangelinsparts.com/inventory-search/",
   pullnsave: "https://www.pullnsave.com/inventory/",
   tearapart: "https://tearapart.com/inventory/",
   upullrparts: "https://upullrparts.com/inventory/",
@@ -137,6 +138,7 @@ function manualSearchExplanation(source: IngestionSource): string {
   switch (source) {
     case "genesismetalrecycling":
       return "Search by stock number, then match the year, make, model and yard row.";
+    case "wangelinsparts":
     case "upickitaz":
       return "Select the make and model, then match the year, yard row and date set.";
     case "alsauto":

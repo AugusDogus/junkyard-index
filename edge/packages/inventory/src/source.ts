@@ -111,6 +111,7 @@ const INGESTION_SOURCES = [
   "paulthin",
   "upickitaz",
   "genesismetalrecycling",
+  "wangelinsparts",
   "yard_os",
 ] as const;
 
@@ -237,5 +238,6 @@ export const sourceDisplayNames = {
   paulthin: "Paul's Auto Yard - Terre Haute",
   upickitaz: "U-Pick-It Arizona",
   genesismetalrecycling: "Genesis Metal Recycling",
+  wangelinsparts: "Wangelin's Auto",
   yard_os: "Yard OS Direct",
 } as const satisfies Record<IngestionSource, string>;
