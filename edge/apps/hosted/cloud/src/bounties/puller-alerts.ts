@@ -9,6 +9,7 @@ import {
 } from "@junkyard-index/email";
 import { formatUsd, type DeliveryPreference } from "@junkyard-index/hosted-cloud-web/bounties";
 import { milesBetween } from "@junkyard-index/inventory/distance";
+import { sourceDisplayNames } from "@junkyard-index/inventory/source";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { liveFormMailConfig } from "../forms/inbox.ts";
@@ -98,6 +99,57 @@ function parseFavoriteYards(raw: string): readonly string[] {
     .filter((token) => token.length >= 4);
 }
 
+// A shared chain or generic name cannot identify a pickup branch from a distance.
+const nonspecificYardNames = new Set(
+  [
+    sourceDisplayNames.row52,
+    sourceDisplayNames.pyp,
+    sourceDisplayNames.pullapart,
+    sourceDisplayNames.upullitne,
+    sourceDisplayNames.gopullit,
+    sourceDisplayNames.pullnsave,
+    sourceDisplayNames.tearapart,
+    sourceDisplayNames.wrenchapart,
+    sourceDisplayNames.upullrparts,
+    sourceDisplayNames.ipullupull,
+    sourceDisplayNames.upullitwa,
+    sourceDisplayNames.partsgalore,
+    sourceDisplayNames.rtp,
+    sourceDisplayNames.nvpap,
+    sourceDisplayNames.vanderhaags,
+    sourceDisplayNames.chesterfield,
+    sourceDisplayNames.utpap,
+    sourceDisplayNames.midway,
+    sourceDisplayNames.fenix,
+    sourceDisplayNames.pullsavewa,
+    sourceDisplayNames.pickers,
+    sourceDisplayNames.pickapartva,
+    sourceDisplayNames.byot,
+    sourceDisplayNames.harrys,
+    sourceDisplayNames.upickitaz,
+    "Pick-n-Pull",
+    "PicknPull",
+    "LKQ",
+    "Pick Your Part",
+    "Pull-A-Part",
+    "U Pull It",
+    "U-Pull-It Auto Parts",
+    "U Pull Pay",
+    "U Pull and Pay",
+    "U Pick It",
+    "Pic-A-Part",
+    "BYOT",
+    "Pick-A-Part",
+    "Pick",
+    "Pull",
+    "Auto",
+    "Auto Parts",
+    "Auto Salvage",
+    "Salvage Yard",
+    "Junkyard",
+  ].map(normalizeYardText),
+);
+
 function yardMatchesFavorite(
   yardName: string,
   favorites: readonly string[],
@@ -107,7 +159,9 @@ function yardMatchesFavorite(
 
   if (normalized.length < 4) return false;
 
-  if (allowPartial === false) return favorites.includes(normalized);
+  if (allowPartial === false) {
+    return favorites.includes(normalized) && nonspecificYardNames.has(normalized) === false;
+  }
 
   return favorites.some((fav) => normalized.includes(fav) || fav.includes(normalized));
 }

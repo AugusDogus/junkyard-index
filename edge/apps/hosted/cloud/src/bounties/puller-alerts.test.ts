@@ -176,6 +176,26 @@ describe("North Las Vegas Civic pickup", () => {
     },
   );
 
+  test.each(["local_pickup", "either"])(
+    "matching chain names alone cannot qualify a distant non-shipper for %s",
+    (deliveryPreference) => {
+      const branch = { ...vegasYard, locationName: "Pick-n-Pull Las Vegas" };
+      const puller = { ...pullerAt(newYork), canShip: false };
+
+      for (const donors of [[], [branch], [{ ...vegasYard, locationName: "Pick-n-Pull" }]]) {
+        const matches = (preferredYard: string) =>
+          matchPullersForBounty({ ...vegasPickup, deliveryPreference, preferredYard }, donors, [
+            { ...puller, frequentYards: preferredYard },
+          ]);
+
+        expect(matches("Pick-n-Pull")).toHaveLength(0);
+        expect(matches("Nevada Pic-A-Part")).toHaveLength(0);
+        expect(matches("Auto Parts")).toHaveLength(0);
+        expect(matches(branch.locationName)).toHaveLength(1);
+      }
+    },
+  );
+
   test("a partial favorite still ranks a local or shipping match", () => {
     const branch = { ...vegasYard, locationName: "Pick-n-Pull Las Vegas" };
     const regular = { ...pullerAt(newYork), frequentYards: "Pick-n-Pull" };
