@@ -370,8 +370,9 @@ export const mutateAccountSettings = Effect.fnUntraced(function* (
       Effect.gen(function* () {
         yield* sql`UPDATE auth."user" SET discord_app_installed = false, updated_at = now() WHERE id = ${userId}`;
         yield* sql`UPDATE alerts.saved_search
-          SET discord_alerts_enabled = false, discord_config_version = discord_config_version + 1, updated_at = clock_timestamp()
-          WHERE user_id = ${userId} AND discord_alerts_enabled`;
+          SET discord_alerts_enabled = false, discord_alerts_paused_for_billing = false,
+            discord_config_version = discord_config_version + 1, updated_at = clock_timestamp()
+          WHERE user_id = ${userId} AND (discord_alerts_enabled OR discord_alerts_paused_for_billing)`;
         yield* sql`UPDATE alerts.search_notification_intent
           SET status = 'cancelled', cancelled_at = clock_timestamp(), claim_token = NULL, last_error = 'channel_no_longer_eligible'
           WHERE user_id = ${userId} AND channel = 'discord' AND delivered_at IS NULL AND cancelled_at IS NULL`;

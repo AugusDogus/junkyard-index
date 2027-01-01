@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { savedSearchDiscordReady } from "../account/saved-searches/store.ts";
 import {
   checkoutPrice,
+  isFullPrice,
   type StripeBilling,
   stripeRequest,
   stripeSettings,
@@ -43,6 +45,54 @@ const readStripeSnapshot = Effect.fnUntraced(function* (billing: StripeBilling, 
   return yield* stripeSnapshot(subscriptions.data, customer, billing.prices);
 });
 
+// With remember, the alerts that were on come back once a payment succeeds.
+// Without it, any earlier memory is dropped too.
+const stopAlerts = Effect.fnUntraced(function* (userId: string, remember: boolean) {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`UPDATE alerts.saved_search SET
+    email_alerts_paused_for_billing=${remember} AND (email_alerts_paused_for_billing OR email_alerts_enabled),
+    discord_alerts_paused_for_billing=${remember} AND (discord_alerts_paused_for_billing OR discord_alerts_enabled),
+    email_alerts_enabled=false, discord_alerts_enabled=false,
+    email_config_version=email_config_version+email_alerts_enabled::int,
+    discord_config_version=discord_config_version+discord_alerts_enabled::int,
+    updated_at=clock_timestamp()
+    WHERE user_id=${userId} AND (email_alerts_enabled OR discord_alerts_enabled
+      OR (NOT ${remember} AND (email_alerts_paused_for_billing OR discord_alerts_paused_for_billing)))`;
+
+  yield* sql`UPDATE alerts.search_notification_intent SET status='cancelled',cancelled_at=clock_timestamp(),
+    claim_token=NULL,last_error='alert_entitlement_ended' WHERE user_id=${userId}
+    AND delivered_at IS NULL AND cancelled_at IS NULL`;
+});
+
+// Restores each paused alert once. Starting from the current publication and
+// time keeps cars that arrived during the pause out of the next alert.
+const resumeAlerts = Effect.fnUntraced(function* (userId: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const paused = yield* sql`SELECT 1 FROM alerts.saved_search WHERE user_id=${userId}
+    AND (email_alerts_paused_for_billing OR discord_alerts_paused_for_billing) LIMIT 1`;
+
+  if (paused.length === 0) return;
+
+  const discord = sql`(discord_alerts_paused_for_billing AND ${yield* savedSearchDiscordReady(userId)})`;
+
+  yield* sql`UPDATE alerts.saved_search SET
+    email_alerts_enabled=email_alerts_enabled OR email_alerts_paused_for_billing,
+    discord_alerts_enabled=discord_alerts_enabled OR ${discord},
+    email_config_version=email_config_version+email_alerts_paused_for_billing::int,
+    discord_config_version=discord_config_version+${discord}::int,
+    email_start_sequence=CASE WHEN email_alerts_paused_for_billing
+      THEN coalesce(alerts.current_publication_sequence(),0) ELSE email_start_sequence END,
+    discord_start_sequence=CASE WHEN ${discord}
+      THEN coalesce(alerts.current_publication_sequence(),0) ELSE discord_start_sequence END,
+    last_checked_at=CASE WHEN email_alerts_paused_for_billing OR ${discord}
+      THEN greatest(last_checked_at,clock_timestamp()) ELSE last_checked_at END,
+    email_alerts_paused_for_billing=false, discord_alerts_paused_for_billing=false,
+    updated_at=clock_timestamp()
+    WHERE user_id=${userId} AND (email_alerts_paused_for_billing OR discord_alerts_paused_for_billing)`;
+});
+
 // Lock before contacting Stripe. A slower delivery cannot overwrite a newer
 // read, and a failed refresh leaves the previous snapshot and preferences intact.
 export const syncStripeCustomer = Effect.fnUntraced(function* (
@@ -79,14 +129,17 @@ export const syncStripeCustomer = Effect.fnUntraced(function* (
       checkout_expires_at=CASE WHEN ${overview}='none' THEN checkout_expires_at END
       WHERE customer_id=${customerId}`;
 
-      if (binding.overview === "active-full" && overview !== "active-full") {
-        yield* sql`UPDATE alerts.saved_search SET email_alerts_enabled=false, discord_alerts_enabled=false,
-        email_config_version=email_config_version+1, discord_config_version=discord_config_version+1,
-        updated_at=clock_timestamp() WHERE user_id=${binding.user_id}`;
-
-        yield* sql`UPDATE alerts.search_notification_intent SET status='cancelled',cancelled_at=clock_timestamp(),
-        claim_token=NULL,last_error='alert_entitlement_ended' WHERE user_id=${binding.user_id}
-        AND delivered_at IS NULL AND cancelled_at IS NULL`;
+      if (overview === "active-full") {
+        yield* resumeAlerts(binding.user_id);
+      } else if (
+        overview === "needs_attention" &&
+        subscription.status === "past_due" &&
+        isFullPrice(billing.prices, subscription.items.data[0].price.id)
+      ) {
+        yield* stopAlerts(binding.user_id, true);
+      } else if (binding.overview === "active-full" || binding.overview === "needs_attention") {
+        // Starting a first checkout also syncs as "none", but no plan ended then.
+        yield* stopAlerts(binding.user_id, false);
       }
 
       return overview;

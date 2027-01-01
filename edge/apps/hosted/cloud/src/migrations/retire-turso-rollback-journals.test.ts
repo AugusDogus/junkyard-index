@@ -10,6 +10,7 @@ import { accountSession } from "../account/session.ts";
 import { applyFencedBillingChanges } from "../subscriptions/polar-fenced-effects.ts";
 import { createAlertHandoff } from "./alert-handoff.ts";
 import { createAlertPreferences } from "./alert-preferences.ts";
+import { addSavedSearchAlertPause } from "./saved-search-alert-pause.ts";
 import { createAuth } from "./auth.ts";
 import { createBillingHandoff } from "./billing-handoff.ts";
 import { createCrawlerPublication } from "./crawler-publication.ts";
@@ -192,6 +193,7 @@ test("migration 71 drops only *_record triggers, record_* functions, and *_event
       yield* createCrawlerPublication;
       yield* createAuth;
       yield* createAlertPreferences;
+      yield* addSavedSearchAlertPause;
       yield* createAlertHandoff;
       yield* createBillingHandoff;
       yield* createStripeBilling;
@@ -426,6 +428,7 @@ test("migration 71 drops only *_record triggers, record_* functions, and *_event
         yield* sql`SELECT count(*)::int AS n FROM billing.checkout_origin WHERE user_id = ${userId}`,
       ).toEqual([{ n: 0 }]);
 
+      yield* sql`UPDATE alerts.saved_search SET discord_alerts_paused_for_billing = true WHERE id = ${saved.id}`;
       yield* applyFencedBillingChanges(
         {
           type: "customer.state_changed",
@@ -440,8 +443,9 @@ test("migration 71 drops only *_record triggers, record_* functions, and *_event
         "free",
       );
       expect(
-        yield* sql`SELECT email_alerts_enabled FROM alerts.saved_search WHERE id = ${saved.id}`,
-      ).toEqual([{ email_alerts_enabled: false }]);
+        yield* sql`SELECT email_alerts_enabled, discord_alerts_paused_for_billing AS paused
+          FROM alerts.saved_search WHERE id = ${saved.id}`,
+      ).toEqual([{ email_alerts_enabled: false, paused: false }]);
       expect(
         yield* sql`SELECT status FROM alerts.search_notification_intent WHERE id = 'stage1-intent'`,
       ).toEqual([{ status: "cancelled" }]);

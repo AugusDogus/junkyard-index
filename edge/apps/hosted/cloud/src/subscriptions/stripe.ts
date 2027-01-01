@@ -161,6 +161,9 @@ const Subscription = Schema.Struct({
   }),
 });
 
+export const isFullPrice = (prices: typeof Prices.Type, id: string) =>
+  id === prices.fullMonthly || id === prices.fullAnnual;
+
 export const stripeSnapshot = Effect.fnUntraced(function* (
   rows: readonly unknown[],
   customerId: string,
@@ -195,7 +198,7 @@ export const stripeSnapshot = Effect.fnUntraced(function* (
   return {
     overview: !paid
       ? "needs_attention"
-      : priceId === prices.fullMonthly || priceId === prices.fullAnnual
+      : isFullPrice(prices, priceId)
         ? "active-full"
         : "active-lite",
     subscription,

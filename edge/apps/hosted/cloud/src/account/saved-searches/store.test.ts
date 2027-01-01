@@ -5,6 +5,7 @@ import { Effect, ManagedRuntime, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAuth } from "../../migrations/auth.ts";
 import { createAlertPreferences } from "../../migrations/alert-preferences.ts";
+import { addSavedSearchAlertPause } from "../../migrations/saved-search-alert-pause.ts";
 import {
   listSavedSearches,
   mutateSavedSearch,
@@ -82,6 +83,7 @@ beforeAll(
       Effect.gen(function* () {
         yield* createAuth;
         yield* createAlertPreferences;
+        yield* addSavedSearchAlertPause;
         const sql = yield* SqlClient.SqlClient;
         yield* sql`INSERT INTO auth."user"(id,name,email) VALUES ('a','First','a@example.invalid'),('b','Other','b@example.invalid')`;
         yield* sql`INSERT INTO alerts.search_alert_check(id,day,status,checked_through,started_at,last_progress_at,completed_at)
@@ -305,6 +307,52 @@ test("downgraded owners can stop one channel without touching delivered or other
   expect(await readState(id)).toMatchObject([{ email: true, ev: 3, es: 99, dv: 1, mv: 1 }]);
   await write("free", { action: "delete", id });
   expect(await intents(id)).toEqual([]);
+});
+
+test("editing, switching off or deleting a search while alerts are paused forgets the matching pause", async () => {
+  const { id } = await write("free", draft);
+
+  const pause = () =>
+    db.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE alerts.saved_search
+          SET email_alerts_paused_for_billing=true,discord_alerts_paused_for_billing=true WHERE id=${id}`;
+      }),
+    );
+
+  const paused = () =>
+    db.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+
+        return yield* sql`SELECT email_alerts_paused_for_billing AS email,
+          discord_alerts_paused_for_billing AS discord FROM alerts.saved_search`;
+      }),
+    );
+
+  const edit = { ...draft, action: "update", id } as const;
+  await pause();
+  await write("free", { ...edit, name: "New name" });
+  expect(await paused()).toEqual([{ email: true, discord: true }]);
+  await write("free", { ...edit, emailAlertsEnabled: false });
+  expect(await paused()).toEqual([{ email: false, discord: true }]);
+  await pause();
+  await write("free", { ...edit, discordAlertsEnabled: false });
+  expect(await paused()).toEqual([{ email: true, discord: false }]);
+  await write("free", { ...edit, query: "accord" });
+  expect(await paused()).toEqual([{ email: false, discord: false }]);
+
+  for (const channel of ["email", "discord"] as const) {
+    await pause();
+    await write("free", { action: "alerts", id, channel, enabled: false });
+    expect(await paused()).toEqual([
+      { email: channel !== "email", discord: channel !== "discord" },
+    ]);
+  }
+
+  await write("free", { action: "delete", id });
+  expect(await paused()).toEqual([]);
 });
 
 test("unreadable imported filters remain visible and can be repaired without copying a broader query", async () => {

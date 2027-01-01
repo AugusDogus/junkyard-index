@@ -204,6 +204,8 @@ const update = Effect.fnUntraced(function* (
 
   yield* sql`UPDATE alerts.saved_search SET name=${draft.name}, query=${draft.query}, filters=${JSON.stringify(draft.filters)},
     email_alerts_enabled=${email}, discord_alerts_enabled=${discord},
+    email_alerts_paused_for_billing=email_alerts_paused_for_billing AND NOT ${changed || draft.emailAlertsEnabled !== undefined},
+    discord_alerts_paused_for_billing=discord_alerts_paused_for_billing AND NOT ${changed || draft.discordAlertsEnabled !== undefined},
     search_match_version=search_match_version+${Number(changed)},
     email_config_version=email_config_version+${Number(emailChanged)}, discord_config_version=discord_config_version+${Number(discordChanged)},
     email_start_sequence=CASE WHEN ${startEmail} THEN ${start}::bigint ELSE email_start_sequence END,
@@ -236,9 +238,10 @@ const toggle = Effect.fnUntraced(function* (
 ) {
   const start = input.enabled ? yield* publicationSequence(publication) : null;
   const enabled = sql(input.channel + "_alerts_enabled");
+  const paused = sql(input.channel + "_alerts_paused_for_billing");
   const version = sql(input.channel + "_config_version");
   const sequence = sql(input.channel + "_start_sequence");
-  yield* sql`UPDATE alerts.saved_search SET ${enabled}=${input.enabled},${version}=${version}+1,
+  yield* sql`UPDATE alerts.saved_search SET ${enabled}=${input.enabled},${paused}=false,${version}=${version}+1,
     ${sequence}=coalesce(${start}::bigint,${sequence}),
     last_checked_at=CASE WHEN ${input.enabled && !old.emailAlertsEnabled && !old.discordAlertsEnabled} THEN now() ELSE last_checked_at END,
     updated_at=now() WHERE user_id=${userId} AND id=${input.id}`;
