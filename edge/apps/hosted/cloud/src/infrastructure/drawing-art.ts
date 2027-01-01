@@ -13,11 +13,12 @@ export const readPageArt = Effect.fnUntraced(function* (
   assets: { fetch(request: Request): Promise<Response> },
   origin: URL,
   needed: string,
+  cache: Map<string, Art> = held,
 ) {
   const files = yield* Effect.forEach(
     filesFor(needed),
     Effect.fnUntraced(function* (file) {
-      const known = held.get(file);
+      const known = cache.get(file);
 
       if (known) return [file, known] as const;
 
@@ -35,7 +36,7 @@ export const readPageArt = Effect.fnUntraced(function* (
       });
 
       const art = yield* Schema.decodeUnknownEffect(DrawingFile)(text);
-      held.set(file, art);
+      cache.set(file, art);
 
       return [file, art] as const;
     }),

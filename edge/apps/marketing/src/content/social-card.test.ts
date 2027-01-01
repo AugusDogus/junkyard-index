@@ -4,6 +4,8 @@ import { describe, expect, test } from "bun:test";
 import {
   bountyOgImagePath,
   bountyOgImageUrl,
+  bountyOgToken,
+  formatCityState,
   isOgImagePath,
   carMakeOgImagePath,
   carMakeOgImageUrl,
@@ -26,6 +28,18 @@ const APPROVED_SOCIAL_CARD_SHA256 =
 
 const SAMPLE_BOUNTY_ID = "550e8400-e29b-41d4-a716-446655440000";
 
+const SAMPLE_BOUNTY_TERMS = {
+  status: "open",
+  partName: "Driver Side LED Headlight",
+  yearMin: 2004,
+  yearMax: 2008,
+  make: "Ford",
+  model: "F-150",
+  bountyCents: 15000,
+  destinationCity: "Austin",
+  destinationState: "TX",
+} as const;
+
 describe("social card metadata and asset", () => {
   test("exports a versioned social card URL separate from /opengraph-image", () => {
     expect(socialCardAssetPath).toBe("/social-card.png");
@@ -37,11 +51,24 @@ describe("social card metadata and asset", () => {
   });
 
   test("builds and parses versioned dynamic OG image paths with strict validation", () => {
-    expect(bountyOgImagePath(SAMPLE_BOUNTY_ID)).toBe(`/og/v1/bounty/${SAMPLE_BOUNTY_ID}.png`);
-    expect(bountyOgImageUrl(SAMPLE_BOUNTY_ID)).toBe(
-      `https://junkyardindex.com/og/v1/bounty/${SAMPLE_BOUNTY_ID}.png`,
+    const token = bountyOgToken(SAMPLE_BOUNTY_TERMS);
+    expect(token).toMatch(/^[0-9a-f]{12}$/u);
+    expect(bountyOgToken({ ...SAMPLE_BOUNTY_TERMS, bountyCents: 20000 })).not.toBe(token);
+    expect(bountyOgToken({ ...SAMPLE_BOUNTY_TERMS, partName: "Rear Bumper" })).not.toBe(token);
+    expect(bountyOgToken({ ...SAMPLE_BOUNTY_TERMS, status: "claimed" })).not.toBe(token);
+
+    expect(bountyOgImagePath(SAMPLE_BOUNTY_ID, SAMPLE_BOUNTY_TERMS)).toBe(
+      `/og/v1/bounty/${SAMPLE_BOUNTY_ID}/${token}.png`,
     );
-    expect(bountyOgImageUrl("not-a-uuid")).toBe(socialCardUrl);
+    expect(bountyOgImageUrl(SAMPLE_BOUNTY_ID, SAMPLE_BOUNTY_TERMS)).toBe(
+      `https://junkyardindex.com/og/v1/bounty/${SAMPLE_BOUNTY_ID}/${token}.png`,
+    );
+    expect(bountyOgImageUrl("not-a-uuid", SAMPLE_BOUNTY_TERMS)).toBe(socialCardUrl);
+
+    expect(formatCityState("Austin", "tx")).toBe("Austin, TX");
+    expect(formatCityState("Austin", null)).toBe("Austin");
+    expect(formatCityState(null, "tx")).toBe("TX");
+    expect(formatCityState("  ", "  ")).toBeNull();
 
     expect(yardOgImagePath("texas", "pick-n-pull-austin")).toBe(
       "/og/v1/yard/texas/pick-n-pull-austin.png",
@@ -67,9 +94,10 @@ describe("social card metadata and asset", () => {
     );
     expect(carModelOgImageUrl("ford", "../etc")).toBe(socialCardUrl);
 
-    expect(parseOgImageRoute(`/og/v1/bounty/${SAMPLE_BOUNTY_ID}.png`)).toEqual({
+    expect(parseOgImageRoute(`/og/v1/bounty/${SAMPLE_BOUNTY_ID}/${token}.png`)).toEqual({
       kind: "bounty",
       id: SAMPLE_BOUNTY_ID,
+      token,
     });
     expect(parseOgImageRoute("/og/v1/yard/texas/pick-n-pull-austin.png")).toEqual({
       kind: "yard",
@@ -88,7 +116,11 @@ describe("social card metadata and asset", () => {
 
     for (const invalid of [
       "/og/v1/bounty/not-a-uuid.png",
-      `/og/v1/bounty/${SAMPLE_BOUNTY_ID.toUpperCase()}.png`,
+      `/og/v1/bounty/${SAMPLE_BOUNTY_ID}.png`,
+      `/og/v1/bounty/${SAMPLE_BOUNTY_ID}/not-hex-token.png`,
+      `/og/v1/bounty/${SAMPLE_BOUNTY_ID}/${token.toUpperCase()}.png`,
+      `/og/v1/bounty/${SAMPLE_BOUNTY_ID}/abcdef.png`,
+      `/og/v1/bounty/${SAMPLE_BOUNTY_ID.toUpperCase()}/${token}.png`,
       "/og/v1/yard/texas/austin/extra.png",
       "/og/v1/yard/Texas/austin.png",
       "/og/v1/make/../secret.png",

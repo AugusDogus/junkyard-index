@@ -132,11 +132,13 @@ jobs:
             ["/pricing", [200]],
             ["/junkyards/texas", [200]],
             ["/cars/ford/f-150", [200]],
+            ["/og/v1/make/ford.png", [200]],
             ["/settings", [307]],
             ["/api/dashboard/search?q=Civic", [200]],
             ["/api/status", [200, 503]],
           ];
           const lines = ["### Production Deploy Smoke Check (`" + process.env.GITHUB_SHA.slice(0, 9) + "`)", ""];
+          const pngSig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
           for (const [path, ok] of checks) {
             const t0 = performance.now();
             const res = await fetch("https://junkyardindex.com" + path, { redirect: "manual" });
@@ -144,6 +146,28 @@ jobs:
             lines.push(`- \`${res.status}\` (${ms}ms) \`${path}\``);
             if (!ok.includes(res.status)) {
               throw new Error(`Smoke check failed for ${path}: HTTP ${res.status}`);
+            }
+            if (path === "/og/v1/make/ford.png") {
+              const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+              const cacheControl = (res.headers.get("cache-control") ?? "").toLowerCase();
+              if (!contentType.includes("image/png")) {
+                throw new Error(`Expected image/png for ${path}, got ${contentType || "<missing>"}`);
+              }
+              if (!cacheControl.includes("public")) {
+                throw new Error(`Expected public Cache-Control for ${path}, got ${cacheControl || "<missing>"}`);
+              }
+              const ogBytes = new Uint8Array(await res.arrayBuffer());
+              if (ogBytes.byteLength < pngSig.length || !pngSig.every((b, i) => ogBytes[i] === b)) {
+                throw new Error(`Expected valid PNG bytes for ${path} (got ${ogBytes.byteLength} bytes)`);
+              }
+              const fallbackRes = await fetch("https://junkyardindex.com/social-card-v2.png", { redirect: "manual" });
+              if (fallbackRes.status !== 200) {
+                throw new Error(`Expected HTTP 200 for /social-card-v2.png, got ${fallbackRes.status}`);
+              }
+              const fallbackBytes = new Uint8Array(await fallbackRes.arrayBuffer());
+              if (Buffer.compare(ogBytes, fallbackBytes) === 0) {
+                throw new Error(`Expected ${path} to render a custom PNG, not the shared /social-card-v2.png fallback`);
+              }
             }
           }
           if (process.env.GITHUB_STEP_SUMMARY) {

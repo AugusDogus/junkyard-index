@@ -15,7 +15,13 @@ import { createSearch } from "../migrations/search.ts";
 import { markEscrowFunded } from "./escrow-store.ts";
 import { photoPrefix } from "../photos/donor-photo.ts";
 import { indexRecord } from "../search/index-record.ts";
-import { canUploadProofPhoto, listBountyBoard, mutateBounty, type ZipGeoLookup } from "./store.ts";
+import {
+  canUploadProofPhoto,
+  listBountyBoard,
+  mutateBounty,
+  readPublicBountyOgById,
+  type ZipGeoLookup,
+} from "./store.ts";
 
 const stubZip: ZipGeoLookup = (zip) =>
   Effect.succeed(
@@ -1118,6 +1124,72 @@ test("VIN-settled shortened/family models match both normal search and bounty do
         const boardRes = yield* listBountyBoard({ status: "open", q }, null);
         expect([q, boardRes.bounties.map((b) => b.partName)]).toEqual([q, ["case-300c-board"]]);
       }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("readPublicBountyOgById returns only non-PII fields and excludes cancelled or missing bounties", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* createAuth;
+      yield* createBountyBoard;
+
+      const openId = "550e8400-e29b-41d4-a716-446655440101";
+      const cancelledId = "550e8400-e29b-41d4-a716-446655440102";
+      const missingId = "550e8400-e29b-41d4-a716-446655440199";
+
+      yield* sql`INSERT INTO auth."user"(id, name, email, email_verified, created_at, updated_at)
+        VALUES ('buyer-og', 'Private Buyer Name', 'private@example.invalid', true, now(), now())`;
+
+      yield* sql`INSERT INTO bounties.bounty(
+        id, buyer_user_id, buyer_display_name, status, part_name, year_min, year_max, make, model,
+        notes, destination_zip, destination_city, destination_state, bounty_cents, platform_fee_cents
+      ) VALUES
+        (
+          ${openId}::uuid, 'buyer-og', 'Private Buyer Name', 'open', 'Driver Side LED Headlight',
+          2004, 2008, 'Ford', 'F-150', 'Call 512-555-0199', '78701', 'Austin', 'TX', 15000, 2250
+        ),
+        (
+          ${cancelledId}::uuid, 'buyer-og', 'Private Buyer Name', 'cancelled', 'Cancelled Part',
+          2004, 2008, 'Ford', 'F-150', NULL, '78701', 'Austin', 'TX', 15000, 2250
+        )`;
+
+      const active = yield* readPublicBountyOgById(openId);
+
+      expect(active).toEqual({
+        id: openId,
+        status: "open",
+        partName: "Driver Side LED Headlight",
+        yearMin: 2004,
+        yearMax: 2008,
+        make: "Ford",
+        model: "F-150",
+        bountyCents: 15000,
+        destinationCity: "Austin",
+        destinationState: "TX",
+      });
+
+      const serialized = JSON.stringify(active);
+      expect(serialized).not.toContain("78701");
+      expect(serialized).not.toContain("Private Buyer Name");
+      expect(serialized).not.toContain("private@example.invalid");
+      expect(serialized).not.toContain("512-555-0199");
+      expect(Object.keys(active ?? {}).sort()).toEqual([
+        "bountyCents",
+        "destinationCity",
+        "destinationState",
+        "id",
+        "make",
+        "model",
+        "partName",
+        "status",
+        "yearMax",
+        "yearMin",
+      ]);
+
+      expect(yield* readPublicBountyOgById(cancelledId)).toBeNull();
+      expect(yield* readPublicBountyOgById(missingId)).toBeNull();
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);

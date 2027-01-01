@@ -1,20 +1,23 @@
 import { DAY_MS, DORMANT_YARD_PAGE_DAYS } from "@junkyard-index/inventory/yard-freshness";
 import {
+  bountyOgImagePath,
   parseOgImageRoute,
   socialCardAssetPath,
   type OgImageRoute,
 } from "@junkyard-index/marketing/social-card";
+import type { Art } from "@junkyard-index/marketing/stand-in/page-art";
 import { Clock, Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
+import { cardHasSupportedGlyphs, type OgCard } from "../og-image/card.ts";
 import { buildMakeOgCard, buildModelOgCard, buildYardOgCard } from "../og-image/drawing-select.ts";
-import type { OgCard } from "../og-image/card.ts";
-import { createSitePages } from "../site-snapshots/pages.ts";
+import type { createSitePages } from "../site-snapshots/pages.ts";
 import { createYardSnapshots, type SnapshotReader } from "../yard-snapshots/reader.ts";
 import type { ViewerService } from "./account-worker.ts";
 import { defaultEdgeCache, type EdgeCache } from "./document-cache.ts";
 import type { readPageArt } from "./drawing-art.ts";
 import type { OgImageRenderer } from "./og-image-worker.ts";
 import { fetchSiteAsset } from "./site-asset.ts";
+import { sharedSitePages } from "./site-page-route.ts";
 
 type Assets = Parameters<typeof readPageArt>[0];
 
@@ -22,7 +25,6 @@ const BOUNTY_CACHE_CONTROL = "public, max-age=3600, s-maxage=3600";
 const CATALOG_CACHE_CONTROL = "public, max-age=86400, s-maxage=604800";
 
 const yardSnapshots = createYardSnapshots();
-const sitePages = createSitePages();
 
 function cacheControlFor(kind: OgImageRoute["kind"], production: boolean): string {
   if (!production) return "private, no-store";
@@ -103,8 +105,15 @@ const fallbackSocialCard = (assets: Assets, origin: URL, method: string) =>
 
 type CardResolution =
   | { readonly kind: "card"; readonly card: OgCard }
+  | { readonly kind: "redirect"; readonly location: string }
   | { readonly kind: "not_found" }
-  | { readonly kind: "unavailable" };
+  | { readonly kind: "fallback" };
+
+function readyOrFallback(card: OgCard | null): CardResolution {
+  if (card === null || !cardHasSupportedGlyphs(card)) return { kind: "fallback" };
+
+  return { kind: "card", card };
+}
 
 const resolveOgCard = Effect.fnUntraced(function* (
   route: OgImageRoute,
@@ -113,8 +122,10 @@ const resolveOgCard = Effect.fnUntraced(function* (
     readonly snapshots: SnapshotReader;
     readonly assets: Assets;
     readonly origin: URL;
+    readonly path: string;
     readonly yardMemory?: ReturnType<typeof createYardSnapshots> | undefined;
     readonly siteMemory?: ReturnType<typeof createSitePages> | undefined;
+    readonly artCache?: Map<string, Art> | undefined;
   },
 ): Effect.fn.Return<CardResolution> {
   if (route.kind === "bounty") {
@@ -122,24 +133,27 @@ const resolveOgCard = Effect.fnUntraced(function* (
       .readPublicBountyOg(route.id)
       .pipe(Effect.catch(() => Effect.succeed({ ok: false as const, status: 503 as const })));
 
-    if (!result.ok) return { kind: "unavailable" };
+    if (!result.ok) return { kind: "fallback" };
 
     if (result.bounty === null) return { kind: "not_found" };
 
-    return {
-      kind: "card",
-      card: {
-        kind: "bounty",
-        partName: result.bounty.partName,
-        yearMin: result.bounty.yearMin,
-        yearMax: result.bounty.yearMax,
-        make: result.bounty.make,
-        model: result.bounty.model,
-        bountyCents: result.bounty.bountyCents,
-        city: result.bounty.destinationCity,
-        state: result.bounty.destinationState,
-      },
-    };
+    const canonicalPath = bountyOgImagePath(result.bounty.id, result.bounty);
+
+    if (canonicalPath !== null && canonicalPath !== deps.path) {
+      return { kind: "redirect", location: canonicalPath };
+    }
+
+    return readyOrFallback({
+      kind: "bounty",
+      partName: result.bounty.partName,
+      yearMin: result.bounty.yearMin,
+      yearMax: result.bounty.yearMax,
+      make: result.bounty.make,
+      model: result.bounty.model,
+      bountyCents: result.bounty.bountyCents,
+      city: result.bounty.destinationCity,
+      state: result.bounty.destinationState,
+    });
   }
 
   if (route.kind === "yard") {
@@ -150,19 +164,19 @@ const resolveOgCard = Effect.fnUntraced(function* (
       .readIndex(deps.snapshots)
       .pipe(Effect.catch(() => Effect.succeed(null)));
 
-    if (index === null) return { kind: "unavailable" };
+    if (index === null) return { kind: "fallback" };
 
     const entry = index.yards[yardPath];
 
     if (!entry) return { kind: "not_found" };
 
-    if (!entry.content) return { kind: "unavailable" };
+    if (!entry.content) return { kind: "fallback" };
 
     const stored = yield* yards
       .readContext(deps.snapshots, entry.content.context)
       .pipe(Effect.catch(() => Effect.succeed(null)));
 
-    if (stored === null) return { kind: "unavailable" };
+    if (stored === null) return { kind: "fallback" };
 
     if (entry.hidden) {
       const now = yield* Clock.currentTimeMillis;
@@ -182,12 +196,13 @@ const resolveOgCard = Effect.fnUntraced(function* (
       },
       deps.assets,
       deps.origin,
+      deps.artCache,
     ).pipe(Effect.catch(() => Effect.succeed(null)));
 
-    return card === null ? { kind: "unavailable" } : { kind: "card", card };
+    return readyOrFallback(card);
   }
 
-  const pages = deps.siteMemory ?? sitePages;
+  const pages = deps.siteMemory ?? sharedSitePages;
 
   const pagePath =
     route.kind === "make"
@@ -198,24 +213,30 @@ const resolveOgCard = Effect.fnUntraced(function* (
     .answer(deps.snapshots, pagePath)
     .pipe(Effect.catch(() => Effect.succeed("unavailable" as const)));
 
-  if (answer === "unavailable") return { kind: "unavailable" };
+  if (answer === "unavailable") return { kind: "fallback" };
 
   if (answer === null || answer.kind !== "page") return { kind: "not_found" };
 
   if (route.kind === "make" && answer.page.kind === "make") {
-    const card = yield* buildMakeOgCard(answer.page.page, deps.assets, deps.origin).pipe(
-      Effect.catch(() => Effect.succeed(null)),
-    );
+    const card = yield* buildMakeOgCard(
+      answer.page.page,
+      deps.assets,
+      deps.origin,
+      deps.artCache,
+    ).pipe(Effect.catch(() => Effect.succeed(null)));
 
-    return card === null ? { kind: "unavailable" } : { kind: "card", card };
+    return readyOrFallback(card);
   }
 
   if (route.kind === "model" && answer.page.kind === "model") {
-    const card = yield* buildModelOgCard(answer.page.page, deps.assets, deps.origin).pipe(
-      Effect.catch(() => Effect.succeed(null)),
-    );
+    const card = yield* buildModelOgCard(
+      answer.page.page,
+      deps.assets,
+      deps.origin,
+      deps.artCache,
+    ).pipe(Effect.catch(() => Effect.succeed(null)));
 
-    return card === null ? { kind: "unavailable" } : { kind: "card", card };
+    return readyOrFallback(card);
   }
 
   return { kind: "not_found" };
@@ -233,6 +254,7 @@ export interface ServeOgImageDeps {
   readonly cache?: EdgeCache | null | undefined;
   readonly yardMemory?: ReturnType<typeof createYardSnapshots> | undefined;
   readonly siteMemory?: ReturnType<typeof createSitePages> | undefined;
+  readonly artCache?: Map<string, Art> | undefined;
 }
 
 /**
@@ -276,11 +298,19 @@ export const serveOgImage = Effect.fnUntraced(function* (deps: ServeOgImageDeps)
     });
   }
 
-  if (resolved.kind === "unavailable") {
+  if (resolved.kind === "redirect") {
     return HttpServerResponse.empty({
-      status: 503,
-      headers: { "cache-control": "private, no-store" },
+      status: 302,
+      headers: {
+        location: resolved.location,
+        "cache-control": "private, no-store",
+      },
     });
+  }
+
+  if (resolved.kind === "fallback") {
+    // Temporary lookup/art failure or unsupported non-Latin glyphs: serve shared card uncached.
+    return yield* fallbackSocialCard(deps.assets, deps.origin, deps.method);
   }
 
   const rendered = yield* deps.ogImage

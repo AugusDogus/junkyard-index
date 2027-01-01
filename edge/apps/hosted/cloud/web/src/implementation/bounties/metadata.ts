@@ -1,5 +1,9 @@
-import { formatUsd } from "@junkyard-index/hosted-cloud-web/bounties";
-import { bountyOgImageUrl, socialCardUrl } from "@junkyard-index/marketing/social-card";
+import { type BountyStatus, formatUsd } from "@junkyard-index/hosted-cloud-web/bounties";
+import {
+  bountyOgImageUrl,
+  formatCityState,
+  socialCardUrl,
+} from "@junkyard-index/marketing/social-card";
 
 const siteOrigin = "https://junkyardindex.com";
 const defaultTitle = "Parts-Puller Bounty Board | Junkyard Index";
@@ -39,6 +43,7 @@ const structuredData = JSON.stringify({
 
 export interface FocusedBountyMetadata {
   readonly id: string;
+  readonly status: BountyStatus;
   readonly partName: string;
   readonly yearMin: number;
   readonly yearMax: number;
@@ -47,19 +52,6 @@ export interface FocusedBountyMetadata {
   readonly bountyCents: number;
   readonly destinationCity: string | null;
   readonly destinationState: string | null;
-}
-
-function formatFocusedLocation(city: string | null, state: string | null): string | null {
-  const cleanCity = city?.trim() ?? "";
-  const cleanState = state?.trim().toUpperCase() ?? "";
-
-  if (cleanCity && cleanState) return `${cleanCity}, ${cleanState}`;
-
-  if (cleanCity) return cleanCity;
-
-  if (cleanState) return cleanState;
-
-  return null;
 }
 
 export function bountiesHead(parameterized: boolean, focusedBounty?: FocusedBountyMetadata | null) {
@@ -80,16 +72,20 @@ export function bountiesHead(parameterized: boolean, focusedBounty?: FocusedBoun
     const vehicle = `${years} ${focusedBounty.make.trim()} ${focusedBounty.model.trim()}`;
     const part = focusedBounty.partName.trim();
 
-    const location = formatFocusedLocation(
-      focusedBounty.destinationCity,
-      focusedBounty.destinationState,
-    );
+    const location = formatCityState(focusedBounty.destinationCity, focusedBounty.destinationState);
 
-    title = `${payout} Bounty: ${part} (${vehicle}) | Junkyard Index`;
-    description = `Earn ${payout} pulling a ${part} for a ${vehicle}${location ? ` (${location})` : ""} on Junkyard Index.`;
     ogUrl = `${canonical}?bounty=${encodeURIComponent(focusedBounty.id)}`;
-    image = bountyOgImageUrl(focusedBounty.id);
-    imageAlt = `${payout} pull bounty for ${part} (${vehicle})`;
+    image = bountyOgImageUrl(focusedBounty.id, focusedBounty);
+
+    if (focusedBounty.status === "open") {
+      title = `${payout} Bounty: ${part} (${vehicle}) | Junkyard Index`;
+      description = `${payout} bounty for a ${part} (${vehicle})${location ? ` in ${location}` : ""} on Junkyard Index.`;
+      imageAlt = `${payout} bounty for ${part} (${vehicle})`;
+    } else {
+      title = `Part request: ${vehicle} ${part} | Junkyard Index`;
+      description = `Part request: ${vehicle} ${part}${location ? ` (${location})` : ""} on Junkyard Index.`;
+      imageAlt = `Part request: ${vehicle} ${part}`;
+    }
   }
 
   return {

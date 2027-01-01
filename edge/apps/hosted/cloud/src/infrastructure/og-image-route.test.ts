@@ -35,7 +35,22 @@ const sharedSocialCardBytes = new Uint8Array(
   readFileSync(path.resolve(import.meta.dir, "../../../../marketing/public/social-card.png")),
 );
 
-function makeAssets() {
+const SAMPLE_BOUNTY: PublicBountyOg = {
+  id: BOUNTY_ID,
+  status: "open",
+  partName: "Tailgate Latch Assembly",
+  yearMin: 2004,
+  yearMax: 2008,
+  make: "Ford",
+  model: "F-150",
+  bountyCents: 15000,
+  destinationCity: "Austin",
+  destinationState: "TX",
+};
+
+function makeAssets(options?: { readonly includeDrawings?: boolean }) {
+  const includeDrawings = options?.includeDrawings ?? true;
+
   return {
     fetch: async (request: Request) => {
       const pathname = new URL(request.url).pathname;
@@ -47,7 +62,7 @@ function makeAssets() {
         });
       }
 
-      if (pathname.startsWith("/build-data/drawings/")) {
+      if (includeDrawings && pathname.startsWith("/build-data/drawings/")) {
         const full = path.join(drawingsDir, path.basename(pathname));
 
         try {
@@ -297,6 +312,8 @@ describe("serveOgImage route", () => {
 
     for (const invalidPath of [
       "/og/v1/bounty/not-a-uuid.png",
+      `/og/v1/bounty/${BOUNTY_ID}.png`,
+      `/og/v1/bounty/${BOUNTY_ID}/badtoken.png`,
       "/og/v1/yard/Texas/bad.png",
       "/og/v1/make/../etc.png",
       "/og/v1/unknown/foo.png",
@@ -324,7 +341,7 @@ describe("serveOgImage route", () => {
     expect(renderCalls).toBe(0);
 
     for (const missingPath of [
-      bountyOgImagePath(MISSING_BOUNTY_ID) ?? "",
+      bountyOgImagePath(MISSING_BOUNTY_ID, SAMPLE_BOUNTY) ?? "",
       yardOgImagePath("texas", "nonexistent-yard") ?? "",
       carMakeOgImagePath("nonexistent-make") ?? "",
       carModelOgImagePath("ford", "nonexistent-model") ?? "",
@@ -364,23 +381,11 @@ describe("serveOgImage route", () => {
         }),
     };
 
-    const sampleBounty: PublicBountyOg = {
-      id: BOUNTY_ID,
-      partName: "Tailgate Latch Assembly",
-      yearMin: 2004,
-      yearMax: 2008,
-      make: "Ford",
-      model: "F-150",
-      bountyCents: 15000,
-      destinationCity: "Austin",
-      destinationState: "TX",
-    };
-
     const account = {
       readPublicBountyOg: (id: string) =>
         Effect.succeed({
           ok: true as const,
-          bounty: id === BOUNTY_ID ? sampleBounty : null,
+          bounty: id === BOUNTY_ID ? SAMPLE_BOUNTY : null,
         }),
     };
 
@@ -390,7 +395,7 @@ describe("serveOgImage route", () => {
 
     const cases = [
       {
-        path: bountyOgImagePath(BOUNTY_ID) ?? "",
+        path: bountyOgImagePath(BOUNTY_ID, SAMPLE_BOUNTY) ?? "",
         expectedCache: "public, max-age=3600, s-maxage=3600",
       },
       {
@@ -511,5 +516,141 @@ describe("serveOgImage route", () => {
     expect(web.headers.get("content-type")).toBe("image/png");
     expect(web.headers.get("cache-control")).toBe("private, no-store");
     expect(new Uint8Array(await web.arrayBuffer())).toEqual(sharedSocialCardBytes);
+  });
+
+  test("redirects stale bounty tokens to current canonical path without rendering or caching", async () => {
+    let renderCalls = 0;
+    const { cache, entries } = makeMemoryEdgeCache();
+
+    const ogImage: OgImageRenderer = {
+      renderCard: (card) =>
+        Effect.promise(async () => {
+          renderCalls += 1;
+
+          return renderOgCardToPng(card);
+        }),
+    };
+
+    const stalePath = `/og/v1/bounty/${BOUNTY_ID}/000000000000.png`;
+    const canonicalPath = bountyOgImagePath(BOUNTY_ID, SAMPLE_BOUNTY) ?? "";
+
+    const res = await Effect.runPromise(
+      serveOgImage({
+        account: {
+          readPublicBountyOg: () => Effect.succeed({ ok: true as const, bounty: SAMPLE_BOUNTY }),
+        },
+        ogImage,
+        snapshots: makeSnapshotFixture(),
+        assets: makeAssets(),
+        origin: ORIGIN,
+        path: stalePath,
+        method: "GET",
+        production: true,
+        cache,
+        yardMemory: createYardSnapshots(),
+        siteMemory: createSitePages(),
+      }),
+    );
+
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe(canonicalPath);
+    expect(res.headers["cache-control"]).toBe("private, no-store");
+    expect(renderCalls).toBe(0);
+    expect(entries.size).toBe(0);
+  });
+
+  test("falls back uncached on unsupported non-Latin glyphs, missing car art, or temporary lookup failures", async () => {
+    let renderCalls = 0;
+    const { cache, entries } = makeMemoryEdgeCache();
+
+    const ogImage: OgImageRenderer = {
+      renderCard: (card) =>
+        Effect.promise(async () => {
+          renderCalls += 1;
+
+          return renderOgCardToPng(card);
+        }),
+    };
+
+    const cjkBounty: PublicBountyOg = {
+      ...SAMPLE_BOUNTY,
+      partName: "東京ヘッドライト",
+    };
+
+    // 1. Unsupported glyphs fall back to shared social card uncached without invoking resvg.
+    const cjkRes = await Effect.runPromise(
+      serveOgImage({
+        account: {
+          readPublicBountyOg: () => Effect.succeed({ ok: true as const, bounty: cjkBounty }),
+        },
+        ogImage,
+        snapshots: makeSnapshotFixture(),
+        assets: makeAssets(),
+        origin: ORIGIN,
+        path: bountyOgImagePath(BOUNTY_ID, cjkBounty) ?? "",
+        method: "GET",
+        production: true,
+        cache,
+        yardMemory: createYardSnapshots(),
+        siteMemory: createSitePages(),
+      }),
+    );
+
+    const cjkWeb = HttpServerResponse.toWeb(cjkRes);
+    expect(cjkWeb.status).toBe(200);
+    expect(cjkWeb.headers.get("cache-control")).toBe("private, no-store");
+    expect(new Uint8Array(await cjkWeb.arrayBuffer())).toEqual(sharedSocialCardBytes);
+
+    // 2. Missing car drawing assets fall back uncached instead of caching an empty yard.
+    const missingArtRes = await Effect.runPromise(
+      serveOgImage({
+        account: {
+          readPublicBountyOg: () => Effect.succeed({ ok: true as const, bounty: null }),
+        },
+        ogImage,
+        snapshots: makeSnapshotFixture(),
+        assets: makeAssets({ includeDrawings: false }),
+        origin: ORIGIN,
+        path: carMakeOgImagePath("ford") ?? "",
+        method: "GET",
+        production: true,
+        cache,
+        yardMemory: createYardSnapshots(),
+        siteMemory: createSitePages(),
+        artCache: new Map(),
+      }),
+    );
+
+    const missingArtWeb = HttpServerResponse.toWeb(missingArtRes);
+    expect(missingArtWeb.status).toBe(200);
+    expect(missingArtWeb.headers.get("cache-control")).toBe("private, no-store");
+    expect(new Uint8Array(await missingArtWeb.arrayBuffer())).toEqual(sharedSocialCardBytes);
+
+    // 3. Temporary DB lookup 503 falls back uncached instead of returning an empty 503.
+    const dbDownRes = await Effect.runPromise(
+      serveOgImage({
+        account: {
+          readPublicBountyOg: () => Effect.succeed({ ok: false as const, status: 503 as const }),
+        },
+        ogImage,
+        snapshots: makeSnapshotFixture(),
+        assets: makeAssets(),
+        origin: ORIGIN,
+        path: bountyOgImagePath(BOUNTY_ID, SAMPLE_BOUNTY) ?? "",
+        method: "GET",
+        production: true,
+        cache,
+        yardMemory: createYardSnapshots(),
+        siteMemory: createSitePages(),
+      }),
+    );
+
+    const dbDownWeb = HttpServerResponse.toWeb(dbDownRes);
+    expect(dbDownWeb.status).toBe(200);
+    expect(dbDownWeb.headers.get("cache-control")).toBe("private, no-store");
+    expect(new Uint8Array(await dbDownWeb.arrayBuffer())).toEqual(sharedSocialCardBytes);
+
+    expect(renderCalls).toBe(0);
+    expect(entries.size).toBe(0);
   });
 });

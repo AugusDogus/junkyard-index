@@ -1,4 +1,5 @@
 import { formatUsd } from "@junkyard-index/hosted-cloud-web/bounties";
+import { formatCityState } from "@junkyard-index/marketing/social-card";
 
 export const OG_WIDTH = 1200;
 export const OG_HEIGHT = 630;
@@ -54,11 +55,72 @@ export type OgCard =
       readonly tile: OgCarTile;
     };
 
+const LONE_SURROGATES_RE =
+  /(?:[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF])/g;
+
+const UNSAFE_UNICODE_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFFFE\uFFFF]/gu;
 const CONTROL_CHARS_RE = /\p{Cc}/gu;
 const WHITESPACE_RE = /\s+/gu;
 
+/** Extra non-Latin-1 code points present in the embedded Geist 500/700 Latin subset. */
+const GEIST_EXTRA_CODE_POINTS = new Set([
+  0x0102, 0x0131, 0x0152, 0x0153, 0x02bc, 0x02c6, 0x02da, 0x02dc, 0x0300, 0x0301, 0x0303, 0x0304,
+  0x0308, 0x0309, 0x0323, 0x2013, 0x2014, 0x2018, 0x2019, 0x201a, 0x201c, 0x201d, 0x201e, 0x2022,
+  0x2026, 0x2032, 0x2033, 0x2039, 0x203a, 0x2044, 0x20ac, 0x2122, 0x2191, 0x2193, 0x2212,
+]);
+
+function isSupportedGeistCodePoint(codePoint: number): boolean {
+  return (
+    (codePoint >= 0x0020 && codePoint <= 0x007e) ||
+    (codePoint >= 0x00a0 && codePoint <= 0x00ac) ||
+    (codePoint >= 0x00ae && codePoint <= 0x00ff) ||
+    GEIST_EXTRA_CODE_POINTS.has(codePoint)
+  );
+}
+
 export function sanitizeOgText(raw: string): string {
-  return raw.replace(CONTROL_CHARS_RE, " ").replace(WHITESPACE_RE, " ").trim();
+  return raw
+    .replace(LONE_SURROGATES_RE, "")
+    .replace(UNSAFE_UNICODE_RE, "")
+    .replace(CONTROL_CHARS_RE, " ")
+    .replace(WHITESPACE_RE, " ")
+    .trim()
+    .normalize("NFC");
+}
+
+export function hasSupportedOgGlyphs(raw: string): boolean {
+  const clean = sanitizeOgText(raw);
+
+  for (const ch of clean) {
+    const codePoint = ch.codePointAt(0);
+
+    if (codePoint === undefined || !isSupportedGeistCodePoint(codePoint)) return false;
+  }
+
+  return true;
+}
+
+export function cardHasSupportedGlyphs(card: OgCard): boolean {
+  switch (card.kind) {
+    case "bounty":
+      return (
+        hasSupportedOgGlyphs(card.partName) &&
+        hasSupportedOgGlyphs(card.make) &&
+        hasSupportedOgGlyphs(card.model) &&
+        (card.city === null || hasSupportedOgGlyphs(card.city)) &&
+        (card.state === null || hasSupportedOgGlyphs(card.state))
+      );
+    case "yard":
+      return (
+        hasSupportedOgGlyphs(card.name) &&
+        hasSupportedOgGlyphs(card.city) &&
+        hasSupportedOgGlyphs(card.state)
+      );
+    case "make":
+      return hasSupportedOgGlyphs(card.name);
+    case "model":
+      return hasSupportedOgGlyphs(card.title);
+  }
 }
 
 export function escapeXml(raw: string): string {
@@ -70,21 +132,25 @@ export function escapeXml(raw: string): string {
     .replaceAll("'", "&apos;");
 }
 
-/** Approximate glyph width in em units for Geist Bold / Medium Latin text. */
+/** Approximate glyph width in em units measured against Geist 500/700 Latin metrics. */
 function charWidthEm(ch: string): number {
-  if (ch === " ") return 0.28;
+  if (ch === " ") return 0.26;
 
-  if ("ilI1|!.,:;'\"".includes(ch)) return 0.3;
+  if ("ilI|!.,:;'\"".includes(ch)) return 0.31;
 
-  if ("fjrt()-/[]".includes(ch)) return 0.38;
+  if (ch === "1") return 0.46;
 
-  if ("MW@%".includes(ch)) return 0.88;
+  if (ch >= "0" && ch <= "9") return 0.68;
 
-  if ("mwGHOQDU".includes(ch)) return 0.74;
+  if ("fjrt()-/[]".includes(ch)) return 0.44;
 
-  if (ch >= "A" && ch <= "Z") return 0.66;
+  if ("MWm@%".includes(ch)) return 0.96;
 
-  return 0.56;
+  if ("wGHOQDNUV$&".includes(ch)) return 0.78;
+
+  if (ch >= "A" && ch <= "Z") return 0.69;
+
+  return 0.6;
 }
 
 function measureWidthPx(
@@ -124,7 +190,7 @@ function truncateLine(text: string, maxWidthPx: number, fontSize: number, bold =
     used += w;
   }
 
-  return out.trimEnd() + ellipsis;
+  return out.replace(/[\s,]+$/u, "") + ellipsis;
 }
 
 export function wrapLines(
@@ -440,23 +506,36 @@ function formatYearRange(yearMin: number, yearMax: number): string {
   return yearMin === yearMax ? String(yearMin) : `${yearMin}-${yearMax}`;
 }
 
-function formatLocation(city: string | null, state: string | null): string | null {
+function formatClampedLocation(
+  city: string | null,
+  state: string | null,
+  maxWidthPx: number,
+  fontSize: number,
+): string | null {
   const cleanCity = city ? sanitizeOgText(city) : "";
   const cleanState = state ? sanitizeOgText(state).toUpperCase() : "";
+  const full = formatCityState(cleanCity || null, cleanState || null);
 
-  if (cleanCity && cleanState) return `${cleanCity}, ${cleanState}`;
+  if (!full) return null;
 
-  if (cleanCity) return cleanCity;
+  if (measureWidthPx(full, fontSize, { bold: false }) <= maxWidthPx) return full;
 
-  if (cleanState) return cleanState;
+  if (cleanCity && cleanState) {
+    const suffix = `, ${cleanState}`;
+    const cityBudget = maxWidthPx - measureWidthPx(suffix, fontSize, { bold: false });
 
-  return null;
+    if (cityBudget > measureWidthPx("...", fontSize, { bold: false })) {
+      return `${truncateLine(cleanCity, cityBudget, fontSize, false)}${suffix}`;
+    }
+  }
+
+  return truncateLine(full, maxWidthPx, fontSize, false);
 }
 
 function renderBountyCard(card: Extract<OgCard, { readonly kind: "bounty" }>): string {
   const payoutText = formatUsd(card.bountyCents);
   const vehicleRaw = `${formatYearRange(card.yearMin, card.yearMax)} ${sanitizeOgText(card.make)} ${sanitizeOgText(card.model)}`;
-  const location = formatLocation(card.city, card.state);
+  const locationText = formatClampedLocation(card.city, card.state, 286, 28);
 
   const partClean = sanitizeOgText(card.partName);
   const fontSize = partClean.length <= 24 ? 70 : partClean.length <= 54 ? 58 : 48;
@@ -486,13 +565,12 @@ function renderBountyCard(card: Extract<OgCard, { readonly kind: "bounty" }>): s
     .join("");
 
   const dividerX = 684;
-  const vehicleMaxWidth = location ? 616 : 980;
+  const vehicleMaxWidth = locationText ? 616 : 980;
   const vehicleText = truncateLine(vehicleRaw, vehicleMaxWidth, 30, true);
-  const locationText = location ? truncateLine(location, 286, 28, false) : null;
 
   const bottomBar =
     `<g transform="translate(64 460)">` +
-    `<clipPath id="og-bounty-vehicle"><rect x="24" y="0" width="${location ? dividerX - 40 : 1024}" height="114"/></clipPath>` +
+    `<clipPath id="og-bounty-vehicle"><rect x="24" y="0" width="${locationText ? dividerX - 40 : 1024}" height="114"/></clipPath>` +
     `<clipPath id="og-bounty-location"><rect x="${dividerX + 24}" y="0" width="${1072 - dividerX - 48}" height="114"/></clipPath>` +
     `<rect width="1072" height="114" rx="18" fill="#141417" stroke="#27272a" stroke-width="1.5"/>` +
     `<g clip-path="url(#og-bounty-vehicle)">` +
@@ -530,7 +608,7 @@ function renderYardCard(card: Extract<OgCard, { readonly kind: "yard" }>): strin
   const lines = wrapLines(nameClean, 1060, fontSize, 2, true);
   const startY = lines.length === 1 ? 236 : 212;
   const locationY = startY + (lines.length - 1) * lineHeight + 56;
-  const location = formatLocation(card.city, card.state) ?? "";
+  const location = formatClampedLocation(card.city, card.state, 980, 34) ?? "";
 
   const pill =
     `<g transform="translate(928 54)">` +
@@ -550,7 +628,7 @@ function renderYardCard(card: Extract<OgCard, { readonly kind: "yard" }>): strin
       `<path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/>` +
       `<circle cx="12" cy="10" r="3"/>` +
       `</g>` +
-      `<text x="104" y="${locationY}" font-family="Geist" font-size="34" font-weight="500" fill="#a1a1aa" letter-spacing="-0.4">${escapeXml(truncateLine(location, 980, 34))}</text>`
+      `<text x="104" y="${locationY}" font-family="Geist" font-size="34" font-weight="500" fill="#a1a1aa" letter-spacing="-0.4">${escapeXml(location)}</text>`
     : "";
 
   const backdrop = renderSceneBackdrop(
@@ -663,7 +741,7 @@ function renderMakeCard(card: Extract<OgCard, { readonly kind: "make" }>): strin
           viewHeight: 200,
           carCenterX: 200,
           carGroundY: 168,
-          carScale: 0.78,
+          carScale: 0.68,
         }),
       )
       .join("");

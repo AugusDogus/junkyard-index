@@ -15,7 +15,8 @@ class SitePageFailed extends Schema.TaggedError<SitePageFailed>()("SitePageFaile
   message: Schema.String,
 }) {}
 
-const site = createSitePages();
+export const sharedSitePages = createSitePages();
+const site = sharedSitePages;
 const copies = documentCache("site-pages", "text/html; charset=utf-8");
 
 type Assets = Parameters<typeof readPageArt>[0];

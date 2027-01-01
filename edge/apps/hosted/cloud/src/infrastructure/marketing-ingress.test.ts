@@ -76,7 +76,7 @@ test("owner and service routes stay private", () => {
     "/og/v1/make/ford.png",
     "/og/v1/model/ford/f-150.png",
     "/og/v1/yard/texas/pick-n-pull-austin.png",
-    "/og/v1/bounty/550e8400-e29b-41d4-a716-446655440000.png",
+    "/og/v1/bounty/550e8400-e29b-41d4-a716-446655440000/0123456789ab.png",
     "/junkyards/ohio/dayton",
     "/pricing",
   ])
