@@ -546,4 +546,270 @@ describe("OG SVG card builder and resvg PNG renderer", () => {
     expect(missingArtCard.baseDefs).toBeUndefined();
     assertValid1200x630Png(await renderOgCardToPng(missingArtCard));
   });
+
+  test("keeps bounty cards text-only when bounty years do not overlap any indexed drawing", async () => {
+    for (const outOfRange of [
+      { make: "Ford", model: "Mustang", yearMin: 1967, yearMax: 1967 },
+      { make: "Ford", model: "F-150", yearMin: 1985, yearMax: 1985 },
+      { make: "Honda", model: "Civic", yearMin: 2018, yearMax: 2018 },
+    ]) {
+      const card = await Effect.runPromise(
+        buildBountyOgCard(
+          {
+            partName: "Front Bumper Cover",
+            ...outOfRange,
+            bountyCents: 15000,
+            city: "Austin",
+            state: "TX",
+          },
+          drawingAssets,
+          ORIGIN,
+          new Map(),
+        ),
+      );
+
+      expect(card.tile).toBeUndefined();
+      expect(card.baseDefs).toBeUndefined();
+
+      const svg = buildOgSvg(card);
+      expect(svg).not.toContain('id="og-tile-clip-0"');
+      expect(svg).not.toContain('class="si-tire"');
+      assertValid1200x630Png(await renderOgCardToPng(card));
+    }
+  });
+
+  test("does not fall back to generic base body shapes on bounty cards when make drawing file is 404 or missing the drawing", async () => {
+    const missingFordOnlyAssets = {
+      fetch: async (request: Request) => {
+        const pathname = new URL(request.url).pathname;
+
+        if (pathname === "/build-data/drawings/ford.json") {
+          return new Response(null, { status: 404 });
+        }
+
+        return drawingAssets.fetch(request);
+      },
+    };
+
+    const missingFordCard = await Effect.runPromise(
+      buildBountyOgCard(
+        {
+          partName: "Tailgate Latch Assembly",
+          yearMin: 2004,
+          yearMax: 2008,
+          make: "Ford",
+          model: "F-150",
+          bountyCents: 15000,
+          city: "Austin",
+          state: "TX",
+        },
+        missingFordOnlyAssets,
+        ORIGIN,
+        new Map(),
+      ),
+    );
+
+    expect(missingFordCard.tile).toBeUndefined();
+    expect(missingFordCard.baseDefs).toBeUndefined();
+
+    const missingFordSvg = buildOgSvg(missingFordCard);
+    expect(missingFordSvg).not.toContain('id="og-tile-clip-0"');
+    expect(missingFordSvg).not.toContain('class="si-tire"');
+    expect(missingFordSvg).not.toContain('id="si-pickup"');
+    assertValid1200x630Png(await renderOgCardToPng(missingFordCard));
+
+    const emptyFordFileAssets = {
+      fetch: async (request: Request) => {
+        const pathname = new URL(request.url).pathname;
+
+        if (pathname === "/build-data/drawings/ford.json") {
+          return new Response("{}", {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+
+        return drawingAssets.fetch(request);
+      },
+    };
+
+    const emptyFordCard = await Effect.runPromise(
+      buildBountyOgCard(
+        {
+          partName: "Tailgate Latch Assembly",
+          yearMin: 2004,
+          yearMax: 2008,
+          make: "Ford",
+          model: "F-150",
+          bountyCents: 15000,
+          city: "Austin",
+          state: "TX",
+        },
+        emptyFordFileAssets,
+        ORIGIN,
+        new Map(),
+      ),
+    );
+
+    expect(emptyFordCard.tile).toBeUndefined();
+    expect(emptyFordCard.baseDefs).toBeUndefined();
+  });
+
+  test("breaks bounty drawing body ties in favor of the model page primary body type", async () => {
+    const civicModelCard = await Effect.runPromise(
+      buildModelOgCard(
+        {
+          make: { name: "Honda", slug: "honda" },
+          model: {
+            name: "Civic",
+            slug: "civic",
+            title: "Honda Civic",
+            count: 200,
+            minYear: 2001,
+            maxYear: 2005,
+            indexable: true,
+          },
+          yards: [],
+          arrivals: [],
+          siblings: [],
+          bodyTypes: { sample: "sedan" },
+        },
+        drawingAssets,
+        ORIGIN,
+        new Map(),
+      ),
+    );
+
+    if (!civicModelCard) throw new Error("Expected civicModelCard");
+
+    const civicBountyCard = await Effect.runPromise(
+      buildBountyOgCard(
+        {
+          partName: "Driver Side Mirror",
+          yearMin: 2001,
+          yearMax: 2005,
+          make: "Honda",
+          model: "Civic",
+          bountyCents: 9500,
+          city: "Austin",
+          state: "TX",
+        },
+        drawingAssets,
+        ORIGIN,
+        new Map(),
+      ),
+    );
+
+    expect(civicBountyCard.tile?.carMarkup).toBe(civicModelCard.tile.carMarkup);
+    expect(civicBountyCard.tile?.carMarkup).toContain('id="si-honda_civic-2001"');
+    expect(civicBountyCard.tile?.carMarkup).not.toContain("civic-coupe-2001");
+
+    const f150CrewModelCard = await Effect.runPromise(
+      buildModelOgCard(
+        {
+          make: { name: "Ford", slug: "ford" },
+          model: {
+            name: "F-150",
+            slug: "f-150",
+            title: "Ford F-150",
+            count: 300,
+            minYear: 2009,
+            maxYear: 2014,
+            indexable: true,
+          },
+          yards: [],
+          arrivals: [],
+          siblings: [],
+          bodyTypes: { sample: "crew" },
+        },
+        drawingAssets,
+        ORIGIN,
+        new Map(),
+      ),
+    );
+
+    if (!f150CrewModelCard) throw new Error("Expected f150CrewModelCard");
+
+    const f150CrewBountyCard = await Effect.runPromise(
+      buildBountyOgCard(
+        {
+          partName: "Tailgate Handle",
+          yearMin: 2009,
+          yearMax: 2014,
+          make: "Ford",
+          model: "F-150",
+          bountyCents: 12000,
+          city: "Austin",
+          state: "TX",
+        },
+        drawingAssets,
+        ORIGIN,
+        new Map(),
+      ),
+    );
+
+    expect(f150CrewBountyCard.tile?.carMarkup).toBe(f150CrewModelCard.tile.carMarkup);
+    expect(f150CrewBountyCard.tile?.carMarkup).toContain('id="si-ford_f150-2009"');
+    expect(f150CrewBountyCard.tile?.carMarkup).not.toContain("f150-standard-2009");
+
+    const cavalierBountyCard = await Effect.runPromise(
+      buildBountyOgCard(
+        {
+          partName: "Alternator Bracket",
+          yearMin: 1995,
+          yearMax: 2005,
+          make: "Chevrolet",
+          model: "Cavalier",
+          bountyCents: 7500,
+          city: "Austin",
+          state: "TX",
+        },
+        drawingAssets,
+        ORIGIN,
+        new Map(),
+      ),
+    );
+
+    expect(cavalierBountyCard.tile?.carMarkup).toContain('id="si-chevrolet_cavalier-1995"');
+
+    const cobaltBountyCard = await Effect.runPromise(
+      buildBountyOgCard(
+        {
+          partName: "Front Grille",
+          yearMin: 2005,
+          yearMax: 2010,
+          make: "Chevrolet",
+          model: "Cobalt",
+          bountyCents: 7500,
+          city: "Austin",
+          state: "TX",
+        },
+        drawingAssets,
+        ORIGIN,
+        new Map(),
+      ),
+    );
+
+    expect(cobaltBountyCard.tile?.carMarkup).toContain('id="si-chevrolet_cobalt-2005"');
+
+    const ramBountyCard = await Effect.runPromise(
+      buildBountyOgCard(
+        {
+          partName: "Rear Bumper",
+          yearMin: 2009,
+          yearMax: 2018,
+          make: "Ram",
+          model: "1500",
+          bountyCents: 18000,
+          city: "Austin",
+          state: "TX",
+        },
+        drawingAssets,
+        ORIGIN,
+        new Map(),
+      ),
+    );
+
+    expect(ramBountyCard.tile?.carMarkup).toContain('id="si-dodge_ram-2009"');
+  });
 });

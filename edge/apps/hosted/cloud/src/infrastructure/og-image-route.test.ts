@@ -842,5 +842,48 @@ describe("serveOgImage route", () => {
 
     expect(missingArtCard.tile).toBeUndefined();
     expect(buildOgSvg(missingArtCard)).not.toContain('id="og-tile-clip-0"');
+
+    // 5. Missing make drawing file (while base.json IS present) stays text-only with no generic body fallback.
+    const missingFordOnlyAssets = {
+      fetch: async (request: Request) => {
+        if (new URL(request.url).pathname === "/build-data/drawings/ford.json") {
+          return new Response(null, { status: 404 });
+        }
+
+        return assets.fetch(request);
+      },
+    };
+
+    const missingFordRes = await Effect.runPromise(
+      serveOgImage({
+        account: {
+          readPublicBountyOg: () => Effect.succeed({ ok: true as const, bounty: SAMPLE_BOUNTY }),
+        },
+        ogImage,
+        snapshots,
+        assets: missingFordOnlyAssets,
+        origin: ORIGIN,
+        path: bountyOgImagePath(BOUNTY_ID, SAMPLE_BOUNTY) ?? "",
+        method: "GET",
+        production: true,
+        cache: null,
+        artCache: new Map(),
+      }),
+    );
+
+    const missingFordWeb = HttpServerResponse.toWeb(missingFordRes);
+    expect(missingFordWeb.status).toBe(200);
+    expect(missingFordWeb.headers.get("content-type")).toBe("image/png");
+    expect(new Uint8Array(await missingFordWeb.arrayBuffer())).not.toEqual(sharedSocialCardBytes);
+
+    const missingFordCard = renderedCards[4];
+
+    if (!missingFordCard || missingFordCard.kind !== "bounty") {
+      throw new Error("Expected missing-make-file bounty card");
+    }
+
+    expect(missingFordCard.tile).toBeUndefined();
+    expect(buildOgSvg(missingFordCard)).not.toContain('id="og-tile-clip-0"');
+    expect(buildOgSvg(missingFordCard)).not.toContain('class="si-tire"');
   });
 });

@@ -116,6 +116,22 @@ const HERO_PAINTS: readonly { readonly hex: string; readonly dark: boolean }[] =
   { hex: "#cba962", dark: false },
 ];
 
+const BOUNTY_BODY_TIE_RANK: Readonly<Record<BodyType, number>> = {
+  sedan: 13,
+  crew: 12,
+  suv: 11,
+  minivan: 10,
+  hatchback: 9,
+  wagon: 8,
+  pickup: 7,
+  coupe: 6,
+  van: 5,
+  convertible: 4,
+  box: 3,
+  semi: 2,
+  motorcycle: 1,
+};
+
 type IndexMakeEntry = Readonly<
   Record<
     string,
@@ -170,6 +186,8 @@ function pickIndexedModelDrawing(input: {
   readonly yearMin: number;
   readonly yearMax: number;
   readonly preferredBody?: BodyType | null | undefined;
+  readonly requireYearOverlap?: boolean | undefined;
+  readonly preferPrimaryBody?: boolean | undefined;
 }): NeededDrawing | null {
   const makeKey = normalizeMakeKey(input.make);
   const modelLower = input.model.trim().toLowerCase();
@@ -189,8 +207,15 @@ function pickIndexedModelDrawing(input: {
 
     const overlaps = input.yearMin <= last && input.yearMax >= first;
 
+    if (input.requireYearOverlap && !overlaps) continue;
+
+    const bodyTieBonus = input.preferPrimaryBody ? BOUNTY_BODY_TIE_RANK[body] / 1_000_000 : 0;
+
     const score =
-      (overlaps ? 100 : 0) + (preferredBody === body ? 20 : 0) + Math.min(last, 2026) / 1000;
+      (overlaps ? 100 : 0) +
+      (preferredBody === body ? 20 : 0) +
+      Math.min(last, 2026) / 1000 +
+      bodyTieBonus;
 
     if (best === null || score > best.score) {
       best = {
@@ -278,18 +303,25 @@ function pickMakeDrawings(page: MakePage): readonly NeededDrawing[] {
 function resolveCarMarkup(
   art: Readonly<Record<string, string>>,
   needed: NeededDrawing,
+  options?: { readonly allowBodyFallback?: boolean | undefined },
 ): string | null {
+  const allowBodyFallback = options?.allowBodyFallback ?? true;
+
+  if (!allowBodyFallback && !needed.drawing.includes("_")) return null;
+
   const fallbackKey = needed.body ?? "covered";
   const primary = art[needed.drawing]?.trim() ?? "";
+  const isBodyShim = primary.includes(`<use href="#si-${fallbackKey}"/>`);
+
+  if (primary && !isBodyShim) return primary;
+
+  if (!allowBodyFallback) return null;
 
   // pageArt emits a <use href="#si-<body>"/> shim when a model file lacks the drawing;
   // in standalone OG SVGs we must inline concrete geometry rather than an unresolved <use>.
-  const concrete =
-    primary && !primary.includes(`<use href="#si-${fallbackKey}"/>`)
-      ? primary
-      : (art[fallbackKey]?.trim() ?? "");
+  const fallback = art[fallbackKey]?.trim() ?? "";
 
-  return concrete.length > 0 ? concrete : null;
+  return fallback.length > 0 ? fallback : null;
 }
 
 function buildTileFromStyle(style: TileStyle, carMarkup: string): OgCarTile {
@@ -331,6 +363,8 @@ export const buildBountyOgCard = Effect.fnUntraced(function* (
     model: bounty.model,
     yearMin: bounty.yearMin,
     yearMax: bounty.yearMax,
+    requireYearOverlap: true,
+    preferPrimaryBody: true,
   });
 
   if (needed === null) return baseCard;
@@ -340,7 +374,7 @@ export const buildBountyOgCard = Effect.fnUntraced(function* (
   );
 
   const baseDefs = art["base"]?.trim() ?? "";
-  const carMarkup = resolveCarMarkup(art, needed);
+  const carMarkup = resolveCarMarkup(art, needed, { allowBodyFallback: false });
 
   if (!baseDefs || !carMarkup) return baseCard;
 
