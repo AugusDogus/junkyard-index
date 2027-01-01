@@ -140,7 +140,7 @@ function manualSearchExplanation(source: IngestionSource): string {
     case "upickitaz":
       return "Select the make and model, then match the year, yard row and date set.";
     case "alsauto":
-      return "Search the parts inventory by VIN or lot number, then confirm availability with Al's Auto Salvage.";
+      return "Match the lot number in the parts inventory, then confirm availability with Al's Auto Salvage.";
     case "chasencars":
       return "Search the yard inventory by VIN or stock number, then match the year, make, model and yard row.";
     case "bigd":
