@@ -1,23 +1,29 @@
 import { expect, test } from "bun:test";
-import { browserUseBackup } from "./backup-yard-browser";
+import { backupBrowserUsd, tinyfishBackup } from "./backup-yard-browser";
 
 const CDP = "wss://session-secret.test/abc";
-const CREATED = { id: "s1", cdpUrl: CDP };
+const CREATED = { session_id: "session-secret/1", cdp_url: CDP };
 
-/** Browser Use, answering creates and stops in turn. */
-function service(create: () => Response, stops: number[] = [200]) {
-  const calls: { method: string; url: string; body: unknown }[] = [];
+/** TinyFish, answering creates and stops in turn. */
+function service(create: () => Response, stops: number[] = [204]) {
+  const calls: {
+    method: string;
+    url: string;
+    headers: unknown;
+    body: unknown;
+  }[] = [];
   return {
     calls,
     fetch: async (url: string, init: RequestInit) => {
       calls.push({
         method: String(init.method),
         url,
-        body: JSON.parse(String(init.body)),
+        headers: init.headers,
+        body: typeof init.body === "string" ? JSON.parse(init.body) : null,
       });
       return init.method === "POST"
         ? create()
-        : new Response("{}", { status: stops.shift() ?? 200 });
+        : new Response(null, { status: stops.shift() ?? 204 });
     },
   };
 }
@@ -34,7 +40,7 @@ const failure = async (work: Promise<unknown>) => {
 test("it asks for a browser with the service's own identity, which can be stopped before connecting", async () => {
   const { fetch, calls } = service(() => Response.json(CREATED));
   let connects = 0;
-  const browser = await browserUseBackup("key-1", {
+  const browser = await tinyfishBackup("key-1", {
     fetch,
     connect: async () => {
       connects++;
@@ -43,15 +49,31 @@ test("it asks for a browser with the service's own identity, which can be stoppe
   })();
   expect(await browser.remove()).toBe(true);
   expect(connects).toBe(0);
-  expect(calls.map(({ method, body }) => [method, body])).toEqual([
-    ["POST", { timeout: 20 }],
-    ["PATCH", { action: "stop" }],
+  expect(calls).toEqual([
+    {
+      method: "POST",
+      url: "https://api.browser.tinyfish.ai",
+      headers: { "X-API-Key": "key-1", "Content-Type": "application/json" },
+      body: { timeout_seconds: 300 },
+    },
+    {
+      method: "DELETE",
+      url: "https://api.browser.tinyfish.ai/session-secret%2F1",
+      headers: { "X-API-Key": "key-1" },
+      body: null,
+    },
   ]);
+});
+
+test("a browser costs $0.002 a minute", () => {
+  expect(backupBrowserUsd({ ms: 0 })).toBe(0);
+  expect(backupBrowserUsd({ ms: 90_000 })).toBeCloseTo(0.003, 10);
+  expect(backupBrowserUsd({ ms: 15 * 60_000 })).toBeCloseTo(0.03, 10);
 });
 
 test("a stop is sent at once, even when closing the browser never ends", async () => {
   const { fetch, calls } = service(() => Response.json(CREATED));
-  const browser = await browserUseBackup("key-1", {
+  const browser = await tinyfishBackup("key-1", {
     fetch,
     connect: async () => ({
       page: Object.create(null),
@@ -60,18 +82,22 @@ test("a stop is sent at once, even when closing the browser never ends", async (
   })();
   expect(await browser.run("return 1 + 1;", 5)).toBe(2);
   expect(await browser.remove()).toBe(true);
-  expect(calls.at(-1)?.method).toBe("PATCH");
+  expect(calls.at(-1)?.method).toBe("DELETE");
 });
 
-test("a refused stop is sent once more, then reported", async () => {
-  for (const [stops, stopped] of [
-    [[503, 200], true],
-    [[503, 503], false],
+test("a refused stop is sent once more, then reported, and a browser already gone counts as stopped", async () => {
+  for (const [stops, stopped, sent] of [
+    [[204], true, 1],
+    [[404], true, 1],
+    [[503, 204], true, 2],
+    [[503, 503], false, 2],
   ] as const) {
     const { fetch, calls } = service(() => Response.json(CREATED), [...stops]);
-    const browser = await browserUseBackup("key-1", { fetch })();
+    const browser = await tinyfishBackup("key-1", { fetch })();
     expect(await browser.remove()).toBe(stopped);
-    expect(calls.filter(({ method }) => method === "PATCH")).toHaveLength(2);
+    expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(
+      sent,
+    );
   }
 });
 
@@ -80,7 +106,9 @@ test("a create says whether a browser may be running, and never names the sessio
     [() => new Response("key-1 has no credit", { status: 402 }), false],
     [() => new Response(CDP, { status: 503 }), true],
     [() => new Response(CDP), true],
-    [() => Response.json({ cdpUrl: CDP }), true],
+    [() => Response.json({ cdp_url: CDP }), true],
+    [() => Response.json({ session_id: "", cdp_url: CDP }), true],
+    [() => Response.json({ session_id: "session-secret", cdp_url: "" }), true],
     [
       () => {
         throw new Error(CDP);
@@ -90,7 +118,7 @@ test("a create says whether a browser may be running, and never names the sessio
   ];
   for (const [create, mayBeRunning] of cases) {
     const { fetch } = service(create);
-    const cause = await failure(browserUseBackup("key-1", { fetch })());
+    const cause = await failure(tinyfishBackup("key-1", { fetch })());
     expect(cause).toHaveProperty("mayBeRunning", mayBeRunning);
   }
 });
@@ -98,7 +126,7 @@ test("a create says whether a browser may be running, and never names the sessio
 test("only an account without credit makes the service unavailable", async () => {
   for (const status of [400, 402, 429, 503]) {
     const { fetch, calls } = service(() => new Response(null, { status }));
-    const cause = await failure(browserUseBackup("key-1", { fetch })());
+    const cause = await failure(tinyfishBackup("key-1", { fetch })());
     expect(cause).toHaveProperty("unavailable", status === 402);
     expect(calls).toHaveLength(1);
   }
@@ -106,14 +134,14 @@ test("only an account without credit makes the service unavailable", async () =>
 
 test("a failed connection does not name the session, and a silent page times out", async () => {
   const { fetch } = service(() => Response.json(CREATED));
-  const lost = await browserUseBackup("key-1", {
+  const lost = await tinyfishBackup("key-1", {
     fetch,
     connect: async (url) => {
       throw new Error(`could not reach ${url}`);
     },
   })();
   await failure(lost.run("return 1;", 5));
-  const silent = await browserUseBackup("key-1", {
+  const silent = await tinyfishBackup("key-1", {
     fetch,
     connect: async () => ({
       page: Object.create(null),

@@ -54,34 +54,42 @@ Reads the eight URG yards that sit behind a Cloudflare check (tenants with
 ## The backup browser
 
 A yard whose check does not clear in Kernel is read through
-[Browser Use](https://browser-use.com) for the rest of that UTC day
+[TinyFish](https://tinyfish.ai) for the rest of that UTC day
 (`backup-yard-browser.ts`): its own browser, the service's own identity and its
-US residential proxy. The other yards stay in Kernel's browser.
+own US proxy. The other yards stay in Kernel's browser.
 
 - Only the check moves a yard: one that does not clear, or that its pages keep
   meeting. A site that is down stays with Kernel's rules below.
+- TinyFish clears the check only when its box is clicked, so the open script
+  clicks it 8, 16 and 26 seconds after the landing page loaded, for as long as the
+  check stays, and waits up to 40 seconds in all. In tests on January 1, 2027 no
+  open cleared without the click (0 of 3) and every open with it did (14 of 14,
+  across all eight yards, 17 to 28 seconds each). Kernel's own open does not click.
 - It gets one try. If the check does not clear there either, or its pages keep
   meeting it, the yard stops for the day and keeps its cars. It also stops at its
   fourth failed open or read there in a day (`kernel-yards:backup-failed:<host>:`).
 - A pass opens one backup browser for the yard, at most eight a day. It opens
   while the other yards go on reading. Pacing and pages are the same as in Kernel.
-- The key is `BROWSER_USE_API_KEY`. Without it, or when Browser Use does not give
-  a browser, the yard follows Kernel's rules below, also after it had moved. After
-  three such refusals in a day (`kernel-yards:backup-refused:all:`) Browser Use is
+- The key is `TINYFISH_API_KEY`. Without it, or when TinyFish does not give a
+  browser, the yard follows Kernel's rules below, also after it had moved. After
+  three such refusals in a day (`kernel-yards:backup-refused:all:`) TinyFish is
   not asked again. When it answers that the account has no credit (HTTP 402), one
   answer is enough (`kernel-yards:backup-unavailable:all:`). It costs nothing and
-  counts against no yard. After a top-up, remove that row to use Browser Use again
+  counts against no yard. After a top-up, remove that row to use TinyFish again
   the same day. A browser that Kernel closed is replaced at Kernel.
-- It costs $0.06 an hour and $5 a GB. Opening a yard moves 4 to 6.2 MB, about
-  $0.03 (measured December 31, 2026: Stroud, United and Junior Sinn each opened
-  twice out of twice, and all 24 car pages parsed). It counts against URG's caps
-  below: its ledger row (`kernel-yards:backup-browser:<host>:`) lasts as long as
-  its cost would buy of a Kernel browser. A browser that may be running but that
-  nobody could stop counts for its whole 20 minutes.
-- The Worker's release at the end of a pass stops it too. If that is lost, it
-  ends by itself after 20 minutes.
+- It costs $0.002 a minute, with no charge for traffic. It counts against URG's
+  caps below: its ledger row (`kernel-yards:backup-browser:<host>:`) lasts as long
+  as its cost would buy of a Kernel browser. A browser that may be running but that
+  nobody could stop counts for 15 minutes, $0.03.
+- The account's balance: `GET https://agent.tinyfish.ai/v1/wallet` with the same
+  key. Nothing in the crawler reads it, so check it by hand and warn the owner
+  when it is below $3.
+- A browser is stopped with `DELETE https://api.browser.tinyfish.ai/<session_id>`.
+  The Worker's release at the end of a pass stops it too. If that is lost,
+  TinyFish ends it after 300 seconds without use (`timeout_seconds`). The free
+  tier allows at most 15 minutes, so a browser is replaced after 12.
 - Logs: `kernel_yard_backup` when a yard moves, `kernel_yard_backup_failed` when
-  Browser Use gave no browser. To send a yard back to Kernel the same day, remove
+  TinyFish gave no browser. To send a yard back to Kernel the same day, remove
   its `kernel-yards:backup:<host>:` row.
 
 ## When a yard does not open
