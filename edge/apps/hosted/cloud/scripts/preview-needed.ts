@@ -6,19 +6,51 @@ const MAX_PR_FILE_PAGES = 30;
 const PER_PAGE = 100;
 
 const SKIP_ELIGIBLE_PREFIXES = [
+  // Crawler and ingestion internals not bundled into site Workers
   "edge/packages/crawlers/src/sources/",
   "edge/packages/crawlers/src/platforms/",
   "edge/packages/crawlers/src/engine/",
   "edge/packages/crawlers/src/testing/",
   "src/server/ingestion/",
+  "src/lib/",
   "scripts/ingestion-container/",
   "scripts/ingestion-http-worker/",
+  "scripts/boat-reader/",
+  "scripts/walkthrough/",
+  // Docs, agent/editor config, and non-site repository media
   "docs/",
+  ".agents/",
+  "edge/.agents/",
+  ".codex/",
+  ".cursor/",
+  "media/",
+  // Dedicated test directories outside file-based routers
+  "tests/",
+  "edge/packages/search/test/",
 ] as const;
 
-const SKIP_ELIGIBLE_EXACT_PATHS = new Set(["edge/packages/crawlers/package.json"]);
+const SKIP_ELIGIBLE_EXACT_PATHS = new Set([
+  "edge/packages/crawlers/package.json",
+  "scripts/block-external-test-network.ts",
+  "scripts/refresh-byot-directory.ts",
+  "scripts/store-urgiis-census-seed.ts",
+  "scripts/verify-test-shards.ts",
+]);
+
+// File-based router directories compile matching files into live routes, so even
+// test-named files placed here fail safe to needed=true.
+const ROUTE_DIRECTORY_PREFIXES = [
+  "edge/apps/marketing/src/pages/",
+  "edge/apps/hosted/cloud/web/src/implementation/routes/",
+] as const;
 
 const ROOT_MARKDOWN_RE = /^[^/]+\.md$/iu;
+
+const TEST_FILE_RE = /(?:^|\/)[^/]+\.(?:test|spec|tear|system|test-support)\.[cm]?[jt]sx?$/iu;
+
+const TEST_FIXTURES_RE = /(?:^|\/)[^/]+-test-fixtures(?:\/|(?:\.[a-z0-9]+)+$)/iu;
+
+const TESTS_DIR_RE = /(?:^|\/)__tests__\//u;
 
 const PullRequestFilesResponse = Schema.Array(
   Schema.Struct({
@@ -71,9 +103,21 @@ function normalizeRepoPath(rawPath: string): string | null {
   return cleaned;
 }
 
+function isTestArtifactPath(normalized: string): boolean {
+  if (ROUTE_DIRECTORY_PREFIXES.some((prefix) => normalized.startsWith(prefix))) {
+    return false;
+  }
+
+  return (
+    TEST_FILE_RE.test(normalized) ||
+    TEST_FIXTURES_RE.test(normalized) ||
+    TESTS_DIR_RE.test(normalized)
+  );
+}
+
 /**
  * Return whether a single changed file path is strictly outside the site preview
- * surface (crawler/ingestion-only or docs). Unknown or site paths return false.
+ * surface (docs, tests, or non-site crawler/tooling). Unknown or site paths return false.
  */
 export function isPreviewSkipEligiblePath(rawPath: string): boolean {
   const normalized = normalizeRepoPath(rawPath);
@@ -83,13 +127,14 @@ export function isPreviewSkipEligiblePath(rawPath: string): boolean {
   return (
     SKIP_ELIGIBLE_EXACT_PATHS.has(normalized) ||
     SKIP_ELIGIBLE_PREFIXES.some((prefix) => normalized.startsWith(prefix)) ||
-    ROOT_MARKDOWN_RE.test(normalized)
+    ROOT_MARKDOWN_RE.test(normalized) ||
+    isTestArtifactPath(normalized)
   );
 }
 
 /**
  * Decide whether a PR needs a full Cloudflare + PlanetScale preview deployment.
- * Fails safe to `needed: true` on empty input or any non-crawler/non-docs path.
+ * Fails safe to `needed: true` on empty input or any path that may affect the site or database.
  */
 export function evaluatePreviewNeed(changedFiles: readonly string[]): PreviewNeedDecision {
   if (changedFiles.length === 0) {
@@ -114,7 +159,7 @@ export function evaluatePreviewNeed(changedFiles: readonly string[]): PreviewNee
 
   return {
     needed: false,
-    reason: `All ${changedFiles.length} changed file(s) are crawler, ingestion, or docs-only.`,
+    reason: `All ${changedFiles.length} changed file(s) are docs, tests, or non-site crawler/tooling only.`,
     changedFileCount: changedFiles.length,
   };
 }

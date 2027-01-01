@@ -5,7 +5,50 @@ import {
   isPreviewSkipEligiblePath,
 } from "./preview-needed.ts";
 
-test("skips preview when every changed file is crawler, ingestion, or docs-only", () => {
+test("skips preview when every changed file is docs, agent/editor config, or non-site media", () => {
+  const decision = evaluatePreviewNeed([
+    "docs/runbooks/vinplus-ingestion.md",
+    "docs/runbooks/boat-reader.md",
+    "README.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "DESIGN.md",
+    ".agents/skills/seo-audit/SKILL.md",
+    "edge/.agents/skills/install-anti-slop/SKILL.md",
+    ".codex/config.toml",
+    ".cursor/mcp.json",
+    "media/junkyard-index-icon.png",
+  ]);
+
+  expect(decision.needed).toBe(false);
+  expect(decision.changedFileCount).toBe(11);
+});
+
+test("skips preview for test-only PRs anywhere in the repo including inside edge/", () => {
+  const decision = evaluatePreviewNeed([
+    "edge/apps/hosted/cloud/web/src/implementation/search/vehicle-card.test.tsx",
+    "edge/apps/hosted/cloud/src/bounties/store.test.ts",
+    "edge/apps/hosted/cloud/src/bounties/escrow.tear.ts",
+    "edge/apps/hosted/cloud/web/src/implementation/search/guest-search.system.ts",
+    "edge/apps/hosted/cloud/scripts/preview-needed.test.ts",
+    "edge/apps/marketing/src/content/social-card.test.ts",
+    "edge/packages/search/src/search.spec.ts",
+    "edge/packages/search/src/search.spec.tsx",
+    "edge/packages/search/src/__tests__/helper.ts",
+    "edge/packages/search/test/search-inventory.ts",
+    "edge/apps/hosted/cloud/src/bounties/bounty-test-fixtures.ts",
+    "edge/apps/hosted/cloud/src/bounties/bounty-test-fixtures/sample.json.gz",
+    "edge/packages/crawlers/src/alshned/archive.test.ts",
+    "src/server/ingestion/alln1-soak.test-support.ts",
+    "tests/browser/crawl-origin-guard.test.ts",
+    "tests/browser/browser-page.ts",
+  ]);
+
+  expect(decision.needed).toBe(false);
+  expect(decision.changedFileCount).toBe(16);
+});
+
+test("skips preview for root crawler, boat-reader, and verified non-site root scripts", () => {
   const decision = evaluatePreviewNeed([
     "edge/packages/crawlers/src/sources/vinplus.ts",
     "edge/packages/crawlers/src/sources/vinplus.test.ts",
@@ -14,15 +57,22 @@ test("skips preview when every changed file is crawler, ingestion, or docs-only"
     "edge/packages/crawlers/src/testing/fixtures.ts",
     "edge/packages/crawlers/package.json",
     "src/server/ingestion/vinplus-scraper.ts",
+    "src/lib/yard-website.ts",
+    "src/lib/db.ts",
+    "scripts/boat-reader/server.py",
+    "scripts/boat-reader/setup.sh",
+    "scripts/ingestion-container/Dockerfile",
     "scripts/ingestion-container/run.ts",
     "scripts/ingestion-http-worker/worker.ts",
-    "docs/runbooks/vinplus-ingestion.md",
-    "README.md",
-    "AGENTS.md",
+    "scripts/walkthrough/guest-flows.ts",
+    "scripts/block-external-test-network.ts",
+    "scripts/refresh-byot-directory.ts",
+    "scripts/store-urgiis-census-seed.ts",
+    "scripts/verify-test-shards.ts",
   ]);
 
   expect(decision.needed).toBe(false);
-  expect(decision.changedFileCount).toBe(12);
+  expect(decision.changedFileCount).toBe(19);
 });
 
 test("builds preview for API-bundled metadata under edge/packages/crawlers/src/ while skipping sources and package.json", () => {
@@ -59,22 +109,53 @@ test("builds preview fail-safe on empty file list", () => {
   expect(decision.changedFileCount).toBe(0);
 });
 
-test("builds preview when any site, app, non-crawler package, lockfile, workflow, or unknown file changes", () => {
+test("builds preview for mixed PRs with many skipped files plus one site, migration, schema, worker, lockfile, or workflow file", () => {
+  const skippedBatch = [
+    "docs/runbooks/boat-reader.md",
+    "README.md",
+    "AGENTS.md",
+    ".agents/skills/seo-audit/SKILL.md",
+    "media/junkyard-index-icon.png",
+    "tests/browser/crawl-origin-guard.test.ts",
+    "edge/apps/hosted/cloud/web/src/implementation/search/vehicle-card.test.tsx",
+    "edge/apps/hosted/cloud/src/bounties/store.test.ts",
+    "edge/apps/hosted/cloud/src/bounties/escrow.tear.ts",
+    "scripts/boat-reader/server.py",
+  ];
+
   const mustBuildPaths = [
+    "edge/apps/hosted/cloud/src/migrations/bounty-board.ts",
+    "edge/apps/hosted/cloud/src/migrations/search-vehicle-specs.ts",
+    "edge/apps/hosted/cloud/src/migrate.ts",
     "edge/apps/hosted/cloud/src/marketing.ts",
+    "edge/apps/hosted/cloud/src/account/auth-handler.ts",
+    "edge/apps/hosted/cloud/src/ingestion/schedule.ts",
     "edge/apps/hosted/cloud/scripts/preview-needed.ts",
+    "edge/apps/hosted/cloud/scripts/ci-deploy.ts",
+    "edge/apps/hosted/cloud/alchemy.run.ts",
+    "edge/apps/hosted/cloud/alchemy.parallel.ts",
     "edge/apps/marketing/src/pages/index.astro",
     "edge/apps/marketing/src/content/guide.md",
+    "edge/apps/marketing/src/content/guides/foo.md",
+    "edge/apps/marketing/src/content/guides/foo.mdx",
+    "edge/apps/marketing/src/components/stand-in/model-spec.ts",
+    "edge/apps/marketing/src/pages/foo.test.ts",
+    "edge/apps/hosted/cloud/web/src/implementation/routes/bounties.test.tsx",
     "edge/packages/search/src/index.ts",
     "edge/packages/inventory/src/yard.ts",
+    "edge/packages/inventory/src/vehicle-specs.ts",
+    "edge/packages/email/src/compile.tsx",
     "edge/packages/oracles/src/index.ts",
     "edge/packages/crawlers-extra/src/index.ts",
     "edge/package.json",
     "edge/bun.lock",
+    "edge/patches/alchemy@2.0.0-beta.80.patch",
     ".github/workflows/preview.yml",
     ".github/workflows/preview-cleanup.yml",
     "schema.ts",
-    "src/lib/db.ts",
+    "package.json",
+    "bun.lock",
+    "scripts/new-unknown-script.ts",
     "unknown/new-dir/file.ts",
     "docs-extra/note.md",
     "../escape/docs/foo.md",
@@ -85,8 +166,9 @@ test("builds preview when any site, app, non-crawler package, lockfile, workflow
   for (const path of mustBuildPaths) {
     expect(isPreviewSkipEligiblePath(path)).toBe(false);
 
-    const decision = evaluatePreviewNeed(["edge/packages/crawlers/src/sources/vinplus.ts", path]);
+    const decision = evaluatePreviewNeed([...skippedBatch, path]);
     expect(decision.needed).toBe(true);
+    expect(decision.changedFileCount).toBe(skippedBatch.length + 1);
 
     if (decision.needed) {
       expect(decision.triggeringFiles).toEqual([path]);
@@ -97,7 +179,13 @@ test("builds preview when any site, app, non-crawler package, lockfile, workflow
 test("normalizes leading ./ and Windows separators safely", () => {
   expect(isPreviewSkipEligiblePath("./edge/packages/crawlers/src/sources/a.ts")).toBe(true);
   expect(isPreviewSkipEligiblePath("docs\\runbooks\\vinplus.md")).toBe(true);
+  expect(
+    isPreviewSkipEligiblePath(
+      "edge\\apps\\hosted\\cloud\\web\\src\\implementation\\search\\vehicle-card.test.tsx",
+    ),
+  ).toBe(true);
   expect(isPreviewSkipEligiblePath("./edge/apps/hosted/cloud/src/api.ts")).toBe(false);
+  expect(isPreviewSkipEligiblePath("./edge/apps/marketing/src/pages/foo.test.ts")).toBe(false);
 });
 
 test("decidePreviewForPullRequest paginates GitHub PR files and checks previous_filename on renames", async () => {
@@ -135,6 +223,43 @@ test("decidePreviewForPullRequest paginates GitHub PR files and checks previous_
   if (decision.needed) {
     expect(decision.triggeringFiles).toEqual(["edge/apps/hosted/cloud/src/old-file.ts"]);
   }
+});
+
+test("decidePreviewForPullRequest builds preview on renames from skipped to site path and skips on skipped-to-skipped renames", async () => {
+  const intoSite = await decidePreviewForPullRequest({
+    repo: "AugusDogus/junkyard-index",
+    prNumber: 1298,
+    token: "ghs_test",
+    fetchImpl: async () =>
+      Response.json([
+        {
+          filename: "edge/apps/hosted/cloud/src/bounties/helper.ts",
+          previous_filename: "edge/apps/hosted/cloud/src/bounties/helper.test.ts",
+        },
+      ]),
+  });
+
+  expect(intoSite.needed).toBe(true);
+
+  if (intoSite.needed) {
+    expect(intoSite.triggeringFiles).toEqual(["edge/apps/hosted/cloud/src/bounties/helper.ts"]);
+  }
+
+  const skippedRename = await decidePreviewForPullRequest({
+    repo: "AugusDogus/junkyard-index",
+    prNumber: 1299,
+    token: "ghs_test",
+    fetchImpl: async () =>
+      Response.json([
+        {
+          filename: "edge/apps/hosted/cloud/src/bounties/renamed.test.ts",
+          previous_filename: "edge/apps/hosted/cloud/src/bounties/old.test.ts",
+        },
+      ]),
+  });
+
+  expect(skippedRename.needed).toBe(false);
+  expect(skippedRename.changedFileCount).toBe(2);
 });
 
 test("decidePreviewForPullRequest skips preview for a crawler-only PR", async () => {
