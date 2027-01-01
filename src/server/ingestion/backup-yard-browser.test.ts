@@ -95,6 +95,15 @@ test("a create says whether a browser may be running, and never names the sessio
   }
 });
 
+test("only an account without credit makes the service unavailable", async () => {
+  for (const status of [400, 402, 429, 503]) {
+    const { fetch, calls } = service(() => new Response(null, { status }));
+    const cause = await failure(browserUseBackup("key-1", { fetch })());
+    expect(cause).toHaveProperty("unavailable", status === 402);
+    expect(calls).toHaveLength(1);
+  }
+});
+
 test("a failed connection does not name the session, and a silent page times out", async () => {
   const { fetch } = service(() => Response.json(CREATED));
   const lost = await browserUseBackup("key-1", {

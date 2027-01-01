@@ -79,6 +79,9 @@ export const URGIIS_MAX_ACTIVE_TENANTS = Math.max(
   URGIIS_ACTIVE_BOAT_TENANTS,
 );
 const UTC_DAY_MS = 86_400_000;
+/** A challenged tenant last accepted longer than this before a run started
+ * missed at least one nightly crawl. */
+export const URGIIS_STALE_BOAT_MS = 36 * 3_600_000;
 
 /** Rotates only `transport === "boat"` tenants deterministically by UTC day
  * (`startedAt`), leaving every non-Boat tenant in its exact slot. When
@@ -144,6 +147,30 @@ export const UrgiisTenant = {
       if (batch.length >= limit) break;
     }
     return batch;
+  },
+  /** The challenged tenants that missed a nightly crawl before the run that
+   * started at `startedAt`, oldest first, or never accepted before that. Those
+   * the run already accepted are left out. None when every other challenged
+   * tenant is stale too: then there is nothing to go ahead of, and the daily
+   * rotation decides. */
+  staleBoats<
+    Tenant extends { readonly code: string; readonly transport?: string },
+  >(
+    tenants: readonly Tenant[],
+    acceptedAt: ReadonlyMap<string, number>,
+    startedAt: number | null,
+  ): Tenant[] {
+    if (startedAt === null) return [];
+    const last = (tenant: Tenant) => acceptedAt.get(tenant.code) ?? 0;
+    const boats = tenants.filter(
+      (tenant) => tenant.transport === "boat" && last(tenant) < startedAt,
+    );
+    const stale = boats.filter(
+      (tenant) => startedAt - last(tenant) > URGIIS_STALE_BOAT_MS,
+    );
+    return stale.length === boats.length
+      ? []
+      : stale.sort((a, b) => last(a) - last(b));
   },
   /** The tenant's qualification, which checkpoints and the accepted census
    * are bound to: everything but `transport`, so moving a tenant to browser

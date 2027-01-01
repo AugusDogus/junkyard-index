@@ -68,7 +68,10 @@ US residential proxy. The other yards stay in Kernel's browser.
 - The key is `BROWSER_USE_API_KEY`. Without it, or when Browser Use does not give
   a browser, the yard follows Kernel's rules below, also after it had moved. After
   three such refusals in a day (`kernel-yards:backup-refused:all:`) Browser Use is
-  not asked again. A browser that Kernel closed is replaced at Kernel.
+  not asked again. When it answers that the account has no credit (HTTP 402), one
+  answer is enough (`kernel-yards:backup-unavailable:all:`). It costs nothing and
+  counts against no yard. After a top-up, remove that row to use Browser Use again
+  the same day. A browser that Kernel closed is replaced at Kernel.
 - It costs $0.06 an hour and $5 a GB. Opening a yard moves 4 to 6.2 MB, about
   $0.03 (measured December 31, 2026: Stroud, United and Junior Sinn each opened
   twice out of twice, and all 24 car pages parsed). It counts against URG's caps
@@ -127,7 +130,8 @@ Without a backup browser:
 
 ## Spending
 
-- `kernel-usage.ts` caps URG at $0.90 a UTC day and $12 a month. At either cap,
+- `kernel-usage.ts` caps URG at $0.90 a UTC day ($1.50 on January 2, 2027 only)
+  and $12 a month. At either cap,
   or when the ledger cannot be read, no browser is used and the yards keep their
   cars. A chunk that already started can pass a cap by a few cents.
 - The Kernel account has a card on file. After its $5 monthly credit it keeps

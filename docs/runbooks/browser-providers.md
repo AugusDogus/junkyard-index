@@ -187,6 +187,8 @@ in `source_control`), stays on Hyperbrowser and has no Kernel cap.
 | Allied         | headless |     $0.15 |       $2.30 | about $0.05 to $0.07               |
 | URG            | headful  |     $0.90 |      $12.00 | about $0.30 to $0.40               |
 
+On January 2, 2027 (UTC) only, URG's daily cap is $1.50.
+
 A count-only soak of 603 on Kernel from a workstation on November 24, 2026,
 with direct egress, as recorded by the soak's local `kernel_browser_usage`:
 

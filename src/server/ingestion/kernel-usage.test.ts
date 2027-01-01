@@ -10,7 +10,9 @@ import {
   KERNEL_MONTHLY_BUDGET_USD,
   KERNEL_USD_PER_SECOND,
   KernelBudgetSpent,
+  kernelDailyBudgetUsd,
   KernelUsage,
+  type MeteredKernelSource,
 } from "./kernel-usage";
 import { ProviderCapacityDeferred } from "./provider-chunk-clock";
 
@@ -272,6 +274,54 @@ describe("KernelUsage.metered", () => {
     const error = result._tag === "Left" ? result.left : null;
     expect(error).toBeInstanceOf(ProviderCapacityDeferred);
     expect(error?.message).toContain("until 2026-12-01");
+  });
+});
+
+describe("URG's daily cap on January 2, 2027", () => {
+  test("is $1.50 for that UTC day only, and no other cap changes", () => {
+    const urg = (iso: string) => kernelDailyBudgetUsd("urgiis", at(iso));
+    expect(urg("2027-01-01T23:59:59.999Z")).toBe(0.9);
+    expect(urg("2027-01-02T00:00:00Z")).toBe(1.5);
+    expect(urg("2027-01-02T23:59:59.999Z")).toBe(1.5);
+    expect(urg("2027-01-03T00:00:00Z")).toBe(0.9);
+    expect(KERNEL_MONTHLY_BUDGET_USD.urgiis).toBe(12);
+    const others: MeteredKernelSource[] = [
+      "upullrparts",
+      "six03",
+      "citymotors",
+      "allied",
+    ];
+    for (const source of others)
+      expect(kernelDailyBudgetUsd(source, at("2027-01-02T12:00:00Z"))).toBe(
+        KERNEL_DAILY_BUDGET_USD[source],
+      );
+  });
+
+  test("decides when URG stops, and is the cap it reports", async () => {
+    // $1.00 at $0.48 an hour is 7,500 headful seconds.
+    const spend = (day: string, hours: number) => ({
+      id: day,
+      source: "urgiis",
+      mode: "headful" as const,
+      startedAt: at(`${day}T01:00:00Z`).getTime(),
+      endedAt: at(`${day}T01:00:00Z`).getTime() + hours * 3_600_000,
+    });
+    const reached = (day: string, hours: number) =>
+      KernelUsage.capReached(
+        KernelUsage.inMemory([spend(day, hours)]),
+        "urgiis",
+        at(`${day}T23:59:00Z`),
+      );
+    const dollar = 1 / 0.48;
+    for (const day of ["2027-01-01", "2027-01-03"])
+      expect(await reached(day, dollar)).toMatchObject({
+        cap: "daily",
+        budgetUsd: 0.9,
+      });
+    expect(await reached("2027-01-02", dollar)).toBeNull();
+    const spent = await reached("2027-01-02", 1.51 * dollar);
+    expect(spent).toMatchObject({ cap: "daily", budgetUsd: 1.5 });
+    expect(spent?.message).toContain("of its $1.50 daily Kernel cap");
   });
 });
 

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   BackupYardBrowserError,
+  browserUseBackup,
   type OpenBackupYardBrowser,
 } from "./backup-yard-browser";
 import { KernelUsage } from "./kernel-usage";
@@ -1066,6 +1067,98 @@ test("without a browser from the backup service, the yard gets a new Kernel brow
     "kernel_yard_backup_failed",
     "kernel_yard_browser_replaced",
   ]);
+});
+
+/** Browser Use out of credit, counting the requests it gets. */
+function outOfCredit() {
+  const seen = { asked: 0 };
+  const open = browserUseBackup("key-1", {
+    fetch: async () => {
+      seen.asked++;
+      return new Response(null, { status: 402 });
+    },
+  });
+  return { seen, open };
+}
+const rowsOf = async (
+  ledger: ReturnType<typeof KernelUsageStoreContext.inMemory>,
+  kind: string,
+) =>
+  (await ledger.listSince("urgiis", 0)).filter(({ id }) =>
+    id.startsWith(`kernel-yards:${kind}:`),
+  );
+
+test("Browser Use out of credit is asked once, costs nothing, and every yard finishes in Kernel", async () => {
+  const server = kernel([
+    ...[OPEN, PAGE], // good.test in b1
+    ...[STUCK, OPEN, PAGE], // first.test moves to b2
+    ...[STUCK, OPEN, PAGE], // second.test moves to b3
+    ...[OPEN, PAGE], // good.test goes on in b3
+    ...[OPEN, PAGE, PAGE], // first.test too, then second.test
+  ]);
+  const backup = outOfCredit();
+  const { chunk, ledger, lines } = withState(server, backup.open);
+  const first = chunk();
+  for (const host of ["good.test", "first.test", "second.test", "good.test"])
+    expect((await read(first, host)).status).toBe(200);
+  await first.settle();
+  const second = chunk();
+  for (const host of ["first.test", "second.test"])
+    expect((await read(second, host)).status).toBe(200);
+  await second.settle();
+
+  expect(backup.seen.asked).toBe(1);
+  expect(server.created()).toBe(3);
+  expect(
+    events(lines).filter((event) => event === "kernel_yard_backup_failed"),
+  ).toHaveLength(1);
+  const asked = await rowsOf(ledger, "backup-browser");
+  expect(asked).toHaveLength(1);
+  expect(asked[0]?.endedAt).toBe(asked[0]?.startedAt);
+  expect(await rowsOf(ledger, "backup-unavailable")).toHaveLength(1);
+  // Neither yard moved, failed or stopped.
+  for (const kind of ["backup", "backup-failed", "backup-refused", "stopped"])
+    expect(await rowsOf(ledger, kind)).toEqual([]);
+});
+
+test("a yard that moved before the credit ran out gets its Kernel try and its new browser", async () => {
+  for (const goodFirst of [true, false]) {
+    const server = kernel([
+      STUCK,
+      ...(goodFirst ? [OPEN, PAGE] : []),
+      ...[STUCK, OPEN, PAGE, PAGE],
+      ...[OPEN, PAGE],
+    ]);
+    const credit = backupService([OPEN, PAGE]);
+    const empty = outOfCredit();
+    let paid = true;
+    const { chunk, ledger, state } = withState(server, () =>
+      paid ? credit.open() : empty.open(),
+    );
+    expect((await read(chunk(), "moved.test")).status).toBe(200);
+    expect(await rowsOf(ledger, "backup")).toHaveLength(1);
+    await KernelYardState.release(state);
+    paid = false;
+    if (goodFirst) await read(chunk(), "good.test");
+    for (let i = 0; i < 2; i++)
+      expect((await read(chunk(), "moved.test")).status).toBe(200);
+    expect((await read(chunk(), "other.test")).status).toBe(200);
+    expect(empty.seen.asked).toBe(1);
+    expect(server.created()).toBe(3);
+    for (const kind of ["backup-failed", "stopped"])
+      expect(await rowsOf(ledger, kind)).toEqual([]);
+  }
+});
+
+test("Browser Use is asked again the next UTC day", async () => {
+  const server = kernel([STUCK, OPEN, PAGE, OPEN, PAGE, STUCK, OPEN, PAGE]);
+  const backup = outOfCredit();
+  const { chunk, clock } = withState(server, backup.open);
+  await read(chunk());
+  clock.now += 24 * 3_600_000;
+  await read(chunk(), "good.test");
+  await read(chunk());
+  expect(backup.seen.asked).toBe(2);
 });
 
 test("a browser Kernel closed is replaced at Kernel, not by the backup", async () => {
