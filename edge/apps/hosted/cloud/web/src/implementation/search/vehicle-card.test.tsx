@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import type { SearchCard } from "@junkyard-index/inventory/search-card";
 import { BuyerEvent } from "@junkyard-index/marketing/buyer-events";
 import { Schema } from "effect";
@@ -10,6 +10,16 @@ import {
   resolveCompletedPhotoState,
   VehicleCard,
 } from "./vehicle-card.tsx";
+
+const FIXED_NOW = new Date("2026-12-24T12:00:00Z");
+
+beforeEach(() => {
+  setSystemTime(FIXED_NOW);
+});
+
+afterEach(() => {
+  setSystemTime();
+});
 
 function makeCard(overrides: Partial<SearchCard> = {}): SearchCard {
   return {
@@ -291,7 +301,7 @@ test("renders one date line: Available, plain amber Last checked, or Missing sin
     <VehicleCard card={makeCard()} priority={false} origin={null} />,
   );
 
-  expect(freshHtml).toContain("Available Dec 16");
+  expect(freshHtml).toContain('<p class="guest-card-date">Available Dec 16</p>');
   expect(freshHtml).not.toContain("Last checked");
   expect(freshHtml).not.toContain("guest-card-stale");
 
@@ -309,7 +319,7 @@ test("renders one date line: Available, plain amber Last checked, or Missing sin
   );
 
   expect(staleHtml).toContain("guest-card-stale");
-  expect(staleHtml).toContain("Last checked Dec 13");
+  expect(staleHtml).toContain(">Last checked Dec 13</p>");
   expect(staleHtml).not.toContain("Available Dec 16");
   expect(staleHtml).not.toContain("Call before you go");
 
@@ -325,8 +335,16 @@ test("renders one date line: Available, plain amber Last checked, or Missing sin
   );
 
   expect(missingHtml).toContain("guest-card-missing");
-  expect(missingHtml).toContain("Missing since Dec 20");
+  expect(missingHtml).toContain(">Missing since Dec 20</p>");
   expect(missingHtml).not.toContain("Available Dec 16");
+
+  setSystemTime(new Date("2027-01-01T00:00:00Z"));
+
+  const priorYearHtml = renderToStaticMarkup(
+    <VehicleCard card={makeCard()} priority={false} origin={null} />,
+  );
+
+  expect(priorYearHtml).toContain('<p class="guest-card-date">Available Dec 16, 2026</p>');
 });
 
 test("card title opens the same destination as the button when available and stays plain text when unavailable", () => {
