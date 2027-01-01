@@ -14,7 +14,7 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
     import { join } from "node:path";
     import { connect } from "node:tls";
     import { gunzipSync, gzipSync } from "node:zlib";
-    import { Agent } from "undici";
+    import { Agent } from "undici-dispatcher";
     import { Effect } from "effect";
     import {fetchGopullitPage} from "./src/server/ingestion/gopullit-client.ts";
     import {gopullitPageUrl, GOPULLIT_ORIGIN} from "./src/server/ingestion/gopullit-pages.ts";
