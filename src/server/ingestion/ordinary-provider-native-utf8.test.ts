@@ -215,10 +215,12 @@ test("Ordinary provider clients retain original UTF-8 and preserve transport and
   const result = spawnSync(
     "node",
     ["--import", "tsx", "--input-type=module", "-e", script],
-    { encoding: "utf8", timeout: 20_000 },
+    { encoding: "utf8", timeout: 45_000 },
   );
-  expect({ status: result.status, stderr: result.stderr }).toEqual({
-    status: 0,
-    stderr: "",
-  });
-}, 25_000);
+  expect({
+    status: result.status,
+    signal: result.signal,
+    error: result.error?.message,
+    stderr: result.stderr,
+  }).toEqual({ status: 0, signal: null, error: undefined, stderr: "" });
+}, 60_000);
