@@ -1,71 +1,69 @@
 # Al's Auto Salvage
 
-Enabled source `alsauto` adds one independent Wisconsin business in Franklin.
-The public [parts inventory](https://www.alsautosalvagewi.com/latest-inventory)
-explicitly identifies its donors as dismantled for parts, not complete vehicles
-for sale. The owner page publishes the yard's street address and telephone.
-Coordinates come from an exact-address Census geocoder match.
+The Franklin, Wisconsin yard lists dismantled vehicles in its
+[parts inventory](https://www.alsautosalvagewi.com/latest-inventory).
+Search by the eight-digit Copart lot number and confirm availability with Al's.
+Acquisition dates come from the cards. Copart photos show vehicles at acquisition.
 
-## Qualification
+## Catalog and identity
 
-The November 17, 2026 full census contains 703 native lots, 694 distinct
-check-digit-valid VINs and **693 accepted vehicles**. Eight donors have no VIN,
-one trailer has a 16-character VIN, and one motorcycle has the make `OTHER`.
-All ten remain required-field rejects. The valid rejected motorcycle VIN remains
-observed presence evidence. No valid duplicates were found. Newest accepted
-acquisition: **November 6, 2026**. The fixed floor is **231**, one third of 693.
-The 10% rejection, 25% duplicate and 50% previous-run drift guards still apply.
+The unified engine runs `alsauto` in the proxy container. The HTTP Worker cannot
+provide the required residential proxy. For local live reads use only the
+fail-closed Evomi helper at `~/.cache/junkyard-index/paid-proxy-fetch.ts`.
+Never use a direct request or local browser.
 
-The complete read-only connector crawl passed with 693 accepted, ten rejected,
-zero duplicates and no errors. Its 62 actual opening/closing bodies
-are committed in `src/server/ingestion/alsauto-test-fixtures/`. The fixture is
-compressed without removing native records. No database or index was written.
+Read the listing in order with one second between requests. Each page must match
+the Franklin address, phone, canonical catalog, requested URL and page number.
+The advertised total must stay fixed. Require 18 cards per full page, the exact
+remainder on the last page and the matching next link before it. Stop on missing
+cards, malformed or duplicate lots, foreign detail links or more than 60 pages.
 
-## Public protocol and budget
+The stock number is the permanent lot ID, including leading zeroes. The source
+supplies an empty VIN and uses `vin-or-yard-id`. The engine creates internal keys
+such as `~nv1:alsauto:franklin:73195266:g1`. Buyers see the lot number. There
+are no VIN lookups or bid.cars requests.
 
-The widget's `data-ajax-url` publishes:
+The January 1, 2027 paid-proxy dry run accepted 854 lots on 48 pages with zero
+rejections and duplicates. The newest acquisition was December 21, 2026.
+Keep the initial minimum of 231, the bootstrap census of 693 and the engine's
+30% real-VIN loss guard unchanged.
 
-```text
-https://www.alsautosalvagewi.com/index.php?route=extension/module/als_vehicles_widget/filter&page=1
-```
+## One-time operator cutover
 
-The response is JSON containing the complete widget HTML. Each page publishes
-its current page, active vehicle total, literal make directory and next page.
-There are 24 cards per nonterminal page. The inventory had 30 pages on November
-17, 2026 and 33 pages on December 4, 2026.
-The ordinary HTML route ignores `?page=2` and repeats page one, so it is never
-used to enumerate donors.
+This is a manual operation. Deploying the crawler does not retire inventory.
+Keep the source paused, drain outstanding runs and confirm the new crawler is
+deployed. Start a fresh run after retirement. Do not resume a VIN-era checkpoint.
 
-A run requests the owner document, all API pages, a second actual traversal of
-all API pages, then the owner document again. The owner HTML is a cached
-snapshot: on December 4, 2026 it still showed the November 6 inventory (703
-vehicles, 67 makes) while API page 1 served 788 vehicles and 70 makes. So the
-owner documents assert only the canonical URL, address and phone, and the
-closing owner make directory must match the opening owner, not the API. API page
-1 sets the census make directory and total. Every later API page, and every
-parsed record, record order, total, make selector and pagination control of the
-closing traversal, must match the opening traversal.
-Repeated native lots, incomplete pages, changed controls or closing drift stop
-the run before either canonical callback. No partial snapshot is published.
+1. Confirm a fresh full read succeeds. Use the authorized database connection
+   in `PG_MIGRATION_URL` only during the approved maintenance window. From
+   `edge/apps/hosted/cloud`, choose a private, persistent backup path outside Git.
 
-Current budget: **68 GETs/run** (December 4, 2026), 2 owner controls plus 33
-opening and 33 closing API pages. Hard bounds: 40 pages, 960 native rows, **82 GETs/run**, 256 KiB/body,
-16 MiB serialized checkpoint, eight requests/chunk and three minutes/chunk.
-The HTTP client is serial with 1.8 seconds after each completed request/body,
-uses a normal browser User-Agent, rejects redirects and unexpected MIME/status,
-and performs no retries. A request/body has a combined 20-second deadline.
+   ```sh
+   bun scripts/alsauto-vin-cutover.ts --retire /secure/alsauto-before.json
+   ```
 
-Checkpoints bind the evidence prefix, protocol scope and prior count with a
-checksum. Resume replays the prefix to derive its next exact native URL.
-An accepted snapshot must also contain an acquisition within about 60 days.
+   The script takes the publisher's source lock. It requires exactly 776 active
+   Franklin VINs and one arrival baseline. It saves every column of those rows
+   and the baseline, then reads back and verifies the file before writing to
+   Postgres. Existing files are protected unless you append `--force`.
+   It freezes last-seen times, marks the cars missing and clears only Franklin's
+   arrival baseline in one transaction. It leaves the census baseline intact.
 
-## Search and operations
+2. Immediately publish a fresh Franklin census. The prior loader sees zero
+   active vehicles. The publisher refreshes search and establishes the new
+   arrival baseline. Check that each active lot appears once, all are
+   `yard_backfill`, none are eligible for alerts and all 776 VINs are missing.
+   Resume ordinary scheduling only after verification. Keep the backup.
+   A later ordinary publish can purge rows missing for three days.
 
-The make directory disambiguates multiword makes. Two native Nissan titles use
-`NISS`; that explicit native abbreviation normalizes to Nissan. Models preserve
-the native trim wording. Acquisition dates are calendar dates. Native lot numbers
-are stock numbers. The provider's published Copart acquisition images are preserved from the matching inventory card. They do not establish the vehicle's current condition. The destination opens manual inventory search by VIN or lot number,
-with instructions to confirm availability with Al's.
+3. If the first publish fails, keep the source paused and check that no
+   publication committed. Undo before retrying or reverting the deployment.
 
-The source uses the normal default-enabled ingestion flag and durable pipeline. A failed native control
-preserves prior inventory; inspect the captured response before restarting.
+   ```sh
+   bun scripts/alsauto-vin-cutover.ts --undo /secure/alsauto-before.json
+   ```
+
+   Undo restores all 776 rows and the original arrival baseline atomically.
+   It refuses a damaged file, changed retirement rows, active cars or a new
+   baseline. After a successful publish, leave the backup intact and reconcile
+   the new census separately to avoid reactivating duplicate cars.
