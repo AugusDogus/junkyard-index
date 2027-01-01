@@ -45,10 +45,12 @@ describe("ci-deploy environment sanitization", () => {
       {
         CLOUDFLARE_ACCOUNT_ID: "cf-account",
         INGESTION_CONTAINER_SECRET: "container-live-secret",
+        TINYFISH_API_KEY: "tinyfish-live-key",
         ...LEGACY_SECRET_FIXTURES,
       },
       {
         JUNKYARD_DEPLOY_ENV_JSON: '{"secret":"must-not-leak"}',
+        TINYFISH_API_KEY: "tinyfish-live-key",
         ...LEGACY_SECRET_FIXTURES,
       },
     );
@@ -57,6 +59,7 @@ describe("ci-deploy environment sanitization", () => {
     expect(env.PARALLEL_ALERT_TEST_INBOX_CRON_ENABLED).toBe("false");
     expect(env.JUNKYARD_TELEMETRY_ENABLED).toBe("false");
     expect("INGESTION_CONTAINER_SECRET" in env).toBe(false);
+    expect("TINYFISH_API_KEY" in env).toBe(false);
     expect("JUNKYARD_DEPLOY_ENV_JSON" in env).toBe(false);
 
     for (const key of RETIRED_LEGACY_ENV_KEYS) {

@@ -1177,6 +1177,8 @@ async function runOpen(
   options: {
     clearsAt?: number;
     frame?: () => Promise<unknown>;
+    /** The frames inside the page, each 1,000 pixels right of the last. */
+    frames?: string[];
   } = {},
 ) {
   const loadMs = 2_000;
@@ -1191,7 +1193,9 @@ async function runOpen(
       status: () => (challenged ? 403 : 200),
       headers: () => (challenged ? { "cf-mitigated": "challenge" } : {}),
     });
-  const box = async () => ({ x: 100, y: 200, width: 300, height: 64 });
+  const frames = options.frames ?? [
+    "https://challenges.cloudflare.com/turnstile/x",
+  ];
   const page = {
     on: (_: string, listener: typeof seen) => {
       seen = listener;
@@ -1209,10 +1213,19 @@ async function runOpen(
     waitForLoadState: async () => undefined,
     frames: () => [
       { url: () => "https://yard.test/parts/makes/" },
-      {
-        url: () => "https://challenges.cloudflare.com/turnstile/x",
-        frameElement: options.frame ?? (async () => ({ boundingBox: box })),
-      },
+      ...frames.map((url, i) => ({
+        url: () => url,
+        frameElement:
+          options.frame ??
+          (async () => ({
+            boundingBox: async () => ({
+              x: 100 + i * 1_000,
+              y: 200,
+              width: 300,
+              height: 64,
+            }),
+          })),
+      })),
     ],
     mouse: {
       click: async (x: number, y: number) => {
@@ -1290,6 +1303,20 @@ test("a check box that cannot be found is not clicked, and the open goes on", as
     expect(opened.result).toEqual(OPEN);
     expect(opened.clicks).toEqual([]);
   }
+});
+
+test("only a frame on Cloudflare's own host is clicked", async () => {
+  const { backup } = await openScripts();
+  const others = [
+    "",
+    "https://ads.test/frame?next=challenges.cloudflare.com",
+    "https://challenges.cloudflare.com.ads.test/turnstile/x",
+  ];
+  expect((await runOpen(backup.code, { frames: others })).clicks).toEqual([]);
+  const { clicks } = await runOpen(backup.code, {
+    frames: [...others, "https://challenges.cloudflare.com/turnstile/x"],
+  });
+  expect(clicks.map(({ x }) => x)).toEqual([3_130, 3_130, 3_130]);
 });
 
 test("a browser Kernel closed is replaced at Kernel, not by the backup", async () => {
@@ -1420,7 +1447,54 @@ test("a release stops a backup browser that was still opening", async () => {
   expect(state.backups.size).toBe(0);
 });
 
-test("a backup browser nobody could stop, or that may exist, is counted for its whole life", async () => {
+test("a backup browser left unused for five minutes is replaced, which is no failure of the yard", async () => {
+  const server = kernel([STUCK]);
+  const backup = backupService([OPEN, PAGE, OPEN, PAGE]);
+  const { chunk, clock, ledger } = withState(server, backup.open);
+  const first = chunk();
+  await read(first);
+  await first.settle();
+  clock.now += 301_000;
+  const second = chunk();
+  expect((await read(second)).status).toBe(200);
+  await second.settle();
+  expect(backup.seen).toEqual({ opened: 2, removed: 1, runs: 4 });
+  for (const kind of ["backup-failed", "backup-refused", "stopped"])
+    expect(await rowsOf(ledger, kind)).toEqual([]);
+});
+
+test("an idle or aged backup browser that a later chunk could not stop is counted for five more minutes", async () => {
+  // Unused for too long, and used all along until it was too old.
+  for (const gaps of [[301], [241, 241, 241]]) {
+    let opened = 0;
+    const { chunk, clock, ledger } = withState(kernel([STUCK]), async () => {
+      opened++;
+      let runs = 0;
+      return {
+        run: async () => (runs++ === 0 ? OPEN : PAGE),
+        remove: async () => false,
+      };
+    });
+    for (const gap of [0, ...gaps]) {
+      expect(opened).toBe(gap === 0 ? 0 : 1);
+      clock.now += gap * 1_000;
+      const reader = chunk();
+      await read(reader);
+      await reader.settle();
+    }
+    expect(opened).toBe(2);
+    const row = (await rowsOf(ledger, "backup-browser")).find(
+      ({ startedAt }) => startedAt === DAY,
+    );
+    if (typeof row?.endedAt !== "number")
+      throw new Error("the row was not closed");
+    const seconds = gaps.reduce((sum, gap) => sum + gap, 0) + 300;
+    const usd = ((row.endedAt - row.startedAt) / 3_600_000) * 0.48;
+    expect(usd).toBeCloseTo((seconds / 60) * 0.002, 5);
+  }
+});
+
+test("a backup browser that may exist is counted for its whole life, and one nobody could stop for five more minutes", async () => {
   for (const mayBeRunning of [true, false]) {
     const { chunk, ledger } = withState(
       kernel([STUCK, OPEN, PAGE]),
@@ -1451,8 +1525,9 @@ test("a backup browser nobody could stop, or that may exist, is counted for its 
   );
   if (typeof row?.endedAt !== "number")
     throw new Error("the row was not closed");
+  // It was stopped as soon as it opened, and ends after five minutes unused.
   expect(((row.endedAt - row.startedAt) / 3_600_000) * 0.48).toBeCloseTo(
-    0.03,
+    0.01,
     4,
   );
 });

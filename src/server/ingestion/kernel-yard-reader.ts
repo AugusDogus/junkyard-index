@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  BACKUP_BROWSER_IDLE_SECONDS,
   BACKUP_BROWSER_MINUTES,
   backupBrowserUsd,
   BackupYardBrowserError,
@@ -140,6 +141,8 @@ const MAX_BACKUP_FAILURES = 4;
 const MAX_BACKUP_REFUSALS = 3;
 /** Past this the service is about to end it, so a new one is opened. */
 const BACKUP_MAX_AGE_MS = (BACKUP_BROWSER_MINUTES - 3) * 60_000;
+/** Unused for longer, the service may already have ended it. */
+const BACKUP_REUSE_WITHIN_MS = (BACKUP_BROWSER_IDLE_SECONDS - 30) * 1_000;
 const NULL_BODY_STATUS = new Set([204, 205, 304]);
 const OpenedSchema = z.object({ status: z.number(), challenged: z.boolean() });
 const PageSchema = z.object({
@@ -160,7 +163,9 @@ const CLICK_CHECK = `const clicks = ${JSON.stringify(BACKUP_CLICK_SECONDS.map((s
       await page.waitForTimeout(250);
       if (!last.challenged || clicks.length === 0 || Date.now() - loaded < clicks[0]) continue;
       clicks.shift();
-      const frame = page.frames().find((f) => f.url().includes("challenges.cloudflare.com"));
+      const frame = page.frames().find((f) => {
+        try { return new URL(f.url()).hostname === "challenges.cloudflare.com"; } catch { return false; }
+      });
       const el = frame ? await frame.frameElement().catch(() => null) : null;
       const box = el ? await el.boundingBox().catch(() => null) : null;
       if (box && last.challenged) await page.mouse.click(box.x + 30, box.y + box.height / 2).catch(() => {});
@@ -207,7 +212,8 @@ const readCode = (url: string, timeoutMs: number) => `
     }
   }`;
 
-/** What a backup browser costs that nobody stopped. */
+/** What a backup browser costs that may have been made but was never given to us,
+ * so that its last use is unknown. */
 const UNSTOPPED_USD = backupBrowserUsd({
   ms: BACKUP_BROWSER_MINUTES * 60_000,
 });
@@ -588,7 +594,12 @@ export function kernelYardReader(
     open: OpenBackupYardBrowser,
   ): Promise<Backup | null> => {
     const held = await state.backups.get(host)?.catch(() => null);
-    if (held && now() - held.startedAt < BACKUP_MAX_AGE_MS) return held;
+    if (
+      held &&
+      now() - held.startedAt < BACKUP_MAX_AGE_MS &&
+      now() - held.lastUsedAt < BACKUP_REUSE_WITHIN_MS
+    )
+      return held;
     if (held) await dropBackup(host, held);
     if (
       (await countRows(BACKUP_UNAVAILABLE_ROW)) > 0 ||
@@ -628,8 +639,11 @@ export function kernelYardReader(
   const dropBackup = async (host: string, backup: Backup) => {
     state.backups.delete(host);
     if (await backup.browser.remove()) return;
-    // It bills until it ends by itself.
-    backup.lastUsedAt = backup.startedAt + BACKUP_BROWSER_MINUTES * 60_000;
+    // It bills until it ends by itself, unused.
+    backup.lastUsedAt =
+      Math.max(backup.lastUsedAt, now()) + BACKUP_BROWSER_IDLE_SECONDS * 1_000;
+    // This chunk may not have used it, and `settle` must still save that cost.
+    usedBackups.set(backup, host);
   };
 
   /** Null: the service gives no browser, so nothing was sent to the yard. */

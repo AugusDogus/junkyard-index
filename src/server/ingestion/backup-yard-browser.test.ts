@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { backupBrowserUsd, tinyfishBackup } from "./backup-yard-browser";
+import {
+  backupBrowserUsd,
+  BackupYardBrowserError,
+  tinyfishBackup,
+} from "./backup-yard-browser";
 
 const CDP = "wss://session-secret.test/abc";
 const CREATED = { session_id: "session-secret/1", cdp_url: CDP };
@@ -129,6 +133,38 @@ test("only an account without credit makes the service unavailable", async () =>
     const cause = await failure(tinyfishBackup("key-1", { fetch })());
     expect(cause).toHaveProperty("unavailable", status === 402);
     expect(calls).toHaveLength(1);
+  }
+});
+
+/** An answer whose body fails when it is cancelled, as a cut-off one does. */
+const cutOff = (status: number) =>
+  new Response(
+    new ReadableStream({
+      cancel: () => {
+        throw new Error("the stream was cut off");
+      },
+    }),
+    { status },
+  );
+
+test("a cut-off refusal still says that the account has no credit", async () => {
+  const { fetch } = service(() => cutOff(402));
+  const cause = await failure(tinyfishBackup("key-1", { fetch })());
+  expect(cause).toBeInstanceOf(BackupYardBrowserError);
+  expect(cause).toMatchObject({ unavailable: true, mayBeRunning: false });
+});
+
+test("a cut-off answer to a stop does not make the stop fail", async () => {
+  for (const [status, stopped] of [
+    [200, true],
+    [404, true],
+    [503, false],
+  ] as const) {
+    const browser = await tinyfishBackup("key-1", {
+      fetch: async (_, { method }) =>
+        method === "POST" ? Response.json(CREATED) : cutOff(status),
+    })();
+    expect(await browser.remove()).toBe(stopped);
   }
 });
 

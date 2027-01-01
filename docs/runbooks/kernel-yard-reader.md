@@ -63,8 +63,10 @@ own US proxy. The other yards stay in Kernel's browser.
 - TinyFish clears the check only when its box is clicked, so the open script
   clicks it 8, 16 and 26 seconds after the landing page loaded, for as long as the
   check stays, and waits up to 40 seconds in all. In tests on January 1, 2027 no
-  open cleared without the click (0 of 3) and every open with it did (14 of 14,
-  across all eight yards, 17 to 28 seconds each). Kernel's own open does not click.
+  open cleared without the click (0 of 3) and every open with it did: 13 of 13
+  through TinyFish's own US proxy, which the crawler uses, and 1 of 1 through
+  Evomi (14 of 14 in all, across all eight yards, 17 to 28 seconds each). Kernel's
+  own open does not click.
 - It gets one try. If the check does not clear there either, or its pages keep
   meeting it, the yard stops for the day and keeps its cars. It also stops at its
   fourth failed open or read there in a day (`kernel-yards:backup-failed:<host>:`).
@@ -79,15 +81,19 @@ own US proxy. The other yards stay in Kernel's browser.
   the same day. A browser that Kernel closed is replaced at Kernel.
 - It costs $0.002 a minute, with no charge for traffic. It counts against URG's
   caps below: its ledger row (`kernel-yards:backup-browser:<host>:`) lasts as long
-  as its cost would buy of a Kernel browser. A browser that may be running but that
-  nobody could stop counts for 15 minutes, $0.03.
+  as its cost would buy of a Kernel browser. When TinyFish may have made a browser
+  but did not give it to us, it counts for the free tier's full 15 minutes, $0.03.
+  When the reader drops a browser and TinyFish does not confirm the stop, its time
+  so far counts plus the 5 minutes it stays up unused, $0.01 more.
 - The account's balance: `GET https://agent.tinyfish.ai/v1/wallet` with the same
   key. Nothing in the crawler reads it, so check it by hand and warn the owner
   when it is below $3.
 - A browser is stopped with `DELETE https://api.browser.tinyfish.ai/<session_id>`.
   The Worker's release at the end of a pass stops it too. If that is lost,
-  TinyFish ends it after 300 seconds without use (`timeout_seconds`). The free
-  tier allows at most 15 minutes, so a browser is replaced after 12.
+  TinyFish ends it after 300 seconds without use (`timeout_seconds`), and bills
+  until then. So the reader replaces a browser left unused for 270 seconds. The
+  free tier also ends any browser after 15 minutes, used or not, so one is
+  replaced after 12. Neither replacement counts as a failure of the yard.
 - Logs: `kernel_yard_backup` when a yard moves, `kernel_yard_backup_failed` when
   TinyFish gave no browser. To send a yard back to Kernel the same day, remove
   its `kernel-yards:backup:<host>:` row.

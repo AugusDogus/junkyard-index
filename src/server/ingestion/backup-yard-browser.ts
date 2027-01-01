@@ -11,7 +11,8 @@ export interface BackupYardBrowser {
    * first run also connects to the browser. */
   readonly run: (code: string, seconds: number) => Promise<unknown>;
   /** Stops it, which ends its billing. Never fails: false when the service did
-   * not confirm, and then it ends after `BACKUP_BROWSER_MINUTES`. */
+   * not confirm, and then it ends once unused for
+   * `BACKUP_BROWSER_IDLE_SECONDS`. */
   readonly remove: () => Promise<boolean>;
 }
 
@@ -23,9 +24,8 @@ export type OpenBackupYardBrowser = () => Promise<BackupYardBrowser>;
  * (about seven minutes), after which the Worker has every browser stopped. */
 export const BACKUP_BROWSER_MINUTES = 15;
 
-/** The service ends a browser left unused this long. Longer than any gap
- * between the chunks of a pass. */
-const BACKUP_BROWSER_IDLE_SECONDS = 300;
+/** The service ends a browser left unused this long, and bills until then. */
+export const BACKUP_BROWSER_IDLE_SECONDS = 300;
 
 /** What one browser costs: $0.002 a minute, its proxy traffic included. */
 export const backupBrowserUsd = (use: { readonly ms: number }): number =>
@@ -108,7 +108,7 @@ export const tinyfishBackup =
         true,
       );
     if (!response.ok) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => undefined);
       throw new BackupYardBrowserError(
         `TinyFish answered HTTP ${response.status} to a new browser.`,
         response.status >= 500,
@@ -133,7 +133,7 @@ export const tinyfishBackup =
           headers: { "X-API-Key": apiKey },
           signal: AbortSignal.timeout(STOP_TIMEOUT_MS),
         }).catch(() => null);
-        await stopped?.body?.cancel();
+        await stopped?.body?.cancel().catch(() => undefined);
         if (stopped?.ok || stopped?.status === 404) return true;
       }
       return false;
