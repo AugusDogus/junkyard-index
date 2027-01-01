@@ -29,7 +29,7 @@ import {
   URGIIS_CHALLENGE_READER,
   type UrgiisChallengeReader,
 } from "./browser-providers";
-import { browserUseBackup } from "./backup-yard-browser";
+import { tinyfishBackup } from "./backup-yard-browser";
 import { KernelUsage } from "./kernel-usage";
 import {
   kernelYardReader,
@@ -863,8 +863,8 @@ export const urgiisChallengeReader = (
         kernelYardReader({
           apiKey,
           ledger,
-          backup: config.browserUseApiKey
-            ? browserUseBackup(config.browserUseApiKey)
+          backup: config.tinyfishApiKey
+            ? tinyfishBackup(config.tinyfishApiKey)
             : null,
           spent: async (now) => {
             const cap = await KernelUsage.capReached(ledger, "urgiis", now);

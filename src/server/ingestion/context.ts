@@ -11,7 +11,7 @@ export interface IngestionConfig {
   hyperbrowserApiKey: string;
   /** Unset fails every Kernel browser create with `KernelKeyMissing`. */
   kernelApiKey: string | undefined;
-  browserUseApiKey?: string | undefined;
+  tinyfishApiKey?: string | undefined;
   /** Strictly opt-in per-request HTTP proxy URL for IP-blocked connectors. */
   ingestionProxyUrl?: string;
   /** Reads Cloudflare-challenged pages; null fails those reads. */

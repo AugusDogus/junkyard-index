@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   BackupYardBrowserError,
-  browserUseBackup,
+  tinyfishBackup,
   type OpenBackupYardBrowser,
 } from "./backup-yard-browser";
 import { KernelUsage } from "./kernel-usage";
@@ -988,8 +988,8 @@ test("three lost chunk replies in a day stop the yards, unvisited", async () => 
   expect(untouched.calls).toEqual([]);
 });
 
-/** Browser Use, answering each script with the next of `results`. */
-function backupService(results: unknown[]) {
+/** TinyFish, answering each script with the next of `results`. */
+function backupService(results: unknown[], onRun = () => {}) {
   const answers = [...results];
   const seen = { opened: 0, removed: 0, runs: 0 };
   const open: OpenBackupYardBrowser = async () => {
@@ -997,6 +997,7 @@ function backupService(results: unknown[]) {
     return {
       run: async () => {
         seen.runs++;
+        onRun();
         const answer = answers.shift();
         if (answer instanceof Error) throw answer;
         return answer;
@@ -1014,8 +1015,10 @@ const events = (lines: string[]) =>
 
 test("a yard refused by Kernel is read through the backup for the rest of the day, and the others stay in Kernel", async () => {
   const server = kernel([OPEN, PAGE, STUCK, PAGE]);
-  const backup = backupService([OPEN, { ...PAGE, bytes: 30_000 }, PAGE]);
-  const { chunk, ledger, lines, state } = withState(server, backup.open);
+  const backup = backupService([OPEN, PAGE, PAGE], () => {
+    clock.now += 20_000;
+  });
+  const { chunk, clock, ledger, lines, state } = withState(server, backup.open);
   const first = chunk();
   await read(first, "good.test");
   expect((await read(first, "refused.test")).status).toBe(200);
@@ -1028,19 +1031,18 @@ test("a yard refused by Kernel is read through the backup for the rest of the da
   expect(server.created()).toBe(1);
   expect(backup.seen).toEqual({ opened: 1, removed: 0, runs: 3 });
   expect(events(lines)).toContain("kernel_yard_backup");
-  // One open and about 30 KB, at the backup's prices.
+  // A minute of use, and the pause before the last page.
   const [row] = (await ledger.listSince("urgiis", 0)).filter(({ id }) =>
     id.startsWith("kernel-yards:backup-browser:refused.test:"),
   );
   if (typeof row?.endedAt !== "number")
     throw new Error("the backup's row was not closed");
   const usd = ((row.endedAt - row.startedAt) / 3_600_000) * 0.48;
-  expect(usd).toBeGreaterThan(0.0325);
-  expect(usd).toBeLessThan(0.034);
+  expect(usd).toBeCloseTo((1 + 3.5 / 60) * 0.002, 6);
   const yard = ledger
     .recordedYardReads()
     .find(({ host }) => host === "refused.test");
-  expect(yard?.usd).toBeGreaterThan(0.0325);
+  expect(yard?.usd).toBeCloseTo((40 / 60) * 0.002, 4);
   expect(await KernelYardState.release(state)).toBe(true);
   expect(backup.seen.removed).toBe(1);
 });
@@ -1058,7 +1060,7 @@ test("a yard the backup cannot open either stops for the day, without another tr
 test("without a browser from the backup service, the yard gets a new Kernel browser", async () => {
   const server = kernel([STUCK, OPEN, PAGE]);
   const { chunk, lines } = withState(server, async () => {
-    throw new BackupYardBrowserError("Browser Use answered HTTP 402.", false);
+    throw new BackupYardBrowserError("TinyFish answered HTTP 429.", false);
   });
   expect((await read(chunk())).status).toBe(200);
   expect(server.created()).toBe(2);
@@ -1069,10 +1071,10 @@ test("without a browser from the backup service, the yard gets a new Kernel brow
   ]);
 });
 
-/** Browser Use out of credit, counting the requests it gets. */
+/** TinyFish out of credit, counting the requests it gets. */
 function outOfCredit() {
   const seen = { asked: 0 };
-  const open = browserUseBackup("key-1", {
+  const open = tinyfishBackup("key-1", {
     fetch: async () => {
       seen.asked++;
       return new Response(null, { status: 402 });
@@ -1088,7 +1090,7 @@ const rowsOf = async (
     id.startsWith(`kernel-yards:${kind}:`),
   );
 
-test("Browser Use out of credit is asked once, costs nothing, and every yard finishes in Kernel", async () => {
+test("TinyFish out of credit is asked once, costs nothing, and every yard finishes in Kernel", async () => {
   const server = kernel([
     ...[OPEN, PAGE], // good.test in b1
     ...[STUCK, OPEN, PAGE], // first.test moves to b2
@@ -1150,7 +1152,7 @@ test("a yard that moved before the credit ran out gets its Kernel try and its ne
   }
 });
 
-test("Browser Use is asked again the next UTC day", async () => {
+test("TinyFish is asked again the next UTC day", async () => {
   const server = kernel([STUCK, OPEN, PAGE, OPEN, PAGE, STUCK, OPEN, PAGE]);
   const backup = outOfCredit();
   const { chunk, clock } = withState(server, backup.open);
@@ -1159,6 +1161,135 @@ test("Browser Use is asked again the next UTC day", async () => {
   await read(chunk(), "good.test");
   await read(chunk());
   expect(backup.seen.asked).toBe(2);
+});
+
+type OpenScript = (page: unknown, date: unknown) => Promise<unknown>;
+const AsyncFunction: new (
+  page: string,
+  date: string,
+  code: string,
+) => OpenScript = Object.getPrototypeOf(async () => undefined).constructor;
+
+/** Runs an open script on a page that stays on the check until `clearsAt`, and
+ * returns when and where it clicked. Its clock moves only as the script waits. */
+async function runOpen(
+  code: string,
+  options: {
+    clearsAt?: number;
+    frame?: () => Promise<unknown>;
+  } = {},
+) {
+  const loadMs = 2_000;
+  let now = 0;
+  let seen: (response: unknown) => void = () => undefined;
+  const clicks: { at: number; x: number; y: number }[] = [];
+  const main = {};
+  const answer = (challenged: boolean) =>
+    seen({
+      frame: () => main,
+      request: () => ({ isNavigationRequest: () => true }),
+      status: () => (challenged ? 403 : 200),
+      headers: () => (challenged ? { "cf-mitigated": "challenge" } : {}),
+    });
+  const box = async () => ({ x: 100, y: 200, width: 300, height: 64 });
+  const page = {
+    on: (_: string, listener: typeof seen) => {
+      seen = listener;
+    },
+    off: () => undefined,
+    mainFrame: () => main,
+    goto: async () => {
+      now += loadMs;
+      answer(true);
+    },
+    waitForTimeout: async (ms: number) => {
+      now += ms;
+      if (now - loadMs >= (options.clearsAt ?? Infinity)) answer(false);
+    },
+    waitForLoadState: async () => undefined,
+    frames: () => [
+      { url: () => "https://yard.test/parts/makes/" },
+      {
+        url: () => "https://challenges.cloudflare.com/turnstile/x",
+        frameElement: options.frame ?? (async () => ({ boundingBox: box })),
+      },
+    ],
+    mouse: {
+      click: async (x: number, y: number) => {
+        clicks.push({ at: now - loadMs, x, y });
+        throw new Error("the page moved on");
+      },
+    },
+  };
+  const result = await new AsyncFunction("page", "Date", code)(page, {
+    now: () => now,
+  });
+  return { result, clicks, ms: now };
+}
+
+/** The open scripts that Kernel and the backup were sent, and the backup's limit. */
+async function openScripts() {
+  const server = kernel([STUCK]);
+  const sent: { code: string; seconds: number }[] = [];
+  const { chunk } = withState(server, async () => ({
+    run: async (code, seconds) => {
+      sent.push({ code, seconds });
+      return sent.length === 1 ? OPEN : PAGE;
+    },
+    remove: async () => true,
+  }));
+  await read(chunk());
+  const [backup] = sent;
+  if (!backup) throw new Error("the backup was not used");
+  return { kernel: String(server.calls[1]?.body.code), backup };
+}
+
+test("the backup clicks Cloudflare's box 8, 16 and 26 seconds after loading, and Kernel never does", async () => {
+  const { kernel: kernelCode, backup } = await openScripts();
+  expect(backup.seconds).toBe(50);
+  const stuck = await runOpen(backup.code);
+  expect(stuck.clicks).toEqual(
+    [8_000, 16_000, 26_000].map((at) => ({ at, x: 130, y: 232 })),
+  );
+  expect(stuck.result).toEqual(STUCK);
+  expect(stuck.ms).toBe(40_000);
+
+  const inKernel = await runOpen(kernelCode);
+  expect(inKernel.clicks).toEqual([]);
+  expect(inKernel.ms).toBe(35_000);
+  expect(kernelCode).not.toMatch(/mouse|challenges\.cloudflare/);
+});
+
+test("the backup stops clicking once the check clears", async () => {
+  const { backup } = await openScripts();
+  for (const [clearsAt, clicks] of [
+    [3_000, 0],
+    [8_000, 0],
+    [10_000, 1],
+    [17_000, 2],
+  ] as const) {
+    const opened = await runOpen(backup.code, { clearsAt });
+    expect(opened.result).toEqual(OPEN);
+    expect(opened.clicks).toHaveLength(clicks);
+    expect(opened.ms).toBe(2_000 + clearsAt);
+  }
+});
+
+test("a check box that cannot be found is not clicked, and the open goes on", async () => {
+  const { backup } = await openScripts();
+  const gone = async () => {
+    throw new Error("the frame was detached");
+  };
+  for (const frame of [
+    gone,
+    async () => null,
+    async () => ({ boundingBox: gone }),
+    async () => ({ boundingBox: async () => null }),
+  ]) {
+    const opened = await runOpen(backup.code, { clearsAt: 30_000, frame });
+    expect(opened.result).toEqual(OPEN);
+    expect(opened.clicks).toEqual([]);
+  }
 });
 
 test("a browser Kernel closed is replaced at Kernel, not by the backup", async () => {
@@ -1249,7 +1380,7 @@ test("a moved yard goes back to Kernel's rules when the service gives no more br
   let asked = 0;
   const { chunk, state } = withState(server, async () => {
     if (++asked === 1) return backup.open();
-    throw new BackupYardBrowserError("Browser Use answered HTTP 503.", true);
+    throw new BackupYardBrowserError("TinyFish answered HTTP 503.", true);
   });
   expect((await read(chunk())).status).toBe(200);
   await KernelYardState.release(state);
@@ -1304,9 +1435,9 @@ test("a backup browser nobody could stop, or that may exist, is counted for its 
     const [row] = rows;
     if (typeof row?.endedAt !== "number")
       throw new Error("the row was not closed");
-    // Twenty minutes at $0.06 an hour, in Kernel's time.
+    // Fifteen minutes at $0.002 a minute, in Kernel's time.
     const usd = ((row.endedAt - row.startedAt) / 3_600_000) * 0.48;
-    expect(usd).toBeCloseTo(mayBeRunning ? 0.02 : 0, 4);
+    expect(usd).toBeCloseTo(mayBeRunning ? 0.03 : 0, 4);
   }
   const { chunk, ledger } = withState(kernel([STUCK]), async () => ({
     run: async () => STUCK,
@@ -1320,8 +1451,9 @@ test("a backup browser nobody could stop, or that may exist, is counted for its 
   );
   if (typeof row?.endedAt !== "number")
     throw new Error("the row was not closed");
-  expect(((row.endedAt - row.startedAt) / 3_600_000) * 0.48).toBeGreaterThan(
-    0.05,
+  expect(((row.endedAt - row.startedAt) / 3_600_000) * 0.48).toBeCloseTo(
+    0.03,
+    4,
   );
 });
 
@@ -1339,17 +1471,26 @@ test("a spent cap opens no backup browser", async () => {
 
 test("the backup's cost counts against URG's caps", async () => {
   const server = kernel([STUCK]);
-  const backup = backupService([OPEN, { ...PAGE, bytes: 200e6 }]);
+  const backup = backupService([OPEN, PAGE], () => {
+    clock.now += 5 * 60_000;
+  });
   const { chunk, ledger, clock } = withState(server, backup.open);
+  // $0.89 of the day's $0.90 is spent already.
+  await ledger.recordStart({
+    id: "earlier",
+    source: "urgiis",
+    mode: "headful",
+    startedAt: DAY,
+  });
+  await ledger.recordEnd("earlier", DAY + (0.89 / 0.48) * 3_600_000);
+  const cap = () =>
+    KernelUsage.capReached(ledger, "urgiis", new Date(clock.now));
+  clock.now += 2 * 3_600_000;
+  expect(await cap()).toBeNull();
   const reader = chunk();
   await read(reader);
   await reader.settle();
-  const cap = await KernelUsage.capReached(
-    ledger,
-    "urgiis",
-    new Date(clock.now),
-  );
-  expect(cap?.cap).toBe("daily");
+  expect((await cap())?.cap).toBe("daily");
 });
 
 test("an aborted backup read keeps the browser and opens the yard again", async () => {

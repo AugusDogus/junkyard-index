@@ -108,6 +108,11 @@ const BILLED_TAIL_MS = 15_000;
 const CHECK_STAYED = "the Cloudflare check did not clear";
 const OPEN_SECONDS = 35;
 const OPEN_GOTO_SECONDS = 25;
+/** The backup's check clears only once its box is clicked, which took 17 to 28
+ * seconds (January 1, 2027). */
+const BACKUP_OPEN_SECONDS = 40;
+/** When the box is clicked, in seconds after the landing page loaded. */
+const BACKUP_CLICK_SECONDS = [8, 16, 26];
 /** Times one browser may meet the check again on a yard's pages. Its pass
  * lasts longer than a browser is used, so even one is unusual. */
 const MAX_EXPIRED = 3;
@@ -143,15 +148,32 @@ const PageSchema = z.object({
   redirected: z.boolean(),
   headers: z.record(z.string(), z.string()),
   body: z.string(),
-  /** What the page moved over the network, when the browser says. */
-  bytes: z.number().nonnegative().optional(),
 });
 type Page = z.infer<typeof PageSchema>;
 
+const WAIT_FOR_CHECK = `while (last.challenged && Date.now() < end) await page.waitForTimeout(250);`;
+
+/** Waits like `WAIT_FOR_CHECK`, and clicks Cloudflare's check box. */
+const CLICK_CHECK = `const clicks = ${JSON.stringify(BACKUP_CLICK_SECONDS.map((seconds) => seconds * 1_000))};
+    const loaded = Date.now();
+    while (last.challenged && Date.now() < end) {
+      await page.waitForTimeout(250);
+      if (!last.challenged || clicks.length === 0 || Date.now() - loaded < clicks[0]) continue;
+      clicks.shift();
+      const frame = page.frames().find((f) => f.url().includes("challenges.cloudflare.com"));
+      const el = frame ? await frame.frameElement().catch(() => null) : null;
+      const box = el ? await el.boundingBox().catch(() => null) : null;
+      if (box && last.challenged) await page.mouse.click(box.x + 30, box.y + box.height / 2).catch(() => {});
+    }`;
+
 /** Loads the landing page until it arrives without the check, and returns the
  * last answer's status and whether that was still the check. */
-const openCode = (landing: string) => `
-  const end = Date.now() + ${OPEN_SECONDS * 1_000};
+const openCode = (
+  landing: string,
+  seconds = OPEN_SECONDS,
+  waitForCheck = WAIT_FOR_CHECK,
+) => `
+  const end = Date.now() + ${seconds * 1_000};
   let last = { status: 0, challenged: true };
   const seen = (r) => {
     if (r.frame() === page.mainFrame() && r.request().isNavigationRequest() && (r.status() < 300 || r.status() >= 400))
@@ -160,7 +182,7 @@ const openCode = (landing: string) => `
   page.on("response", seen);
   try {
     await page.goto(${JSON.stringify(landing)}, { waitUntil: "domcontentloaded", timeout: ${OPEN_GOTO_SECONDS * 1_000} });
-    while (last.challenged && Date.now() < end) await page.waitForTimeout(250);
+    ${waitForCheck}
     if (!last.challenged) await page.waitForLoadState("domcontentloaded");
   } finally {
     page.off("response", seen);
@@ -175,10 +197,8 @@ const readCode = (url: string, timeoutMs: number) => `
       return await page.evaluate(async ([url, timeoutMs, max]) => {
         const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
         const body = await r.text();
-        const bytes = performance.getEntriesByName(r.url).at(-1)?.transferSize || undefined;
-        performance.clearResourceTimings();
         return { status: r.status, url: r.url, redirected: r.redirected,
-          headers: Object.fromEntries(r.headers), body: body.slice(0, max + 1), bytes };
+          headers: Object.fromEntries(r.headers), body: body.slice(0, max + 1) };
       }, ${JSON.stringify([url, timeoutMs, MAX_BODY_CHARS])});
     } catch (error) {
       if (reload === ${RELOADS} || !/context was destroyed|Failed to fetch/.test(String(error))) throw error;
@@ -190,8 +210,6 @@ const readCode = (url: string, timeoutMs: number) => `
 /** What a backup browser costs that nobody stopped. */
 const UNSTOPPED_USD = backupBrowserUsd({
   ms: BACKUP_BROWSER_MINUTES * 60_000,
-  opens: 0,
-  pageBytes: 0,
 });
 
 /** What a read answers when its landing page did not. A 404 or 410 would say
@@ -243,8 +261,6 @@ interface Backup {
   opened: boolean;
   /** Never reset, like a tab's. */
   expired: number;
-  opens: number;
-  pageBytes: number;
   lastUsedAt: number;
   /** Its cost that earlier chunks logged. */
   loggedUsd: number;
@@ -549,8 +565,6 @@ export function kernelYardReader(
         startedAt,
         opened: false,
         expired: 0,
-        opens: 0,
-        pageBytes: 0,
         lastUsedAt: now(),
         loggedUsd: 0,
       };
@@ -699,10 +713,12 @@ export function kernelYardReader(
       onPhase?.("reading");
       for (let reopened = false; ; reopened = true) {
         if (!backup.opened) {
-          backup.opens++;
           if (yard) yard.opens++;
           const opened = OpenedSchema.parse(
-            await run(openCode(landing), OPEN_SECONDS + 10),
+            await run(
+              openCode(landing, BACKUP_OPEN_SECONDS, CLICK_CHECK),
+              BACKUP_OPEN_SECONDS + 10,
+            ),
           );
           if (opened.challenged)
             throw await stop("the Cloudflare check did not clear");
@@ -716,7 +732,6 @@ export function kernelYardReader(
         const page = PageSchema.parse(
           await run(readCode(url, timeoutMs), Math.ceil(timeoutMs / 1_000) + 5),
         );
-        backup.pageBytes += page.bytes ?? page.body.length;
         if (page.headers["cf-mitigated"] === undefined) return page;
         backup.opened = false;
         if (reopened || ++backup.expired > MAX_EXPIRED)
@@ -1156,12 +1171,8 @@ export function kernelYardReader(
       }
       const backupUsd = new Map<string, number>();
       for (const [backup, host] of usedBackups) {
-        const { rowId, startedAt, opens, pageBytes } = backup;
-        const spent = backupBrowserUsd({
-          ms: backup.lastUsedAt - startedAt,
-          opens,
-          pageBytes,
-        });
+        const { rowId, startedAt } = backup;
+        const spent = backupBrowserUsd({ ms: backup.lastUsedAt - startedAt });
         backupUsd.set(
           host,
           (backupUsd.get(host) ?? 0) + spent - backup.loggedUsd,

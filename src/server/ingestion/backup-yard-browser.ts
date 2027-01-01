@@ -2,9 +2,9 @@ import { z } from "zod";
 import { protectedCrawlHosts } from "./crawl-origin-guard";
 
 /**
- * A Browser Use cloud browser behind its own US residential proxy, for a yard
- * whose Cloudflare check did not clear in Kernel (docs/runbooks/kernel-yard-reader.md).
- * It keeps the service's own identity: no user agent is set.
+ * A TinyFish cloud browser behind its own US proxy, for a yard whose Cloudflare
+ * check did not clear in Kernel (docs/runbooks/kernel-yard-reader.md). It keeps
+ * the service's own identity: no user agent is set.
  */
 export interface BackupYardBrowser {
   /** Runs Playwright `code` with `page` in scope, as Kernel's execute does. The
@@ -19,26 +19,27 @@ export interface BackupYardBrowser {
  * stopped from then on. */
 export type OpenBackupYardBrowser = () => Promise<BackupYardBrowser>;
 
-/** Longer than a pass (about seven minutes), after which the Worker has every
- * browser stopped. */
-export const BACKUP_BROWSER_MINUTES = 20;
+/** The longest the service's free tier keeps a browser. Longer than a pass
+ * (about seven minutes), after which the Worker has every browser stopped. */
+export const BACKUP_BROWSER_MINUTES = 15;
 
-/** What one browser and its proxy traffic cost, rounded up: $0.06 an hour and
- * $5 a GB. Opening a yard moved 4 to 6.2 MB, most of it the landing page
- * (measured December 31, 2026). */
-export const backupBrowserUsd = (use: {
-  readonly ms: number;
-  readonly opens: number;
-  readonly pageBytes: number;
-}): number =>
-  (use.ms / 3_600_000) * 0.06 + ((use.opens * 6.5e6 + use.pageBytes) / 1e9) * 5;
+/** The service ends a browser left unused this long. Longer than any gap
+ * between the chunks of a pass. */
+const BACKUP_BROWSER_IDLE_SECONDS = 300;
 
-const API = "https://api.browser-use.com/api/v4/browsers";
+/** What one browser costs: $0.002 a minute, its proxy traffic included. */
+export const backupBrowserUsd = (use: { readonly ms: number }): number =>
+  (use.ms / 60_000) * 0.002;
+
+const API = "https://api.browser.tinyfish.ai";
 const CREATE_TIMEOUT_MS = 10_000;
 const CONNECT_TIMEOUT_MS = 20_000;
 /** Two tries fit in the eight seconds the Worker gives a release. */
 const STOP_TIMEOUT_MS = 3_500;
-const CreatedSchema = z.object({ id: z.string(), cdpUrl: z.string() });
+const CreatedSchema = z.object({
+  session_id: z.string().min(1),
+  cdp_url: z.string().min(1),
+});
 
 /** Its message never holds the service's own text, which can name a session. */
 export class BackupYardBrowserError extends Error {
@@ -77,7 +78,7 @@ const connectPage = async (cdpUrl: string): Promise<Connection> => {
   };
 };
 
-export const browserUseBackup =
+export const tinyfishBackup =
   (
     apiKey: string,
     options: {
@@ -94,26 +95,22 @@ export const browserUseBackup =
         "The backup browser is not used while a crawl fence is enrolled.",
         false,
       );
-    const headers = {
-      "X-Browser-Use-API-Key": apiKey,
-      "Content-Type": "application/json",
-    };
     const response = await send(API, {
       method: "POST",
-      headers,
-      // Without `proxyCountryCode` it uses a US residential proxy.
-      body: JSON.stringify({ timeout: BACKUP_BROWSER_MINUTES }),
+      headers: { "X-API-Key": apiKey, "Content-Type": "application/json" },
+      // Without `proxy_config` it uses the service's own US proxy.
+      body: JSON.stringify({ timeout_seconds: BACKUP_BROWSER_IDLE_SECONDS }),
       signal: AbortSignal.timeout(CREATE_TIMEOUT_MS),
     }).catch(() => null);
     if (response === null)
       throw new BackupYardBrowserError(
-        "Browser Use did not answer the request for a new browser.",
+        "TinyFish did not answer the request for a new browser.",
         true,
       );
     if (!response.ok) {
       await response.body?.cancel();
       throw new BackupYardBrowserError(
-        `Browser Use answered HTTP ${response.status} to a new browser.`,
+        `TinyFish answered HTTP ${response.status} to a new browser.`,
         response.status >= 500,
         response.status === 402,
       );
@@ -123,18 +120,17 @@ export const browserUseBackup =
     );
     if (!created.success)
       throw new BackupYardBrowserError(
-        "Browser Use's answer did not describe a browser.",
+        "TinyFish's answer did not describe a browser.",
         true,
       );
-    const { id, cdpUrl } = created.data;
+    const { session_id: sessionId, cdp_url: cdpUrl } = created.data;
     let connection: Promise<Connection> | null = null;
 
     const stop = async () => {
       for (let attempt = 0; attempt < 2; attempt++) {
-        const stopped = await send(`${API}/${encodeURIComponent(id)}`, {
-          method: "PATCH",
-          headers,
-          body: JSON.stringify({ action: "stop" }),
+        const stopped = await send(`${API}/${encodeURIComponent(sessionId)}`, {
+          method: "DELETE",
+          headers: { "X-API-Key": apiKey },
           signal: AbortSignal.timeout(STOP_TIMEOUT_MS),
         }).catch(() => null);
         await stopped?.body?.cancel();

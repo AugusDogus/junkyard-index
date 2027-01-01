@@ -39,7 +39,7 @@ export const ingestionContainerProps = Effect.gen(function* () {
 
   const hyperbrowserKey = yield* Config.option(Config.Redacted("HYPERBROWSER_API_KEY"));
   const kernelKey = yield* Config.option(Config.Redacted("KERNEL_API_KEY"));
-  const browserUseKey = yield* Config.option(Config.Redacted("BROWSER_USE_API_KEY"));
+  const tinyfishKey = yield* Config.option(Config.Redacted("TINYFISH_API_KEY"));
   const ingestionProxyUrl = yield* Config.option(Config.Redacted("INGESTION_PROXY_URL"));
   const boatApiKey = yield* Config.option(Config.Redacted("BOAT_API_KEY"));
   const boatSandbox = yield* Config.option(Config.NonEmptyString("BOAT_READER_SANDBOX_ID"));
@@ -77,7 +77,7 @@ export const ingestionContainerProps = Effect.gen(function* () {
         ? { HYPERBROWSER_API_KEY: hyperbrowserKey.value }
         : undefined),
       ...(Option.isSome(kernelKey) ? { KERNEL_API_KEY: kernelKey.value } : undefined),
-      ...(Option.isSome(browserUseKey) ? { BROWSER_USE_API_KEY: browserUseKey.value } : undefined),
+      ...(Option.isSome(tinyfishKey) ? { TINYFISH_API_KEY: tinyfishKey.value } : undefined),
       ...(Option.isSome(ingestionProxyUrl)
         ? { INGESTION_PROXY_URL: ingestionProxyUrl.value }
         : undefined),
