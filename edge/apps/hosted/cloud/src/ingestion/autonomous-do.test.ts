@@ -103,7 +103,7 @@ import type { BetterStackFetch, ProviderReportState } from "./better-stack-provi
 import { IngestionDay, type ChunkResponse, type IngestionSourceDay } from "./contracts.ts";
 import type { RunDiagnostics } from "./run-diagnostics.ts";
 import { packCensusState } from "./urgiis-terminal-bridge.ts";
-import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
+import { useIngestionTestClock } from "./ingestion-clock-test-fixtures.ts";
 
 useIngestionTestClock();
 

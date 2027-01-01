@@ -28,7 +28,7 @@ import {
   systemicOutageAlertKey,
   type SystemicOutageWebhookPayload,
 } from "./systemic-outage.ts";
-import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
+import { useIngestionTestClock } from "./ingestion-clock-test-fixtures.ts";
 
 useIngestionTestClock();
 

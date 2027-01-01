@@ -9,6 +9,7 @@ export function useIngestionTestClock() {
   beforeEach(() => {
     setSystemTime(noon);
     const start = performance.now();
+    // Date.now() advances with elapsed milliseconds while new Date() stays pinned at noon UTC.
     Date.now = () => noon + Math.floor(performance.now() - start);
   });
 

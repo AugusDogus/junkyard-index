@@ -44,7 +44,7 @@ import {
   parseRecordingUploadPath,
   type StreamingRecordingBucket,
 } from "./recordings.ts";
-import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
+import { useIngestionTestClock } from "./ingestion-clock-test-fixtures.ts";
 
 useIngestionTestClock();
 

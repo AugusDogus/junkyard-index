@@ -86,7 +86,7 @@ import {
   MAX_STORAGE_UNAVAILABLE_DEFERRALS,
   STORAGE_UNAVAILABLE_COOLDOWN_MS,
 } from "./schedule.ts";
-import { useIngestionTestClock } from "./ingestion-clock.fixtures.ts";
+import { useIngestionTestClock } from "./ingestion-clock-test-fixtures.ts";
 
 useIngestionTestClock();
 
