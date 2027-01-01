@@ -904,6 +904,12 @@ The tests compare this census with exported configured yards, including every Ho
 | -------------- | ------------------------------------------- | -------------- | --------------------------------------------------------------------------- | ---------- |
 | `upullitdavie` | `UPULLIT-DAVIE` U Pull It Davie (Davie, FL) | `self_service` | Davie’s Premier Self-Service Auto Parts ([yard](https://upullitdavie.com/)) | high       |
 
+### genesismetalrecycling
+
+| Source                  | Yard (canonical location code)                              | Type   | Evidence                                                                                     | Confidence |
+| ----------------------- | ----------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------- | ---------- |
+| `genesismetalrecycling` | `MADISON` Genesis Metal Recycling (Madison, North Carolina) | `both` | [Self-service pricing and paid parts pulling](https://genesismetalrecycling.com/parts-list/) | high       |
+
 ### upickitaz
 
 | Source      | Yard (canonical location code)                                                   | Type           | Evidence                                                                                   | Confidence |

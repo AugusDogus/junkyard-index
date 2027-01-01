@@ -144,6 +144,7 @@ const sourcePriorityRank = new Map<string, number>(
     "thoroldauto",
     "paulthin",
     "upickitaz",
+    "genesismetalrecycling",
     "autorecycler",
   ].map((name, index) => [name, index]),
 );

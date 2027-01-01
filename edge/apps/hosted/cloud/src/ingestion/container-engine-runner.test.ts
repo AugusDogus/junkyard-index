@@ -431,9 +431,9 @@ function makeSyntheticRow52Definition(
 }
 
 describe("container unified engine allowlists and registry", () => {
-  test("UNIFIED_ENGINE_CONTAINER_LIVE_SOURCES stays empty and UNIFIED_ENGINE_LIVE_SOURCES stays at 79", () => {
+  test("UNIFIED_ENGINE_CONTAINER_LIVE_SOURCES stays empty and UNIFIED_ENGINE_LIVE_SOURCES stays at 80", () => {
     expect(UNIFIED_ENGINE_CONTAINER_LIVE_SOURCES).toEqual([]);
-    expect(UNIFIED_ENGINE_LIVE_SOURCES).toHaveLength(79);
+    expect(UNIFIED_ENGINE_LIVE_SOURCES).toHaveLength(80);
     expect(isUnifiedEngineContainerLiveSource("row52")).toBe(false);
     expect(isUnifiedEngineContainerLiveSource("pyp")).toBe(false);
     expect(CONTAINER_ENGINE_SUPPORTED_SOURCES).toEqual([
