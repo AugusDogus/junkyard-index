@@ -34,6 +34,7 @@ import { ChunkRunnerError } from "./container-client.ts";
 import { IngestionDay, type ChunkResponse } from "./contracts.ts";
 import {
   decodeEngineHostCursor,
+  enginePartsPrefixForRun,
   isCorruptOrMissingPartStoreError,
   isResumableEngineEnvelope,
   registerEngineSource,
@@ -321,6 +322,8 @@ function createHttpEnginePartStore(options: {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const authHeader = `Bearer ${options.secret}`;
   const written = new Set<string>();
+  const touchedInScope = new Set<string>();
+  const scopePrefix = enginePartsPrefixForRun(options.scope);
 
   const endpointFor = (r2Key: string): string =>
     `${options.workerOrigin}/internal/engine-parts/${r2Key}`;
@@ -404,6 +407,10 @@ function createHttpEnginePartStore(options: {
             throw new Error(`HTTP ${res.status}: ${text.slice(0, 300)}`);
           }
 
+          if (r2Key.startsWith(scopePrefix)) {
+            touchedInScope.add(r2Key);
+          }
+
           return new Uint8Array(await res.arrayBuffer());
         },
         catch: (cause) =>
@@ -417,7 +424,7 @@ function createHttpEnginePartStore(options: {
 
     cleanup: () =>
       Effect.forEach(
-        [...written],
+        [...new Set([...written, ...touchedInScope])],
         (r2Key) =>
           Effect.tryPromise({
             try: async () => {

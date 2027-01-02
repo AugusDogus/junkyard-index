@@ -272,13 +272,16 @@ export function translateEngineChunkOutcome(params: {
   const { source, outcome, partStore, prevPagesDone, restartFlag, elapsedMs } = params;
 
   return ChunkRunOutcome.$match(outcome, {
-    Continue: ({ cursor, diagnostics }): Effect.Effect<ChunkResponse, ChunkRunnerError> =>
-      Effect.succeed({
+    Continue: ({ cursor, diagnostics }): Effect.Effect<ChunkResponse, ChunkRunnerError> => {
+      const restarted = restartFlag || diagnostics.restartedFromExpiry;
+      const effectivePrevPagesDone = restarted ? 0 : prevPagesDone;
+
+      return Effect.succeed({
         source,
         status: "paused" as const,
         terminal: false,
         cursor: encodeEngineHostCursor(cursor),
-        pagesProcessed: Math.max(0, cursor.counts.pagesDone - prevPagesDone),
+        pagesProcessed: Math.max(0, cursor.counts.pagesDone - effectivePrevPagesDone),
         raw: 0,
         processed: 0,
         rejected: 0,
@@ -287,9 +290,10 @@ export function translateEngineChunkOutcome(params: {
         yards: [],
         observedVins: [],
         errors: [],
-        ...(restartFlag ? { restart: true } : undefined),
+        ...(restarted ? { restart: true } : undefined),
         ...(diagnostics.warnings.length > 0 ? { warnings: [...diagnostics.warnings] } : undefined),
-      }),
+      });
+    },
 
     Defer: ({
       cursor,
@@ -298,6 +302,8 @@ export function translateEngineChunkOutcome(params: {
       httpStatus,
       diagnostics,
     }): Effect.Effect<ChunkResponse, ChunkRunnerError> => {
+      const restarted = restartFlag || diagnostics.restartedFromExpiry;
+      const effectivePrevPagesDone = restarted ? 0 : prevPagesDone;
       const boundedDeferMs = Math.max(1, Math.ceil(deferMs));
       const warnings = [...diagnostics.warnings, reason];
       const isRefusal = httpStatus === 403 || httpStatus === 429;
@@ -307,7 +313,7 @@ export function translateEngineChunkOutcome(params: {
         status: "paused" as const,
         terminal: false,
         cursor: encodeEngineHostCursor(cursor),
-        pagesProcessed: Math.max(0, cursor.counts.pagesDone - prevPagesDone),
+        pagesProcessed: Math.max(0, cursor.counts.pagesDone - effectivePrevPagesDone),
         raw: 0,
         processed: 0,
         rejected: 0,
@@ -317,7 +323,7 @@ export function translateEngineChunkOutcome(params: {
         observedVins: [],
         errors: [],
         warnings,
-        ...(restartFlag ? { restart: true } : undefined),
+        ...(restarted ? { restart: true } : undefined),
         deferral: {
           status: httpStatus ?? 503,
           retryAfter: String(Math.ceil(boundedDeferMs / 1_000)),
@@ -335,6 +341,8 @@ export function translateEngineChunkOutcome(params: {
       reason,
       diagnostics,
     }): Effect.Effect<ChunkResponse, ChunkRunnerError> => {
+      const restarted = restartFlag || diagnostics.restartedFromExpiry;
+      const effectivePrevPagesDone = restarted ? 0 : prevPagesDone;
       const boundedRetryMs = Math.max(1, Math.ceil(retryAfterMs));
       const warnings = [...diagnostics.warnings, reason];
 
@@ -346,7 +354,7 @@ export function translateEngineChunkOutcome(params: {
         status: "paused" as const,
         terminal: false,
         cursor: encodeEngineHostCursor(cursor),
-        pagesProcessed: Math.max(0, cursor.counts.pagesDone - prevPagesDone),
+        pagesProcessed: Math.max(0, cursor.counts.pagesDone - effectivePrevPagesDone),
         raw: 0,
         processed: 0,
         rejected: 0,
@@ -356,7 +364,7 @@ export function translateEngineChunkOutcome(params: {
         observedVins: [],
         errors: [],
         warnings,
-        ...(restartFlag ? { restart: true } : undefined),
+        ...(restarted ? { restart: true } : undefined),
         deferral: {
           status: 503,
           retryAfter: String(Math.ceil(boundedRetryMs / 1_000)),
@@ -512,12 +520,15 @@ export function translateEngineChunkOutcome(params: {
         const processed = vehicles.length + rejected + duplicateVehicles;
         const raw = keptOutcomes.length === 0 ? Math.max(counts.raw, processed) : processed;
 
+        const restarted = restartFlag || diagnostics.restartedFromExpiry;
+        const effectivePrevPagesDone = restarted ? 0 : prevPagesDone;
+
         return {
           source,
           status: "complete" as const,
           terminal: true,
           cursor: encodeEngineHostCursor(cursor),
-          pagesProcessed: Math.max(0, counts.pagesDone - prevPagesDone),
+          pagesProcessed: Math.max(0, counts.pagesDone - effectivePrevPagesDone),
           raw,
           processed,
           rejected,
@@ -526,7 +537,7 @@ export function translateEngineChunkOutcome(params: {
           yards,
           observedVins,
           errors: [],
-          ...(restartFlag ? { restart: true } : undefined),
+          ...(restarted ? { restart: true } : undefined),
           ...(diagnostics.warnings.length > 0
             ? { warnings: [...diagnostics.warnings] }
             : undefined),

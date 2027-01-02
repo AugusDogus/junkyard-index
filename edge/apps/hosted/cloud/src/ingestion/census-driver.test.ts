@@ -56,6 +56,7 @@ import {
   type TerminalCursorRecord,
 } from "./handoff-store.ts";
 import {
+  CHECKPOINT_RESUME_DELAY_MS,
   CHECKPOINT_RESUME_ERROR,
   CONTAINER_UNAVAILABLE_COOLDOWN_MS,
   dueSources,
@@ -5082,9 +5083,16 @@ test("refuses to publish when a carried-over checkpoint crosses 24h during its f
 
         expect(outcome.status).toBe("held");
 
-        if (outcome.status === "held") expect(outcome.error).toContain("24");
+        if (outcome.status === "held") expect(outcome.error).toBe(EXPIRED_LIFETIME_RESTART_ERROR);
 
         expect(checkpoints.has(`${today}:central`)).toBe(false);
+
+        const [dayRow] = yield* listSourceDays(today);
+
+        expect(dayRow?.failedAttempts).toBe(0);
+        expect(dayRow !== undefined ? retryDelayMsForDay(dayRow) : null).toBe(
+          CHECKPOINT_RESUME_DELAY_MS,
+        );
       } finally {
         clock.mockRestore();
       }
@@ -8403,6 +8411,263 @@ test("clearsalvage same-day hour/body bound expiry triggers fast EXPIRED_LIFETIM
 
         expect(dayRow?.failedAttempts).toBe(0);
         expect(dayRow?.lastError).toBe(EXPIRED_LIFETIME_RESTART_ERROR);
+      } finally {
+        clock.mockRestore();
+      }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("carried-over crawl crossing 24h before direct or deferred publish returns EXPIRED_LIFETIME_RESTART_ERROR with 0 failed_attempts and 15s restart", async () => {
+  const yesterday = "2026-12-24" as const;
+  const today = "2026-12-25" as const;
+  const crawlStartMs = Date.parse("2026-12-24T04:10:00Z");
+  const resumeMs = Date.parse("2026-12-25T04:05:00Z");
+  const finishMs = Date.parse("2026-12-25T04:12:00Z");
+
+  // Case 1: Direct publish crosses 24h mid-chunk (started Dec 24 04:10Z -> resumed Dec 25 04:05Z -> finished 04:12Z).
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const yard = makeYard("citymotors", "cm-24h", "City Motors 24h");
+
+      yield* seedSourceCensusBaseline({
+        source: "citymotors",
+        runId: "citymotors-24h-prior",
+        publishedAt: Date.parse("2026-12-20T06:00:00Z"),
+        accepted: 60,
+        sha256: "d".repeat(64),
+        yards: [{ code: yard.code, accepted: 60 }],
+      });
+
+      const vehicles = Array.from({ length: 60 }, (_, i) => ({
+        ...makeVehicle("citymotors", yard.code, i + 1, "2026-12-25T04:12:00Z"),
+        vin: `2CMTC000000${String(i + 1).padStart(6, "0")}`,
+      }));
+
+      const checkpoints = new Map<string, ProgressCheckpoint>();
+
+      checkpoints.set(`${yesterday}:citymotors`, {
+        version: 1,
+        source: "citymotors",
+        day: yesterday,
+        crawlStartedAt: crawlStartMs,
+        cursor: { source: "citymotors", phase: "details", day: 20811 },
+        pagesProcessed: 10,
+        raw: 0,
+        processed: 0,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [],
+        vehicles: [],
+        observed: [],
+      });
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) => readMapCheckpoint(checkpoints, d, s),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      let now = resumeMs;
+      const clock = spyOn(Date, "now").mockImplementation(() => now);
+      const seenCursors: unknown[] = [];
+
+      try {
+        const firstPass = yield* runSourceDailyIngestion({
+          source: "citymotors",
+          day: today,
+          runId: "citymotors-24h-direct-1",
+          resumeDays: resumeDaysForSource("citymotors"),
+          progressStore,
+          runner: {
+            runChunk: (req) => {
+              seenCursors.push(req.cursor);
+              now = finishMs;
+
+              return Effect.succeed({
+                source: "citymotors",
+                status: "complete",
+                terminal: true,
+                cursor: { source: "citymotors", phase: "complete" },
+                pagesProcessed: 2,
+                raw: vehicles.length,
+                processed: vehicles.length,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles,
+                yards: [yard],
+                observedVins: vehicles.map((v) => ({
+                  vin: v.vin,
+                  locationCode: v.locationCode,
+                })),
+                errors: [],
+              });
+            },
+          },
+        });
+
+        expect(firstPass).toMatchObject({
+          source: "citymotors",
+          status: "held",
+          error: EXPIRED_LIFETIME_RESTART_ERROR,
+        });
+        expect(checkpoints.size).toBe(0);
+
+        const [afterFirst] = yield* listSourceDays(today);
+
+        expect(afterFirst?.failedAttempts).toBe(0);
+        expect(afterFirst !== undefined ? retryDelayMsForDay(afterFirst) : null).toBe(
+          CHECKPOINT_RESUME_DELAY_MS,
+        );
+
+        // 15 seconds later, the fresh pass claims immediately and publishes cleanly (no 2h delay).
+        now = finishMs + CHECKPOINT_RESUME_DELAY_MS;
+
+        const secondPass = yield* runSourceDailyIngestion({
+          source: "citymotors",
+          day: today,
+          runId: "citymotors-24h-direct-2",
+          resumeDays: resumeDaysForSource("citymotors"),
+          progressStore,
+          runner: {
+            runChunk: (req) => {
+              seenCursors.push(req.cursor);
+
+              return Effect.succeed({
+                source: "citymotors",
+                status: "complete",
+                terminal: true,
+                cursor: { source: "citymotors", phase: "complete" },
+                pagesProcessed: 2,
+                raw: vehicles.length,
+                processed: vehicles.length,
+                rejected: 0,
+                duplicateVehicles: 0,
+                vehicles,
+                yards: [yard],
+                observedVins: vehicles.map((v) => ({
+                  vin: v.vin,
+                  locationCode: v.locationCode,
+                })),
+                errors: [],
+              });
+            },
+          },
+        });
+
+        expect(secondPass).toMatchObject({
+          source: "citymotors",
+          status: "published",
+          accepted: 60,
+        });
+        expect(seenCursors).toEqual([
+          { source: "citymotors", phase: "details", day: 20811 },
+          undefined,
+        ]);
+      } finally {
+        clock.mockRestore();
+      }
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+
+  // Case 2: Deferred publish checkpoint crossing 24h also restarts in 15s with 0 failed_attempts.
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const yard = makeYard("citymotors", "cm-24h-def", "City Motors Deferred 24h");
+
+      yield* seedSourceCensusBaseline({
+        source: "citymotors",
+        runId: "citymotors-def-24h-prior",
+        publishedAt: Date.parse("2026-12-20T06:00:00Z"),
+        accepted: 60,
+        sha256: "e".repeat(64),
+        yards: [{ code: yard.code, accepted: 60 }],
+      });
+
+      const checkpoints = new Map<string, ProgressCheckpoint>();
+
+      checkpoints.set(`${today}:citymotors`, {
+        version: 1,
+        source: "citymotors",
+        day: today,
+        crawlStartedAt: crawlStartMs,
+        cursor: { source: "citymotors", phase: "complete" },
+        pendingPublish: {
+          source: "citymotors",
+          day: today,
+          runId: "citymotors-pending-1",
+          closureSha256: "f".repeat(64),
+        },
+        pagesProcessed: 0,
+        raw: 0,
+        processed: 0,
+        rejected: 0,
+        reportedDuplicates: 0,
+        yards: [],
+        vehicles: [],
+        observed: [],
+      });
+
+      let deferredNow = resumeMs;
+
+      const progressStore: import("./census-driver.ts").ProgressCheckpointStore = {
+        load: (d, s) =>
+          readMapCheckpoint(checkpoints, d, s).pipe(
+            Effect.tap((res) =>
+              Effect.sync(() => {
+                if (res.status === "found") deferredNow = finishMs;
+              }),
+            ),
+          ),
+        save: (cp) =>
+          Effect.sync(() => {
+            checkpoints.set(`${cp.day}:${cp.source}`, cp);
+
+            return true;
+          }),
+        clear: (d, s) =>
+          Effect.sync(() => {
+            checkpoints.delete(`${d}:${s}`);
+          }),
+      };
+
+      const clock = spyOn(Date, "now").mockImplementation(() => deferredNow);
+
+      try {
+        const outcome = yield* runSourceDailyIngestion({
+          source: "citymotors",
+          day: today,
+          runId: "citymotors-def-24h-check",
+          resumeDays: resumeDaysForSource("citymotors"),
+          progressStore,
+          runner: {
+            runChunk: () => Effect.die("deferred publish should abort before running chunks"),
+          },
+        });
+
+        expect(outcome).toMatchObject({
+          source: "citymotors",
+          status: "held",
+          error: EXPIRED_LIFETIME_RESTART_ERROR,
+        });
+        expect(checkpoints.has(`${today}:citymotors`)).toBe(false);
+
+        const [dayRow] = yield* listSourceDays(today);
+
+        expect(dayRow?.failedAttempts).toBe(0);
+        expect(dayRow !== undefined ? retryDelayMsForDay(dayRow) : null).toBe(
+          CHECKPOINT_RESUME_DELAY_MS,
+        );
       } finally {
         clock.mockRestore();
       }

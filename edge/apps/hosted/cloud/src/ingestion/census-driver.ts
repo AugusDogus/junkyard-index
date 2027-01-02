@@ -1811,7 +1811,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
           return yield* stop(
             "held",
-            `Crawl exceeded ${Math.round((maxCrawlAgeMs ?? MAX_SINGLE_DAY_RESUME_CRAWL_AGE_MS) / 3_600_000)}-hour age limit before publish; cleared stale checkpoint to restart fresh.`,
+            !expiredRestartUsed
+              ? EXPIRED_LIFETIME_RESTART_ERROR
+              : `Crawl exceeded ${Math.round((maxCrawlAgeMs ?? MAX_SINGLE_DAY_RESUME_CRAWL_AGE_MS) / 3_600_000)}-hour age limit before publish; cleared stale checkpoint to restart fresh.`,
           );
         }
       }
@@ -3331,7 +3333,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
         return yield* stop(
           "held",
-          `Crawl exceeded ${Math.round((maxCrawlAgeMs ?? MAX_SINGLE_DAY_RESUME_CRAWL_AGE_MS) / 3_600_000)}-hour age limit before publish; cleared stale checkpoint to restart fresh.`,
+          progressStore !== undefined && resumedFromCheckpoint && !expiredRestartUsed
+            ? EXPIRED_LIFETIME_RESTART_ERROR
+            : `Crawl exceeded ${Math.round((maxCrawlAgeMs ?? MAX_SINGLE_DAY_RESUME_CRAWL_AGE_MS) / 3_600_000)}-hour age limit before publish; cleared stale checkpoint to restart fresh.`,
         );
       }
     }
