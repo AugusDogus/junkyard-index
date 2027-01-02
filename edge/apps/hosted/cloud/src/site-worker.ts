@@ -1,13 +1,13 @@
 import * as Cloudflare from "alchemy/Cloudflare";
-import { Cause, Config, Effect, Option, Schema } from "effect";
+import { Config, Effect, Option, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { telemetryBindings } from "../alchemy.telemetry.ts";
 import { dashboardAssets } from "./infrastructure/dashboard-assets-bucket.ts";
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
-import { SiteRefresh, refreshSite } from "./site-snapshots/refresh.ts";
+import { runSiteRefresh, SiteRefresh } from "./site-snapshots/refresh.ts";
 import { siteRelease } from "./site-snapshots/release.ts";
-import { reportFailure, YardsStuck } from "./telemetry/sentry.ts";
+import { reportFailure } from "./telemetry/sentry.ts";
 import { snapshotStore } from "./yard-snapshots/r2-store.ts";
 
 class InvalidSiteRefresh extends Schema.TaggedError<InvalidSiteRefresh>()("InvalidSiteRefresh", {
@@ -64,24 +64,10 @@ export default SitePages.make(
     );
 
     yield* Cloudflare.Workers.cron("* * * * *", () =>
-      Effect.gen(function* () {
-        const result = yield* refreshSite(store, {
-          refresh: yield* siteRefresh,
-          release: yield* siteRelease,
-        });
-
-        if (result.status !== "current") yield* Effect.logInfo("Site page refresh", result);
-
-        if (result.status !== "published") return;
-        const paths = [...result.leftOut, ...result.fellBack];
-
-        if (paths.length > 0)
-          yield* reportFailure("site.refresh")(
-            Cause.fail(new YardsStuck({ paths: paths.slice(0, 20) })),
-          );
-      }).pipe(
+      Effect.all({ refresh: siteRefresh, release: siteRelease }).pipe(
         Effect.tapCause(reportFailure("site.refresh")),
         Effect.tapCause((cause) => Effect.logError("Site page refresh failed", cause)),
+        Effect.flatMap((options) => runSiteRefresh(store, options)),
       ),
     );
 

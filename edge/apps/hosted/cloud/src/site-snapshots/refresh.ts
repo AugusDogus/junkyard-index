@@ -1,7 +1,10 @@
 import { yardsFile } from "@junkyard-index/marketing/yards-file";
-import { Clock, Effect, Exit, Option, Schema } from "effect";
+import { Cause, Clock, Effect, Exit, Option, Schema } from "effect";
+import { reportFailure, YardsStuck } from "../telemetry/sentry.ts";
+import { isSnapshotStuckLate, type SnapshotIndex } from "../yard-snapshots/format.ts";
 import { cleanUp, contentOf, pack, unpack, versionedKey } from "../yard-snapshots/objects.ts";
 import { createYardSnapshots } from "../yard-snapshots/reader.ts";
+import type { SiteDirectory } from "../yard-snapshots/site-directory.ts";
 import type { SnapshotStore } from "../yard-snapshots/sync.ts";
 import { buildSite } from "./build.ts";
 import { SiteSnapshotFormat, type SiteIndex, type SiteObjects } from "./format.ts";
@@ -31,7 +34,7 @@ function due(
   prior: SiteIndex | null,
   refresh: SiteRefresh,
   release: number,
-  revision: string,
+  yards: SnapshotIndex,
   now: number,
 ) {
   // An older Worker can still run during a deploy, and must not undo what the deploy stored.
@@ -39,11 +42,65 @@ function due(
 
   if (refresh === "release") return false;
 
+  const hasOverdueMissing = yards.stuck.some(
+    ({ path, since }) =>
+      isSnapshotStuckLate(since, now) &&
+      (path === "directory" || yards.yards[path]?.content === null),
+  );
+
   // Labels such as "Last checked" move with the calendar even when no yard publishes.
   return (
     now - prior.builtAt >= refresh.everyMinutes * 60_000 &&
-    (prior.revision !== revision || utcDay(prior.builtAt) !== utcDay(now))
+    (prior.revision !== yards.revision ||
+      yards.syncedAt > prior.builtAt ||
+      hasOverdueMissing ||
+      utcDay(prior.builtAt) !== utcDay(now))
   );
+}
+
+/**
+ * Paths from a published site refresh that warrant a `YardsStuck` alert:
+ * - Any yard that fell back to an older object (`fellBack`), because the yard snapshot sync does
+ *   not know a stored R2 object is unreadable or corrupt and will not retry it automatically.
+ * - Any yard left out (`leftOut`) whose snapshot has been missing past `SNAPSHOT_LATE_AFTER_MINUTES`,
+ *   or that has no active catch-up timestamp within the grace window.
+ */
+function siteRefreshOverdueStuck(
+  yards: SnapshotIndex,
+  directory: SiteDirectory,
+  result: { readonly leftOut: readonly string[]; readonly fellBack: readonly string[] },
+  now: number,
+): readonly string[] {
+  const stuckSince = new Map(yards.stuck.map(({ path, since }) => [path, since]));
+
+  const confirmedAtByKey = new Map(
+    directory.yards.map((yard) => [
+      `${yard.source}:${yard.code}`,
+      yard.confirmedAt ?? yard.check?.at ?? null,
+    ]),
+  );
+
+  const overdueLeftOut = result.leftOut.filter((path) => {
+    const stuckAt = stuckSince.get(path);
+
+    if (stuckAt !== undefined) return isSnapshotStuckLate(stuckAt, now);
+
+    // A yard missing from `index.yards` entirely (`source:code`) can come from a stale directory
+    // snapshot (`"directory"` is stuck) or a freshly confirmed yard whose context has not synced
+    // yet. Apply the same grace window to that timestamp; otherwise alert immediately.
+    if (!(path in yards.yards)) {
+      const directoryStuckAt = stuckSince.get("directory");
+
+      if (directoryStuckAt !== undefined) return isSnapshotStuckLate(directoryStuckAt, now);
+      const confirmedAt = confirmedAtByKey.get(path) ?? null;
+
+      if (confirmedAt !== null) return isSnapshotStuckLate(confirmedAt, now);
+    }
+
+    return true;
+  });
+
+  return [...overdueLeftOut, ...result.fellBack];
 }
 
 const Claim = Schema.fromJsonString(Schema.Struct({ at: Schema.Finite }));
@@ -91,7 +148,7 @@ export const refreshSite = Effect.fnUntraced(function* (
 
   if (yards.directory === undefined) return { status: "waiting" as const };
 
-  if (!due(prior, options.refresh, options.release, yards.revision, now))
+  if (!due(prior, options.refresh, options.release, yards, now))
     return { status: "current" as const };
 
   const claim = yield* readStored(
@@ -186,11 +243,14 @@ export const refreshSite = Effect.fnUntraced(function* (
       now,
     );
 
+    const overdueStuck = siteRefreshOverdueStuck(yards, directory, site, now);
+
     return {
       status: "published" as const,
       written: written.length,
       fellBack: site.fellBack,
       leftOut: site.leftOut,
+      overdueStuck,
     };
   }).pipe(
     Effect.onExit((exit) => {
@@ -214,3 +274,27 @@ export const refreshSite = Effect.fnUntraced(function* (
     Effect.ensuring(store.remove([SiteSnapshotFormat.claimKey]).pipe(Effect.ignore)),
   );
 });
+
+/**
+ * Runs one site-page refresh and reports `YardsStuck` only for `fellBack` yards and `leftOut`
+ * yards stuck at least `SNAPSHOT_LATE_AFTER_MINUTES`, matching `/api/status`.
+ */
+export const runSiteRefresh = (
+  store: SnapshotStore,
+  options: { readonly refresh: SiteRefresh; readonly release: number },
+) =>
+  Effect.gen(function* () {
+    const result = yield* refreshSite(store, options);
+
+    if (result.status !== "current") yield* Effect.logInfo("Site page refresh", result);
+
+    if (result.status === "published" && result.overdueStuck.length > 0)
+      yield* reportFailure("site.refresh")(
+        Cause.fail(new YardsStuck({ paths: result.overdueStuck.slice(0, 20) })),
+      );
+
+    return result;
+  }).pipe(
+    Effect.tapCause(reportFailure("site.refresh")),
+    Effect.tapCause((cause) => Effect.logError("Site page refresh failed", cause)),
+  );
