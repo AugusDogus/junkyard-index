@@ -262,7 +262,10 @@ test("Idaho Falls propagates callbacks and validates cursors and budgets before 
   await expect(
     Effect.runPromise(
       streamIdipullInventoryWithRequestGate(
-        { onBatch: () => Effect.fail(new Error("Batch failed")) },
+        {
+          onBatch: () => Effect.fail(new Error("Batch failed")),
+          asOf: new Date("2026-11-16T12:00:00Z"),
+        },
         gate,
       ),
     ),

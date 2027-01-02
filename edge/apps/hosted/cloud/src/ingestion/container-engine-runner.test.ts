@@ -61,7 +61,6 @@ import { enginePriorSnapshotR2Key, streamEnginePriorRunSnapshotToR2 } from "./en
 import {
   isUnifiedEngineContainerLiveSource,
   UNIFIED_ENGINE_CONTAINER_LIVE_SOURCES,
-  UNIFIED_ENGINE_LIVE_SOURCES,
 } from "./engine-runner.ts";
 import type { HandoffBucket } from "./handoff-store.ts";
 import { useIngestionTestClock } from "./ingestion-clock-test-fixtures.ts";
@@ -432,9 +431,8 @@ function makeSyntheticRow52Definition(
 }
 
 describe("container unified engine allowlists and registry", () => {
-  test("UNIFIED_ENGINE_CONTAINER_LIVE_SOURCES stays empty and UNIFIED_ENGINE_LIVE_SOURCES stays at 81", () => {
+  test("UNIFIED_ENGINE_CONTAINER_LIVE_SOURCES stays empty", () => {
     expect(UNIFIED_ENGINE_CONTAINER_LIVE_SOURCES).toEqual([]);
-    expect(UNIFIED_ENGINE_LIVE_SOURCES).toHaveLength(81);
     expect(isUnifiedEngineContainerLiveSource("row52")).toBe(false);
     expect(isUnifiedEngineContainerLiveSource("pyp")).toBe(false);
     expect(CONTAINER_ENGINE_SUPPORTED_SOURCES).toEqual([

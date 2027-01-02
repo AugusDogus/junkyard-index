@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
+import { CONTAINER_EXTERNAL_PACKAGES } from "./build";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 const EDGE_DIR = path.join(REPO_ROOT, "edge");
@@ -151,29 +152,34 @@ function readEdgeWorkspacePackageJsons(): string[] {
   return [...matched].sort();
 }
 
-interface PreInstallCopyEntry {
+interface CopyEntry {
   readonly source: string;
   readonly destPath: string;
 }
 
-function parsePreInstallCopies(
+const EDGE_INSTALL_RUN =
+  /^RUN\s+.*cd\s+edge\s+&&\s+bun\s+install\s+--frozen-lockfile\b/;
+const ROOT_INSTALL_RUN = /^RUN\s+bun\s+install\s+--frozen-lockfile\b/;
+const BUNDLE_RUN =
+  /^RUN\s+bun\s+run\s+scripts\/ingestion-container\/build\.ts\b/;
+
+function parseCopiesBefore(
   dockerfileContent: string,
-): PreInstallCopyEntry[] {
+  runInstruction: RegExp,
+): CopyEntry[] {
   const lines = dockerfileContent.split(/\r?\n/);
-  const installLineIndex = lines.findIndex((line) =>
-    /^RUN\s+.*cd\s+edge\s+&&\s+bun\s+install\s+--frozen-lockfile\b/.test(
-      line.trim(),
-    ),
+  const runLineIndex = lines.findIndex((line) =>
+    runInstruction.test(line.trim()),
   );
 
-  if (installLineIndex === -1) {
+  if (runLineIndex === -1) {
     throw new Error(
-      "Dockerfile is missing the edge bun install --frozen-lockfile RUN instruction",
+      `Dockerfile is missing the RUN instruction matching ${runInstruction}`,
     );
   }
 
-  let copiedEntries: PreInstallCopyEntry[] = [];
-  for (const rawLine of lines.slice(0, installLineIndex)) {
+  let copiedEntries: CopyEntry[] = [];
+  for (const rawLine of lines.slice(0, runLineIndex)) {
     const trimmed = rawLine.trim();
     if (/^FROM\s+/i.test(trimmed)) {
       copiedEntries = [];
@@ -216,7 +222,7 @@ function parsePreInstallCopies(
 }
 
 function isCopiedAtSamePath(
-  entries: readonly PreInstallCopyEntry[],
+  entries: readonly CopyEntry[],
   targetPath: string,
 ): boolean {
   return entries.some(
@@ -234,7 +240,7 @@ describe("ingestion container Dockerfile and .dockerignore", () => {
     expect(workspacePackageJsons).toContain("edge/packages/email/package.json");
 
     const dockerfile = fs.readFileSync(DOCKERFILE_PATH, "utf8");
-    const preInstallCopies = parsePreInstallCopies(dockerfile);
+    const preInstallCopies = parseCopiesBefore(dockerfile, EDGE_INSTALL_RUN);
 
     const requiredPreInstallFiles = [
       "edge/package.json",
@@ -253,6 +259,60 @@ describe("ingestion container Dockerfile and .dockerignore", () => {
       (filePath) => !isIncludedInDockerContext(ignoreRules, filePath),
     );
     expect(excludedManifests).toEqual([]);
+  });
+
+  test("copies every repo file the container bundles import before building them", async () => {
+    // The server the container runs, plus what the Dockerfile runs to bundle it.
+    const result = await Bun.build({
+      entrypoints: [
+        "scripts/ingestion-container/server.ts",
+        "scripts/ingestion-container/build.ts",
+        "edge/apps/hosted/cloud/src/ingestion/container-engine-runner.ts",
+        "edge/apps/hosted/cloud/scripts/build-engine-container-runner.ts",
+      ].map((entry) => path.join(REPO_ROOT, entry)),
+      target: "bun",
+      external: [...CONTAINER_EXTERNAL_PACKAGES],
+      metafile: true,
+    });
+    const imported = Object.keys(result.metafile?.inputs ?? {})
+      .map((input) => path.relative(REPO_ROOT, path.resolve(input)))
+      .filter((file) => !file.split("/").includes("node_modules"));
+    expect(imported).toContain("scripts/ingestion-container/server.ts");
+
+    const copies = parseCopiesBefore(
+      fs.readFileSync(DOCKERFILE_PATH, "utf8"),
+      BUNDLE_RUN,
+    );
+    const ignoreRules = parseDockerignore(
+      fs.readFileSync(DOCKERIGNORE_PATH, "utf8"),
+    );
+    const missing = imported.filter(
+      (file) =>
+        !isCopiedAtSamePath(copies, file) ||
+        !isIncludedInDockerContext(ignoreRules, file),
+    );
+    expect(missing).toEqual([]);
+  });
+
+  test("copies the build inputs nothing imports before the step that reads them", () => {
+    const dockerfile = fs.readFileSync(DOCKERFILE_PATH, "utf8");
+    const ignoreRules = parseDockerignore(
+      fs.readFileSync(DOCKERIGNORE_PATH, "utf8"),
+    );
+    const inputs: [RegExp, string[]][] = [
+      [ROOT_INSTALL_RUN, ["package.json", "bun.lock"]],
+      [EDGE_INSTALL_RUN, ["edge/patches"]],
+      [BUNDLE_RUN, ["tsconfig.json"]],
+    ];
+    const missing = inputs.flatMap(([run, files]) => {
+      const copies = parseCopiesBefore(dockerfile, run);
+      return files.filter(
+        (file) =>
+          !isCopiedAtSamePath(copies, file) ||
+          !isIncludedInDockerContext(ignoreRules, file),
+      );
+    });
+    expect(missing).toEqual([]);
   });
 
   test(".dockerignore keeps only package.json for manifest-only edge packages", () => {

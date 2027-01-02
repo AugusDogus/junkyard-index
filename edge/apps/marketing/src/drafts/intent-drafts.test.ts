@@ -1,4 +1,4 @@
-import { beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeEach, expect, test } from "bun:test";
 import { IntentDrafts } from "./intent-drafts.ts";
 
 function installMemoryStorage() {
@@ -34,8 +34,15 @@ function installMemoryStorage() {
   return map;
 }
 
+const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+
 beforeEach(() => {
   installMemoryStorage();
+});
+
+afterAll(() => {
+  if (originalStorage) Object.defineProperty(globalThis, "localStorage", originalStorage);
+  else Reflect.deleteProperty(globalThis, "localStorage");
 });
 
 test("safeReturnPath allows same-site search, yard, car, bounty, and saved-search paths and rejects off-site or sensitive paths", () => {
