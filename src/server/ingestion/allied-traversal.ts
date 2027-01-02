@@ -90,7 +90,7 @@ function afterSellOuts(
   return opening.flatMap((control) => {
     const allowed = sold.get(control.path) ?? 0;
     const now = closing.find((other) => other.path === control.path);
-    if (!now) return control.count <= allowed ? [] : [control];
+    if (!now) return allowed > 0 && control.count <= allowed ? [] : [control];
     const dropped = control.count - now.count;
     return dropped > 0 && dropped <= allowed
       ? [{ ...control, count: now.count }]

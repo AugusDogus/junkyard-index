@@ -114,7 +114,7 @@ describe("BUDGET_SOURCE", () => {
     const pages = [
       makeBudgetPageHtml(makeFordRows(), "12/28/26", ["FOCUS", "ESCAPE"]),
       makeBudgetPageHtml(makeFordRows()).replace("</body></html>", ""),
-      makeBudgetPageHtml(makeFordRows()).replace("407-656-4707", ""),
+      makeBudgetPageHtml(makeFordRows()).replace("Budget U Pull It", ""),
       "<!doctype html><html><body>Database error.</body></html>",
       makeBudgetPageHtml(makeFordRows(100)),
     ];

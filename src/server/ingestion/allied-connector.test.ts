@@ -355,6 +355,33 @@ test("Allied lets only the sold one-car model leave the closing menus", async ()
   }
 });
 
+test("Allied treats a zero-badge make leaving the closing menu as drift", async () => {
+  const h = harness();
+  const directory = ALLIED_ORIGIN + "/parts/";
+  const original = h.docs.get(directory) ?? "";
+  const added = original.replace(
+    /<a\b[^>]*parts\/ACURA"[\s\S]*?<\/a>/,
+    (link) =>
+      link +
+      link
+        .replaceAll("ACURA", "ZZZ")
+        .replace(/(<span\b[^>]*>\s*)11(\s*<\/span>)/, "$10$2"),
+  );
+  expect(added).not.toBe(original);
+  h.docs.set(ALLIED_ORIGIN + "/parts/ZZZ", emptiedIlx());
+  let reads = 0;
+  const outcome = await crawlToEnd({
+    ...h.options,
+    readPage: (url: string) => {
+      if (url === directory) h.docs.set(directory, reads++ ? original : added);
+      return h.options.readPage(url);
+    },
+  });
+  expect(Either.isLeft(outcome)).toBe(true);
+  if (Either.isLeft(outcome))
+    expect(outcome.left.message).toContain("closing graph drift");
+});
+
 test("Allied reserves a full response allowance before another GET", async () => {
   const h = harness();
   const first = await Effect.runPromise(
