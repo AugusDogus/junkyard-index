@@ -1,3 +1,4 @@
+import { CONTAINER_CHUNK_WALL_LIMIT_MS } from "@junkyard-index/inventory/chunk-limits";
 import { Effect, Schema } from "effect";
 import type { DocumentedOverride, SourceLimitOverrides } from "./public.ts";
 
@@ -18,7 +19,7 @@ export const ENGINE_LIMITS = {
   maxChallengeDeferrals: 4,
   maxRetryLaterAttempts: 4,
   maxCacheAgeSeconds: 43_200,
-  chunkWorkBudgetMs: 180_000,
+  chunkWorkBudgetMs: CONTAINER_CHUNK_WALL_LIMIT_MS,
   cursorWarnBytes: 512 * 1024,
   cursorSoftLimitBytes: 1_048_576,
   censusLifetimeMs: 24 * 60 * 60 * 1_000,

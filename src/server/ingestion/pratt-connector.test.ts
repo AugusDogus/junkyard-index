@@ -339,10 +339,10 @@ test("Pratt completes a full crawl when every request waits two minutes for a sh
     cursor = resumed.value;
     // Every chunk returns its checkpoint and releases each lease in time.
     expect(result.pagesProcessed).toBeGreaterThan(0);
-    expect(chunk.elapsedMs).toBeLessThanOrEqual(6 * 60_000);
+    expect(chunk.elapsedMs).toBeLessThanOrEqual(3 * 60_000);
     expect(chunk.turns.every((turn) => turn.releasedAt !== null)).toBe(true);
   }
-  expect(pages).toEqual([2, 2, 1]);
+  expect(pages).toEqual([1, 1, 1, 1, 1]);
   expect(result.count).toBe(61);
   expect(run.requests).toHaveLength(5);
   expect(run.batches).toHaveLength(1);
@@ -378,7 +378,7 @@ test("Pratt retries a transient failure and returns its checkpoint before slow p
   );
   if (Either.isLeft(first.result)) throw first.result.left;
   expect(first.result.right.status).toBe("paused");
-  expect(first.result.right.pagesProcessed).toBe(4);
+  expect(first.result.right.pagesProcessed).toBe(3);
   expect(makesAttempts).toBe(3);
   expect(run.batches).toEqual([]);
   const wire = PrattCursor.serialize(
@@ -399,7 +399,7 @@ test("Pratt retries a transient failure and returns its checkpoint before slow p
   if (Either.isLeft(second.result)) throw second.result.left;
   expect(second.result.right.status).toBe("complete");
   expect(second.result.right.count).toBe(61);
-  expect(run.requests).toHaveLength(7);
+  expect(run.requests).toHaveLength(8);
   expect(run.batches).toHaveLength(1);
 }, 120_000);
 

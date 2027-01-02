@@ -65,19 +65,23 @@ const run = <A, E>(effect: Effect.Effect<A, E>) =>
   Effect.runPromise(effect.pipe(Effect.provide(TestContext.TestContext)));
 
 test("time queued for a shared host turn does not spend the chunk's work deadline", async () => {
-  // Production on 2026-11-19: about 20 sources shared the URG queue, so each
-  // request waited minutes and three-minute chunks failed before eight GETs.
+  // Queue time does not spend a connector's shorter work deadline as long as
+  // total wall time stays within PROVIDER_CHUNK_WALL_LIMIT (180 s).
+  const shortDeadline = ProviderChunkClock.deadline({
+    duration: "1 minute",
+    onTimeout: () => new Error("work deadline"),
+  });
   const result = await run(
     Effect.gen(function* () {
       let now = 0;
-      const { store, reservations } = busyUntil(() => now >= 4 * 60_000);
+      const { store, reservations } = busyUntil(() => now >= 90_000);
       const request = withProviderHostSlot(
         policy,
         store,
         Effect.sleep("2 seconds").pipe(Effect.as("page")),
       );
       const fiber = yield* Effect.fork(
-        Effect.either(deadline(Effect.all([request, request]))),
+        Effect.either(shortDeadline(Effect.all([request, request]))),
       );
       while (fiber.unsafePoll() === null) {
         yield* TestClock.adjust("1 second");
@@ -105,26 +109,55 @@ test("provider work beyond the deadline still fails the chunk", async () => {
   );
 });
 
-test("work left excludes queue time and is none outside a chunk", async () => {
+test("work left excludes queue time, caps at remaining wall time, and is none outside a chunk", async () => {
+  const shortDeadline = ProviderChunkClock.deadline({
+    duration: "2 minutes",
+    onTimeout: () => new Error("work deadline"),
+  });
   const result = await run(
     Effect.gen(function* () {
       const outside = yield* ProviderChunkClock.workLeft;
       const fiber = yield* Effect.fork(
-        deadline(
+        shortDeadline(
           Effect.gen(function* () {
-            yield* ProviderChunkClock.queued(Effect.sleep("1 minute"));
+            yield* ProviderChunkClock.queued(Effect.sleep("30 seconds"));
             yield* Effect.sleep("30 seconds");
             return yield* ProviderChunkClock.workLeft;
           }),
         ),
       );
       yield* TestClock.adjust("2 minutes");
-      return { outside, inside: yield* Fiber.join(fiber) };
+      const cappedFiber = yield* Effect.fork(
+        deadline(
+          Effect.gen(function* () {
+            yield* ProviderChunkClock.queued(Effect.sleep("1 minute"));
+            yield* Effect.sleep("30 seconds");
+            return {
+              workLeft: yield* ProviderChunkClock.workLeft,
+              fits90: yield* ProviderChunkClock.workFits(90_000),
+              fits91: yield* ProviderChunkClock.workFits(91_000),
+            };
+          }),
+        ),
+      );
+      yield* TestClock.adjust("2 minutes");
+      return {
+        outside,
+        inside: yield* Fiber.join(fiber),
+        capped: yield* Fiber.join(cappedFiber),
+      };
     }),
   );
   expect(result).toEqual({
     outside: Option.none(),
-    inside: Option.some(150_000),
+    // 120 s work limit - 30 s work = 90 s (wall remaining is 120 s)
+    inside: Option.some(90_000),
+    // 180 s work limit - 30 s work = 150 s, capped at 180 s - 90 s elapsed = 90 s
+    capped: {
+      workLeft: Option.some(90_000),
+      fits90: true,
+      fits91: false,
+    },
   });
 });
 
@@ -136,7 +169,7 @@ test("queue time still counts toward the step's wall limit", async () => {
           deadline(ProviderChunkClock.queued(Effect.sleep("20 minutes"))),
         ),
       );
-      yield* TestClock.adjust("6 minutes");
+      yield* TestClock.adjust("3 minutes");
       return yield* Fiber.join(fiber);
     }),
   );
@@ -144,24 +177,28 @@ test("queue time still counts toward the step's wall limit", async () => {
     ProviderChunkWallTimeout,
   );
   expect(Either.isLeft(result) && result.left.message).toContain(
-    "360 s queued for shared host turns",
+    "180 s queued for shared host turns",
   );
 });
 
 test("overlapping waits in one chunk count once", async () => {
+  const shortDeadline = ProviderChunkClock.deadline({
+    duration: "2 minutes",
+    onTimeout: () => new Error("work deadline"),
+  });
   const result = await run(
     Effect.gen(function* () {
-      const wait = ProviderChunkClock.queued(Effect.sleep("3 minutes"));
+      const wait = ProviderChunkClock.queued(Effect.sleep("1 minute"));
       const fiber = yield* Effect.fork(
         Effect.either(
-          deadline(
+          shortDeadline(
             Effect.all([wait, wait], { concurrency: 2 }).pipe(
-              Effect.andThen(Effect.sleep("2 minutes")),
+              Effect.andThen(Effect.sleep("1 minute")),
             ),
           ),
         ),
       );
-      yield* TestClock.adjust("5 minutes");
+      yield* TestClock.adjust("2 minutes");
       return yield* Fiber.join(fiber);
     }),
   );
@@ -236,7 +273,7 @@ test("a turn that cannot arrive before the chunk's horizon is deferred and gives
   expect(deferred.turns).toHaveLength(0);
   expect(deferred.cancelled).toBe(1);
   // Waiting stops early enough for the estimated request to still fit.
-  expect(deferred.elapsedMs).toBeLessThan(6 * 60_000 - 20_000);
+  expect(deferred.elapsedMs).toBeLessThan(3 * 60_000 - 20_000);
 }, 60_000);
 
 test("work still running at the chunk's horizon is interrupted, deferred and releases its lease", async () => {
@@ -248,14 +285,14 @@ test("work still running at the chunk's horizon is interrupted, deferred and rel
         Effect.all([page("first"), Effect.sleep("10 minutes")]),
       ),
     ),
-    { turnWaitMs: 4 * 60_000 },
+    { turnWaitMs: 2 * 60_000 },
   );
   expect(Either.isLeft(run.result) && run.result.left).toBeInstanceOf(
     ProviderTurnDeferred,
   );
   expect(run.turns).toHaveLength(1);
   expect(run.turns[0]?.releasedAt).not.toBeNull();
-  expect(run.turns[0]?.releasedAt ?? Infinity).toBeLessThanOrEqual(6 * 60_000);
+  expect(run.turns[0]?.releasedAt ?? Infinity).toBeLessThanOrEqual(3 * 60_000);
 }, 60_000);
 
 test("a deferred turn ends an advanced chunk early and defers one that has not advanced", async () => {
@@ -438,7 +475,7 @@ test("a reservation still in flight when the turn's wait budget ends is never le
       const fiber = yield* Effect.fork(
         Effect.either(
           deadline(
-            ProviderChunkClock.queued(Effect.sleep(331_450)).pipe(
+            ProviderChunkClock.queued(Effect.sleep(151_450)).pipe(
               Effect.andThen(
                 withProviderHostTurn(policy, store, 1, Effect.void),
               ),
@@ -446,7 +483,7 @@ test("a reservation still in flight when the turn's wait budget ends is never le
           ),
         ),
       );
-      yield* TestClock.adjust(331_450);
+      yield* TestClock.adjust(151_450);
       while (fiber.unsafePoll() === null) {
         yield* Effect.promise(
           () => new Promise<void>((resolve) => setTimeout(resolve, 5)),
@@ -477,21 +514,21 @@ test("a scoped lease waits its turn without spending work time and is held until
       deadline(
         Effect.scoped(
           providerHostLease(leasePolicy).pipe(
-            Effect.andThen(Effect.sleep("170 seconds")),
+            Effect.andThen(Effect.sleep("80 seconds")),
             Effect.andThen(work),
           ),
         ),
       ),
-      { turnWaitMs: 90_000 },
+      { turnWaitMs: 60_000 },
     );
-    // 90 s queued plus 170 s of work fits the three-minute work deadline.
+    // 60 s queued plus 80 s of work fits inside PROVIDER_CHUNK_WALL_LIMIT (180 s).
     expect(run.result).toEqual(settled(work));
     expect(run.turns).toHaveLength(1);
-    expect(run.turns[0]?.acquiredAt).toBe(90_000);
+    expect(run.turns[0]?.acquiredAt).toBe(60_000);
     expect(run.turns[0]?.leaseMs).toBe(leasePolicy.leaseMs);
     const releasedAt = run.turns[0]?.releasedAt ?? 0;
-    expect(releasedAt).toBeGreaterThanOrEqual(260_000);
-    expect(releasedAt).toBeLessThan(263_000);
+    expect(releasedAt).toBeGreaterThanOrEqual(140_000);
+    expect(releasedAt).toBeLessThan(143_000);
   }
 }, 60_000);
 
@@ -505,10 +542,29 @@ test("a busy lease defers once the chunk's remaining work would no longer fit, a
   );
   expect(run.turns).toHaveLength(0);
   expect(run.cancelled).toBe(1);
-  // The horizon is 340 s; three minutes of work must still fit after it.
-  expect(run.elapsedMs).toBeGreaterThan(150_000);
-  expect(run.elapsedMs).toBeLessThanOrEqual(162_000);
+  // The horizon is 160 s; 90 s of browser work reserve must still fit after it.
+  expect(run.elapsedMs).toBeGreaterThan(60_000);
+  expect(run.elapsedMs).toBeLessThanOrEqual(72_000);
 }, 60_000);
+
+test("a duration above PROVIDER_CHUNK_WALL_LIMIT is still capped at PROVIDER_CHUNK_WALL_LIMIT", async () => {
+  const overBudget = ProviderChunkClock.deadline({
+    duration: "10 minutes",
+    onTimeout: () => new Error("work deadline"),
+  });
+  const result = await run(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(
+        Effect.either(overBudget(Effect.sleep("10 minutes"))),
+      );
+      yield* TestClock.adjust("3 minutes");
+      return yield* Fiber.join(fiber);
+    }),
+  );
+  expect(Either.isLeft(result) && result.left).toEqual(
+    new Error("work deadline"),
+  );
+});
 
 test("a lease is never awaited inside a shared host turn, so a turn holder cannot wait on a lease holder", async () => {
   const reserved: string[] = [];

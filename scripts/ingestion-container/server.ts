@@ -1,3 +1,4 @@
+import { CONTAINER_CHUNK_TIMEOUT_MS } from "@junkyard-index/inventory/chunk-limits";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -1321,7 +1322,9 @@ export function createIngestionContainerHandler(options?: {
     for (const check of [...legacyDrainWaiters]) check();
   };
 
-  const waitForLegacyDrain = (timeoutMs = 240_000): Promise<void> => {
+  const waitForLegacyDrain = (
+    timeoutMs = CONTAINER_CHUNK_TIMEOUT_MS,
+  ): Promise<void> => {
     const isDrained = () => {
       prunePendingBatches(Date.now());
       return inFlightLegacy === 0 && pendingBatches.size === 0;
@@ -1607,7 +1610,7 @@ export function createIngestionContainerHandler(options?: {
 
   const handleSigterm = async (
     timeoutMs = 25_000,
-    legacyTimeoutMs = Math.max(timeoutMs, 240_000),
+    legacyTimeoutMs = Math.max(timeoutMs, CONTAINER_CHUNK_TIMEOUT_MS),
   ) => {
     // Preserve legacy PID 1 behavior: ignore SIGTERM when no autonomous run was
     // started so long legacy chunks, multi-MB flushes, and pendingBatches are

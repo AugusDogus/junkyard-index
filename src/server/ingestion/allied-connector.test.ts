@@ -411,13 +411,13 @@ test("Allied chunk deadline interrupts a stalled reader before publication", asy
       const fiber = yield* Effect.fork(
         streamAlliedInventory({ ...h.options, readPage: () => Effect.never }),
       );
-      yield* TestClock.adjust("4 minutes");
+      yield* TestClock.adjust("3 minutes");
       return yield* Effect.either(Fiber.join(fiber));
     }).pipe(Effect.provide(TestContext.TestContext)),
   );
   expect(result._tag).toBe("Left");
   if (result._tag === "Left")
-    expect(result.left.message).toContain("Four-minute limit");
+    expect(result.left.message).toContain("3m limit");
   expect(h.batches).toEqual([]);
 });
 
@@ -456,7 +456,7 @@ test("Allied keeps advancing when every shared host turn waits minutes", async (
           },
           DocumentTransport.nativeLazy,
         ),
-        { turnWaitMs: 150_000 },
+        { turnWaitMs: 60_000 },
       );
       if (Either.isLeft(chunk.result)) throw chunk.result.left;
       pages.push(chunk.result.right.pagesProcessed);

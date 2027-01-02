@@ -49,6 +49,7 @@ import type { ProviderRequestGate } from "./provider-http-client";
 import type { BrowserSessions } from "./document-transport";
 import { Config } from "./context";
 import {
+  PROVIDER_CHUNK_WALL_LIMIT,
   ProviderChunkClock,
   ProviderTurnDeferred,
 } from "./provider-chunk-clock";
@@ -322,7 +323,7 @@ export function streamNorthwestInventoryWithRequestGate<E, R>(
     } satisfies NorthwestStreamResult;
   }).pipe(
     ProviderChunkClock.deadline({
-      duration: "3 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         new NorthwestProviderError({
           operation: "chunk deadline",

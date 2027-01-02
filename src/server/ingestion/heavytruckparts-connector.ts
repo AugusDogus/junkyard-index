@@ -2,7 +2,7 @@ import {
   ingestionValidation,
   transientRejection,
 } from "./ingestion-validation";
-import { Effect } from "effect";
+import { Duration, Effect } from "effect";
 import type { Yard } from "~/lib/yard";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
@@ -24,7 +24,10 @@ import {
   htpExtent,
   htpNextTarget,
 } from "./heavytruckparts-census";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  PROVIDER_CHUNK_WALL_LIMIT,
+  ProviderChunkClock,
+} from "./provider-chunk-clock";
 
 export class HeavytruckpartsProviderError extends Error {
   readonly tag = "HeavytruckpartsProviderError";
@@ -265,11 +268,11 @@ export function streamHeavytruckpartsInventory<E, R>(
     };
   }).pipe(
     Effect.timeoutFail({
-      duration: "4 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         new HeavytruckpartsProviderError(
           "chunk deadline",
-          "Four-minute limit exceeded; retain the last validated checkpoint",
+          `${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)} limit exceeded; retain the last validated checkpoint`,
         ),
     }),
   );

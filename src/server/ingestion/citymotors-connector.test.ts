@@ -274,8 +274,9 @@ test("City Motors takes no browser session lease for a complete cursor", async (
   expect(events).toEqual([]);
 });
 
-test("City Motors does not count waiting for the browser session lease against its GET budget", async () => {
+test("City Motors accounts for browser session lease wait against its chunk wall limit and checkpoints cleanly", async () => {
   const requests = mockInventory();
+  const leaseWaitMs = 60_000;
   let now = 0;
   const clock = spyOn(Date, "now").mockImplementation(() => now);
   try {
@@ -291,7 +292,7 @@ test("City Motors does not count waiting for the browser session lease against i
             ),
           ),
         recordingBrowser([], {
-          leaseWaitMs: CITYMOTORS_CHUNK_DEADLINE_MS,
+          leaseWaitMs,
           advance: (ms) => {
             now += ms;
           },
@@ -299,7 +300,9 @@ test("City Motors does not count waiting for the browser session lease against i
       ),
     );
     const fitting = Math.floor(
-      (CITYMOTORS_CHUNK_DEADLINE_MS - CITYMOTORS_COMPLETION_RESERVE_MS) /
+      (CITYMOTORS_CHUNK_DEADLINE_MS -
+        leaseWaitMs -
+        CITYMOTORS_COMPLETION_RESERVE_MS) /
         CITYMOTORS_WORST_CASE_REQUEST_MS,
     );
     expect(result).toMatchObject({ status: "paused", pagesProcessed: fitting });

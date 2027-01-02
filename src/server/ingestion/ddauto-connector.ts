@@ -5,6 +5,7 @@ import {
 import { Config } from "./context";
 import { ingestionValidation } from "./ingestion-validation";
 import { Effect, RateLimiter } from "effect";
+import { PROVIDER_CHUNK_WALL_LIMIT } from "./provider-chunk-clock";
 import { DdautoProviderError, fetchDdautoCatalog } from "./ddauto-client";
 import { DdautoCursor, DdautoCursorSchema } from "./ddauto-cursor";
 import {
@@ -129,7 +130,7 @@ export function streamDdautoInventoryWithRequestGate<E, R>(
     } satisfies DdautoStreamResult;
   }).pipe(
     Effect.timeoutFail({
-      duration: "3 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         new DdautoProviderError({
           operation: "catalog budget",

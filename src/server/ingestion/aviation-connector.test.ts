@@ -505,11 +505,11 @@ test("Aviation completes a full crawl when every request waits two minutes for a
     );
     // Every chunk returns its checkpoint and releases each lease in time.
     expect(result.pagesProcessed).toBeGreaterThan(0);
-    expect(chunk.elapsedMs).toBeLessThanOrEqual(6 * 60_000);
+    expect(chunk.elapsedMs).toBeLessThanOrEqual(3 * 60_000);
     expect(chunk.turns.every((turn) => turn.releasedAt !== null)).toBe(true);
   }
   // Closing re-reads the model, whose 21 cards differ from its badge of 20.
-  expect(pages).toEqual([2, 2, 2, 2, 1]);
+  expect(pages).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1]);
   expect(count).toBe(21);
   expect(native.urls).toHaveLength(9);
 }, 120_000);

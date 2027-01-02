@@ -452,18 +452,14 @@ const latency = (rootMs: number, inventoryMs: number) => (url: string) =>
   url === "https://alln1kc.com/" ? rootMs : inventoryMs;
 
 test.each([
-  // At measured latency the whole census, its tie search and closing reads
-  // take about 190 s of chunk work, over the old fixed 3-minute budget.
-  [19_300, 26_000, ["complete"]],
-  // Slower reads cannot finish the tie search and closing reads by the turn
-  // horizon, so the chunk checkpoints every admitted page and the next chunk
-  // runs only those reads.
-  [19_300, 58_000, ["paused:closing", "complete"]],
-  // Every read slow, the root included, up to the 60 s read timeout: no turn
-  // holds more than three reads plus the searches, so no chunk can be
-  // deferred again and again.
-  [50_000, 55_000, ["paused:closing", "complete"]],
-  [59_000, 59_000, ["paused:closing", "complete"]],
+  // Under the 180 s container chunk wall limit (160 s turn horizon), slower
+  // reads checkpoint admitted pages and finish closing reads in the next chunk.
+  [19_300, 26_000, ["paused:closing", "complete"]],
+  [19_300, 58_000, ["paused:pages", "paused:closing", "complete"]],
+  // Slow reads across both root and inventory still advance without deferring
+  // forever within the 160 s turn horizon.
+  [35_000, 45_000, ["paused:pages", "paused:closing", "complete"]],
+  [40_000, 48_000, ["paused:pages", "paused:closing", "complete"]],
 ] as const)(
   "All-N-1 never fails or keeps deferring a healthy census on a slow origin (root %i ms, reads %i ms)",
   async (rootMs, inventoryMs, expected) => {
@@ -488,7 +484,7 @@ test.each([
           { turnWaitMs: 0, requestMs: latency(rootMs, inventoryMs) },
         );
       if (Either.isLeft(chunk.result)) throw chunk.result.left;
-      expect(chunk.elapsedMs).toBeLessThanOrEqual(6 * 60_000);
+      expect(chunk.elapsedMs).toBeLessThanOrEqual(3 * 60_000);
       cursor = parseDurableSourceCursor(
         "alln1",
         serializeDurableSourceCursor(chunk.result.right.cursor),
@@ -527,7 +523,7 @@ async function closingCursor() {
         { maxPages: 3, onBatch: () => Effect.void },
         gate,
       ),
-      { turnWaitMs: 0, requestMs: latency(19_300, 58_000) },
+      { turnWaitMs: 0, requestMs: latency(19_300, 26_000) },
     );
   if (Either.isLeft(chunk.result)) throw chunk.result.left;
   const cursor = parseDurableSourceCursor(

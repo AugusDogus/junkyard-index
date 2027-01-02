@@ -25,7 +25,7 @@ import {
 } from "./urgiis-census";
 import { UrgiisTenant } from "./urgiis-tenant";
 import { urgiisDetailPresence, urgiisDetailSeller } from "./urgiis-detail";
-import { Effect, Either, Option } from "effect";
+import { Duration, Effect, Either, Option } from "effect";
 import type { Yard } from "~/lib/yard";
 import type { CanonicalVehicle } from "./types";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
@@ -74,6 +74,7 @@ import {
   urgiisMenuControlsChanged,
 } from "./urgiis-closing";
 import {
+  PROVIDER_CHUNK_WALL_LIMIT,
   ProviderChunkClock,
   type ProviderChunkDeferral,
 } from "./provider-chunk-clock";
@@ -249,7 +250,10 @@ export function boatCircuitBreakerReason(
 }
 
 export const urgiisChunkTimeout = () =>
-  urgiisError("chunk deadline", "Eight-minute request/body limit exceeded");
+  urgiisError(
+    "chunk deadline",
+    `${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)} request/body limit exceeded`,
+  );
 function parseEntry(
   raw: string,
   task: UrgiisTask,
@@ -394,7 +398,7 @@ export function streamUrgiisInventory<E, R>(options: UrgiisOptions<E, R>) {
     };
   }).pipe(
     ProviderChunkClock.deadline({
-      duration: "8 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: urgiisChunkTimeout,
     }),
   );

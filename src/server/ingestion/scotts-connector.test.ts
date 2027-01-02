@@ -341,10 +341,10 @@ test("Scotts completes a full crawl when every request waits two minutes for a s
     cursor = ScottsCursor.parse(ScottsCursor.serialize(result.cursor));
     // Every chunk returns its checkpoint and releases each lease in time.
     expect(result.pagesProcessed).toBeGreaterThan(0);
-    expect(chunk.elapsedMs).toBeLessThanOrEqual(6 * 60_000);
+    expect(chunk.elapsedMs).toBeLessThanOrEqual(3 * 60_000);
     expect(chunk.turns.every((turn) => turn.releasedAt !== null)).toBe(true);
   }
-  expect(pages).toEqual([2, 2, 2]);
+  expect(pages).toEqual([1, 1, 1, 1, 1, 1]);
   expect(count).toBe(800);
   expect(requested).toHaveLength(6);
 }, 120_000);

@@ -7,6 +7,7 @@ import { DocumentTransport, type BrowserSessions } from "./document-transport";
 import { KernelApiError } from "./kernel-sessions";
 import {
   KERNEL_DAILY_BUDGET_USD,
+  KERNEL_MAX_BROWSER_MS,
   KERNEL_MONTHLY_BUDGET_USD,
   KERNEL_USD_PER_SECOND,
   KernelBudgetSpent,
@@ -115,14 +116,15 @@ describe("KernelUsage.monthToDateUsd", () => {
         at("2026-11-02T07:00:10Z"),
       ),
     ).toBeCloseTo(10 * headful, 10);
-    // The chunk wall limit (360 s) plus Kernel's 60 s inactivity timeout.
+    // The container chunk timeout (240 s) plus Kernel's 60 s inactivity timeout.
+    expect(KERNEL_MAX_BROWSER_MS).toBe(300_000);
     expect(
       await KernelUsage.monthToDateUsd(
         db,
         "upullrparts",
         at("2026-11-03T00:00:00Z"),
       ),
-    ).toBeCloseTo(420 * headful, 10);
+    ).toBeCloseTo(300 * headful, 10);
   });
 });
 

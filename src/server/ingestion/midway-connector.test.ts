@@ -384,7 +384,7 @@ test("Midway keeps advancing through a yard traversal when every shared host tur
             vehicles.push(...batch);
           }),
       }),
-      { turnWaitMs: 150_000 },
+      { turnWaitMs: 90_000 },
     );
   const first = await chunk(undefined);
   if (Either.isLeft(first.result)) throw first.result.left;
@@ -396,7 +396,7 @@ test("Midway keeps advancing through a yard traversal when every shared host tur
     yardCode: "MO38",
     makes: ["CHRYSLER", "FORD", "JEEP"],
   });
-  expect(first.elapsedMs).toBeLessThanOrEqual(6 * 60_000);
+  expect(first.elapsedMs).toBeLessThanOrEqual(3 * 60_000);
   expect(first.turns).toHaveLength(1);
   expect(first.turns.every((turn) => turn.releasedAt !== null)).toBe(true);
   expect(vehicles).toEqual([]);
@@ -412,7 +412,7 @@ test("Midway keeps advancing through a yard traversal when every shared host tur
     yardCode: "MO38",
     makes: ["FORD", "JEEP"],
   });
-  expect(second.elapsedMs).toBeLessThanOrEqual(6 * 60_000);
+  expect(second.elapsedMs).toBeLessThanOrEqual(3 * 60_000);
   expect(second.turns).toHaveLength(1);
   expect(vehicles.map((v) => v.stateAbbr)).toEqual(["KS"]);
   expect(requested(requests)).toEqual(["home", "MO38 CHRYSLER"]);

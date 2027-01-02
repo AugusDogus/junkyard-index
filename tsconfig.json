@@ -24,6 +24,9 @@
     "paths": {
       "~/*": ["./src/*"],
       "~/schema": ["./schema.ts"],
+      "@junkyard-index/inventory/chunk-limits": [
+        "./edge/packages/inventory/src/chunk-limits.ts"
+      ],
       "@junkyard-index/inventory/shared-upstream-servers": [
         "./edge/packages/inventory/src/shared-upstream-servers.ts"
       ],

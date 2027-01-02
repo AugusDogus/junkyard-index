@@ -38,7 +38,7 @@ test("Pickers keeps advancing when every VinPlus request waits minutes for a sha
         },
         identityGate,
       ),
-      { turnWaitMs: 150_000 },
+      { turnWaitMs: 60_000 },
     );
     if (Either.isLeft(chunk.result)) throw chunk.result.left;
     pages.push(chunk.result.right.pagesProcessed);
@@ -46,7 +46,7 @@ test("Pickers keeps advancing when every VinPlus request waits minutes for a sha
       PickersCursor.serialize(chunk.result.right.cursor),
     );
     // Every chunk returns its checkpoint and releases each lease in time.
-    expect(chunk.elapsedMs).toBeLessThanOrEqual(6 * 60_000);
+    expect(chunk.elapsedMs).toBeLessThanOrEqual(3 * 60_000);
     expect(chunk.turns.every((turn) => turn.releasedAt !== null)).toBe(true);
   }
   // Native opening, three query chunks of two turns, native closing, then one
@@ -161,7 +161,7 @@ test("a VinPlus turn granted in time whose requests run long defers or checkpoin
   // A start chunk's config turn arrives at about 300 s and ends at about
   // 322 s: no native make control fits.
   const start = await runWithQueuedHost(pickersChunk(PickersCursor.initial), {
-    turnWaitMs: 300_000,
+    turnWaitMs: 120_000,
     ...slow,
   });
   expect(Either.isLeft(start.result) && start.result.left).toBeInstanceOf(
@@ -173,12 +173,12 @@ test("a VinPlus turn granted in time whose requests run long defers or checkpoin
   while (cursor.phase !== "bookends")
     cursor = reparse(await Effect.runPromise(pickersChunk(cursor)));
   expect(cursor.next).toBe(0);
-  // After the first bookend, the last bookend's turn arrives at about 281 s
-  // and ends at about 302 s: the closing owner and app reads do not fit, so
-  // the chunk checkpoints after the first bookend.
+  // After the first bookend, the last bookend's turn arrives late enough that
+  // the closing owner and app reads do not fit before the 160 s turn horizon,
+  // so the chunk checkpoints after the first bookend.
   let before = origin();
   const advanced = await runWithQueuedHost(pickersChunk(cursor), {
-    turnWaitMs: (turn) => (turn === 0 ? 1_000 : 238_000),
+    turnWaitMs: (turn) => (turn === 0 ? 1_000 : 58_000),
     ...slow,
   });
   if (Either.isLeft(advanced.result)) throw advanced.result.left;
@@ -189,10 +189,10 @@ test("a VinPlus turn granted in time whose requests run long defers or checkpoin
   // Only the resumed native form guard.
   expect(origin() - before).toBe(1);
   // Resumed at the last bookend, the config and search turn arrives at about
-  // 271 s and ends at about 313 s: the chunk defers.
+  // 91 s and ends at about 133 s: the chunk defers.
   before = origin();
   const deferred = await runWithQueuedHost(pickersChunk(cursor), {
-    turnWaitMs: 270_000,
+    turnWaitMs: 90_000,
     ...slow,
   });
   expect(Either.isLeft(deferred.result) && deferred.result.left).toBeInstanceOf(

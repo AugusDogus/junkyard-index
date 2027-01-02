@@ -1,3 +1,4 @@
+import { CONTAINER_CHUNK_TIMEOUT_MS } from "@junkyard-index/inventory/chunk-limits";
 import {
   INGESTION_SOURCES,
   type IngestionSource,
@@ -14,7 +15,7 @@ const DRAIN_FLUSH_MS = 25_000;
 const MAX_INLINE_CURSOR = 4_096;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [500, 1_500, 3_000];
-const DEFAULT_MAX_CHUNK_SILENCE_MS = 4 * 60_000;
+const DEFAULT_MAX_CHUNK_SILENCE_MS = CONTAINER_CHUNK_TIMEOUT_MS;
 const SOURCES = new Set<string>(INGESTION_SOURCES);
 
 export interface AutonomousRunStartPayload {

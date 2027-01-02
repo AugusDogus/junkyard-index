@@ -223,7 +223,7 @@ test("VinPlus keeps advancing when every API request waits minutes for a shared 
           readVinplusControl(control, (effect) => effect),
         onBatch: () => Effect.void,
       }),
-      { turnWaitMs: 150_000 },
+      { turnWaitMs: 60_000 },
     );
     if (Either.isLeft(chunk.result)) throw chunk.result.left;
     pages.push(chunk.result.right.pagesProcessed);
@@ -233,7 +233,7 @@ test("VinPlus keeps advancing when every API request waits minutes for a shared 
     );
     // Every chunk advances, returns its checkpoint and releases each lease.
     expect(chunk.result.right.pagesProcessed).toBeGreaterThan(0);
-    expect(chunk.elapsedMs).toBeLessThanOrEqual(6 * 60_000);
+    expect(chunk.elapsedMs).toBeLessThanOrEqual(3 * 60_000);
     expect(chunk.turns.every((turn) => turn.releasedAt !== null)).toBe(true);
   }
   expect(cursor.yards[0]).toEqual(first);

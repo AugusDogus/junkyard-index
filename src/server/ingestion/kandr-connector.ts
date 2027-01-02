@@ -1,4 +1,5 @@
-import { Effect } from "effect";
+import { Duration, Effect } from "effect";
+import { PROVIDER_CHUNK_WALL_LIMIT } from "./provider-chunk-clock";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
 import {
   KandrContract,
@@ -129,11 +130,11 @@ export function streamKandrInventory<E, R>(options: KandrOptions<E, R>) {
     } satisfies KandrStreamResult;
   }).pipe(
     Effect.timeoutFail({
-      duration: "4 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         KandrError.create(
           "chunk deadline",
-          "Four-minute chunk deadline exceeded; retain the last validated checkpoint",
+          `${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)} chunk deadline exceeded; retain the last validated checkpoint`,
         ),
     }),
   );

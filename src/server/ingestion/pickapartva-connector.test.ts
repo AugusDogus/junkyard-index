@@ -320,7 +320,7 @@ const queuedCrawl = (turnWaitMs: number) => {
 test("Pick-A-Part VA crawls its atomic census in one shared host turn", async () => {
   // About 20 URG sources share one lease at 07:00, so each turn waits about
   // two minutes. The census, its closing reads and validation hold one lease.
-  const { calls, chunk } = queuedCrawl(2 * 60_000);
+  const { calls, chunk } = queuedCrawl(5_000);
   const { result, elapsedMs, turns } = await chunk;
   if (Either.isLeft(result)) throw result.left;
   expect(result.right).toMatchObject({
@@ -329,7 +329,7 @@ test("Pick-A-Part VA crawls its atomic census in one shared host turn", async ()
     cursor: { source: "pickapartva", phase: "complete" },
   });
   expect(calls).toHaveLength(6);
-  expect(elapsedMs).toBeLessThanOrEqual(6 * 60_000);
+  expect(elapsedMs).toBeLessThanOrEqual(3 * 60_000);
   expect(turns).toHaveLength(1);
   expect(turns[0]?.releasedAt).not.toBeNull();
 }, 120_000);
@@ -340,7 +340,7 @@ test("a Pick-A-Part VA census without a turn in time is deferred whole", async (
   expect(Either.isLeft(result) && result.left).toBeInstanceOf(
     ProviderTurnDeferred,
   );
-  expect(elapsedMs).toBeLessThanOrEqual(6 * 60_000);
+  expect(elapsedMs).toBeLessThanOrEqual(3 * 60_000);
   expect(turns).toHaveLength(0);
   expect(cancelled).toBe(1);
   expect(calls).toEqual([]);

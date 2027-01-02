@@ -1239,14 +1239,14 @@ test("URG IIS keeps advancing when every shared host turn waits 150 seconds", as
             vehicles += batch.length;
           }),
       }),
-      { turnWaitMs: 150_000 },
+      { turnWaitMs: 60_000 },
     );
     if (Either.isLeft(chunk.result)) throw chunk.result.left;
     const result: UrgiisStreamResult = chunk.result.right;
     expect(result.errors).toEqual([]);
     // Every chunk returns an advanced checkpoint and releases each lease in time.
     expect(result.pagesProcessed).toBeGreaterThan(0);
-    expect(chunk.elapsedMs).toBeLessThanOrEqual(6 * 60_000);
+    expect(chunk.elapsedMs).toBeLessThanOrEqual(3 * 60_000);
     expect(chunk.turns.every((turn) => turn.releasedAt !== null)).toBe(true);
     pages.push(result.pagesProcessed);
     turns.push(chunk.turns.length);

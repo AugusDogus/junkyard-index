@@ -263,22 +263,21 @@ test("Central keeps advancing when every request waits minutes for a shared host
     count = result.count;
     cursor = result.cursor;
     // Every chunk returns its checkpoint and releases each lease in time.
-    expect(chunk.elapsedMs).toBeLessThanOrEqual(6 * 60_000);
+    expect(chunk.elapsedMs).toBeLessThanOrEqual(3 * 60_000);
     expect(chunk.turns.every((turn) => turn.releasedAt !== null)).toBe(true);
   }
-  expect(pages).toEqual([2, 2, 2, 2, 2]);
+  expect(pages).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
   expect(count).toBe(5000);
   expect(requested).toHaveLength(10);
 }, 120_000);
 
-test("a Central chunk started five minutes into its function returns before the function ends", async () => {
-  // Workflow starts chunk steps inline up to five minutes into an 800 s
-  // function. Four-minute turns must not carry a chunk past the remaining
-  // 500 s, less the checkpoint write after it.
+test("a Central chunk returns before the container chunk wall limit", async () => {
+  // Turns arriving near the chunk horizon must still finish inside
+  // PROVIDER_CHUNK_WALL_LIMIT (180 s), below Cloudflare's 240 s chunk timeout.
   fixture();
-  const chunk = await queuedChunk(CentralCursor.initial, 4 * 60_000);
+  const chunk = await queuedChunk(CentralCursor.initial, 2 * 60_000);
   if (Either.isLeft(chunk.result)) throw chunk.result.left;
-  expect(chunk.elapsedMs).toBeLessThanOrEqual(6 * 60_000);
+  expect(chunk.elapsedMs).toBeLessThanOrEqual(3 * 60_000);
   expect(chunk.result.right.pagesProcessed).toBe(1);
   expect(chunk.result.right.cursor).not.toEqual(CentralCursor.initial);
   expect(chunk.turns).toHaveLength(1);
@@ -291,7 +290,7 @@ test("a Central chunk without a turn in time is deferred without advancing", asy
   expect(Either.isLeft(chunk.result) && chunk.result.left).toBeInstanceOf(
     ProviderTurnDeferred,
   );
-  expect(chunk.elapsedMs).toBeLessThanOrEqual(6 * 60_000);
+  expect(chunk.elapsedMs).toBeLessThanOrEqual(3 * 60_000);
   expect(chunk.turns).toHaveLength(0);
   expect(chunk.cancelled).toBe(1);
   expect(requested).toEqual([]);

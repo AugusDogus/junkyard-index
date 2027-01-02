@@ -1,3 +1,4 @@
+import { CONTAINER_CHUNK_WALL_LIMIT_MS } from "@junkyard-index/inventory/chunk-limits";
 import {
   Cause,
   Clock,
@@ -15,11 +16,10 @@ import { PausedChunkWait } from "./paused-chunk-wait";
  * Time accounting for one connector chunk.
  *
  * Shared provider host queues (`shared-provider-host.ts`) serialize every
- * request to a backend across all sources. Under the daily 07:00 contention a
- * request can wait minutes for its turn, so a deadline measured in wall time
- * fails chunks whose own provider work takes seconds. The chunk clock excludes
- * queue time from the work deadline, while a wall limit keeps the whole chunk
- * inside the Vercel function that runs it. Shared host turns
+ * request to a backend across all sources. Waiting for a turn does not spend
+ * the chunk's work deadline, while a wall limit keeps the whole chunk safely
+ * below the Worker's `CONTAINER_CHUNK_TIMEOUT_MS` (240 s) so every chunk
+ * checkpoints before the request is severed. Shared host turns
  * (`sharedProviderHostTurn`) end by the chunk's turn horizon: a turn that
  * cannot arrive and finish its work in time is deferred instead, so the chunk
  * returns its last validated checkpoint rather than failing.
@@ -36,23 +36,20 @@ interface ChunkClock {
 
 const CurrentChunkClock = FiberRef.unsafeMake<ChunkClock | null>(null);
 
-/** Workflow routes run with Vercel `maxDuration: "max"`, 800 s here. */
-const FUNCTION_LIMIT = Duration.seconds(800);
-/** Workflow 5.4.0 keeps starting steps inline until five minutes into an
- * invocation, so a chunk step can begin with only 500 s of function left. */
-const LATEST_INLINE_STEP_START = Duration.minutes(5);
-/** Cursor resolution before the chunk and the checkpoint write after it run in
- * the same step. */
-const STEP_RESERVE = Duration.seconds(140);
-/** Every chunk ends within this much wall time, so even a step started inline
- * at the latest point finishes its checkpoint well inside the function. */
-export const PROVIDER_CHUNK_WALL_LIMIT = Duration.subtract(
-  Duration.subtract(FUNCTION_LIMIT, LATEST_INLINE_STEP_START),
-  STEP_RESERVE,
+/** Every synchronous `/crawl/chunk` run ends within this wall limit
+ * (`CONTAINER_CHUNK_WALL_LIMIT_MS`, 180 s), strictly below Cloudflare's
+ * `CONTAINER_CHUNK_TIMEOUT_MS` (240 s) so browser teardown, cursor packing,
+ * JSON response delivery, and the Worker's R2 checkpoint write finish safely. */
+export const PROVIDER_CHUNK_WALL_LIMIT = Duration.millis(
+  CONTAINER_CHUNK_WALL_LIMIT_MS,
 );
 /** Shared host turns end this long before the wall limit, leaving time for the
  * policy gap, the lease release and the connector's own validation. */
 const TURN_HORIZON_MARGIN = Duration.seconds(20);
+/** Minimum provider-work window a chunk keeps after taking a scoped browser
+ * lease so a late lease wait still leaves enough time before the turn horizon
+ * to open the browser and checkpoint at least one page. */
+const LEASE_WORK_RESERVE_MS = 90_000;
 
 export class ProviderChunkWallTimeout extends Data.TaggedError(
   "ProviderChunkWallTimeout",
@@ -221,8 +218,8 @@ export const ProviderChunkClock = {
       chunk: Effect.Effect<A, E, R>,
     ): Effect.Effect<A, E | E2 | ProviderChunkWallTimeout, R> =>
       Effect.gen(function* () {
-        const workLimit = Duration.toMillis(options.duration);
         const wallLimit = Duration.toMillis(PROVIDER_CHUNK_WALL_LIMIT);
+        const workLimit = Math.min(Duration.toMillis(options.duration), wallLimit);
         const clock: ChunkClock = {
           startedAt: yield* Clock.currentTimeMillis,
           workLimitMs: workLimit,
@@ -289,22 +286,27 @@ export const ProviderChunkClock = {
   ),
 
   /** The latest clock time at which the current chunk may take a lease it
-   * keeps until it ends: all of its remaining work allowance still ends by the
-   * turn horizon, so the lease never runs the chunk into its wall limit. Time
-   * spent waiting for the lease is queue time and leaves this unchanged. None
-   * outside a chunk deadline. */
+   * keeps until it ends: enough of its remaining work allowance (up to
+   * `LEASE_WORK_RESERVE_MS`) still ends by the turn horizon, so the lease
+   * never opens a browser too late to make progress before the wall limit.
+   * Time spent waiting for the lease is queue time and leaves remaining work
+   * unchanged. None outside a chunk deadline. */
   leaseHorizon: Effect.flatMap(FiberRef.get(CurrentChunkClock), (clock) =>
     clock === null
       ? Effect.succeed(Option.none<number>())
-      : Effect.map(Clock.currentTimeMillis, (now) =>
-          Option.some(
+      : Effect.map(Clock.currentTimeMillis, (now) => {
+          const turnHorizonMs =
             clock.startedAt +
-              Duration.toMillis(PROVIDER_CHUNK_WALL_LIMIT) -
-              Duration.toMillis(TURN_HORIZON_MARGIN) -
-              (clock.workLimitMs -
-                (now - clock.startedAt - queuedMs(clock, now))),
-          ),
-        ),
+            Duration.toMillis(PROVIDER_CHUNK_WALL_LIMIT) -
+            Duration.toMillis(TURN_HORIZON_MARGIN);
+          const remainingWork = Math.max(
+            0,
+            clock.workLimitMs - (now - clock.startedAt - queuedMs(clock, now)),
+          );
+          return Option.some(
+            turnHorizonMs - Math.min(remainingWork, LEASE_WORK_RESERVE_MS),
+          );
+        }),
   ),
 
   /** Whether work taking up to `ms` from now ends by the chunk's turn
@@ -321,20 +323,23 @@ export const ProviderChunkClock = {
     ),
 
   /** The current chunk's remaining work allowance in ms, excluding time
-   * queued for shared host turns and leases, or none outside a chunk
-   * deadline. */
+   * queued for shared host turns and leases, bounded by remaining wall time
+   * before `PROVIDER_CHUNK_WALL_LIMIT`, or none outside a chunk deadline. */
   workLeft: Effect.flatMap(FiberRef.get(CurrentChunkClock), (clock) =>
     clock === null
       ? Effect.succeed(Option.none<number>())
-      : Effect.map(Clock.currentTimeMillis, (now) =>
-          Option.some(
-            clock.workLimitMs - (now - clock.startedAt - queuedMs(clock, now)),
-          ),
-        ),
+      : Effect.map(Clock.currentTimeMillis, (now) => {
+          const elapsed = now - clock.startedAt;
+          const workRemaining =
+            clock.workLimitMs - (elapsed - queuedMs(clock, now));
+          const wallRemaining =
+            Duration.toMillis(PROVIDER_CHUNK_WALL_LIMIT) - elapsed;
+          return Option.some(Math.min(workRemaining, wallRemaining));
+        }),
   ),
 
-  /** Whether work taking up to `ms` from now ends within the chunk's work
-   * deadline, which excludes time queued for shared host turns. A request
+  /** Whether work taking up to `ms` from now ends within both the chunk's work
+   * deadline (excluding queue time) and `PROVIDER_CHUNK_WALL_LIMIT`. A request
    * that would otherwise fail the chunk at that deadline checks this first and
    * defers with stage `allowance` instead. Outside a chunk deadline everything
    * fits. */
@@ -342,12 +347,14 @@ export const ProviderChunkClock = {
     Effect.flatMap(FiberRef.get(CurrentChunkClock), (clock) =>
       clock === null
         ? Effect.succeed(true)
-        : Effect.map(
-            Clock.currentTimeMillis,
-            (now) =>
-              now - clock.startedAt - queuedMs(clock, now) + ms <=
-              clock.workLimitMs,
-          ),
+        : Effect.map(Clock.currentTimeMillis, (now) => {
+            const elapsed = now - clock.startedAt;
+            const workRemaining =
+              clock.workLimitMs - (elapsed - queuedMs(clock, now));
+            const wallRemaining =
+              Duration.toMillis(PROVIDER_CHUNK_WALL_LIMIT) - elapsed;
+            return Math.min(workRemaining, wallRemaining) >= ms;
+          }),
     ),
 
   /** A deferral describing the current chunk's elapsed and queued time. */

@@ -239,10 +239,10 @@ test("a URG IIS read whose retry cannot get a shared host turn in this chunk end
   try {
     const run = await runWithQueuedHost(
       ProviderChunkClock.deadline({
-        duration: "8 minutes",
+        duration: "3 minutes",
         onTimeout: () => new Error("work deadline"),
       })(readUrgiisPage(site.origin + site.makesPath, site)),
-      { turnWaitMs: 150_000 },
+      { turnWaitMs: 60_000 },
     );
     if (Either.isRight(run.result)) throw new Error("Expected a failure");
     expect(run.result.left).not.toBeInstanceOf(ProviderTurnDeferred);

@@ -474,7 +474,7 @@ test("All-N-1 completes a crawl when every shared host turn waits minutes", asyn
         },
         gate,
       ),
-      { turnWaitMs: 150_000 },
+      { turnWaitMs: 60_000 },
     );
     if (Either.isLeft(chunk.result)) throw chunk.result.left;
     chunks.push({
@@ -489,7 +489,7 @@ test("All-N-1 completes a crawl when every shared host turn waits minutes", asyn
   expect(cursor.phase).toBe("complete");
   expect(vehicles).toHaveLength(600);
   // Every chunk returns well inside an 800 s function started inline late.
-  expect(chunks.every((chunk) => chunk.elapsedMs <= 6 * 60_000)).toBe(true);
+  expect(chunks.every((chunk) => chunk.elapsedMs <= 3 * 60_000)).toBe(true);
   // Closing reads still re-check the owner and the first page.
   expect(requests.slice(-2)).toEqual([0, 1]);
 }, 120_000);

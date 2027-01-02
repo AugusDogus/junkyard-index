@@ -44,6 +44,7 @@ import {
 } from "./document-transport";
 import { Config } from "./context";
 import {
+  PROVIDER_CHUNK_WALL_LIMIT,
   ProviderChunkClock,
   type ProviderChunkWallTimeout,
 } from "./provider-chunk-clock";
@@ -293,7 +294,7 @@ export function streamMichigantruckInventoryWithRequestGate<E, R>(
   }).pipe(
     // Waiting for the browser session lease is not provider work.
     ProviderChunkClock.deadline({
-      duration: "3 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         failure(
           "chunk budget",

@@ -1,10 +1,10 @@
-import { Data, Duration, Effect, type Scope } from "effect";
+import { CONTAINER_CHUNK_TIMEOUT_MS } from "@junkyard-index/inventory/chunk-limits";
+import { Data, Effect, type Scope } from "effect";
 import { z } from "zod";
 import { BrowserSessionError } from "./errors";
 import { protectedCrawlHosts } from "./crawl-origin-guard";
 import { kernelCrawlFenceForm } from "./kernel-crawl-fence";
 import {
-  PROVIDER_CHUNK_WALL_LIMIT,
   ProviderCapacityDeferred,
   ProviderTurnDeferred,
 } from "./provider-chunk-clock";
@@ -218,11 +218,11 @@ const policy = (source: KernelSource): ProviderLeasePolicy => ({
   key: "kernel:" + source,
   label: "Kernel browser for " + source,
   // A chunk deletes its browser within the chunk wall limit; a holder that
-  // died dropped its CDP connection, so Kernel deletes the browser after the
-  // inactivity timeout. The lease outlives both.
+  // stalled up to CONTAINER_CHUNK_TIMEOUT_MS and died dropped its CDP
+  // connection, so Kernel deletes the browser after the inactivity timeout.
+  // The lease outlives both.
   leaseMs:
-    Duration.toMillis(PROVIDER_CHUNK_WALL_LIMIT) +
-    (KERNEL_SESSION_TIMEOUT_SECONDS + 60) * 1_000,
+    CONTAINER_CHUNK_TIMEOUT_MS + (KERNEL_SESSION_TIMEOUT_SECONDS + 60) * 1_000,
   waitMs: 5 * 60_000,
   pollMs: 1_000,
   group: SESSION_GROUP,

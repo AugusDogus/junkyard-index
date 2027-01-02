@@ -3,7 +3,8 @@ import {
   ingestionValidation,
   transientRejection,
 } from "./ingestion-validation";
-import { Clock, Effect, Option, RateLimiter } from "effect";
+import { CONTAINER_CHUNK_WALL_LIMIT_MS } from "@junkyard-index/inventory/chunk-limits";
+import { Clock, Duration, Effect, Option, RateLimiter } from "effect";
 import type { ConnectorChunkResult } from "./connector-chunk";
 import {
   fetchPickapartvaPage,
@@ -35,7 +36,10 @@ import {
   pickapartvaSearchHref,
   type PickapartvaYard,
 } from "./pickapartva-yard-metadata";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  PROVIDER_CHUNK_WALL_LIMIT,
+  ProviderChunkClock,
+} from "./provider-chunk-clock";
 import type { ProviderRequestGate } from "./provider-http-client";
 import { sharedProviderHostTurn } from "./shared-provider-host";
 
@@ -75,12 +79,12 @@ const attempt = <A>(operation: string, run: () => A) =>
   });
 
 /**
- * Start no new set-date search after this much of the five-minute chunk
- * limit. The remainder covers a shared host slot wait plus one request's
- * 25-second limit and its 1.6-second spacing. Each search takes its own
- * shared host turn, about 10 s of work.
+ * Start no new set-date search after this much of the chunk wall limit. The
+ * remainder covers one request's 25-second limit and its 1.6-second spacing.
+ * Each search takes its own shared host turn, about 10 s of work.
  */
-export const PICKAPARTVA_SEARCH_CHUNK_SOFT_MS = 180_000;
+export const PICKAPARTVA_SEARCH_CHUNK_SOFT_MS =
+  CONTAINER_CHUNK_WALL_LIMIT_MS - 30_000;
 
 /**
  * Runs the pending set-date searches of each recovery in order, one shared
@@ -404,11 +408,11 @@ export function streamPickapartvaInventoryWithRequestGate<E, R>(
     // PICKAPARTVA_TURN_REQUESTS). A census past five minutes fails here unless
     // its turn reached the chunk horizon first.
     ProviderChunkClock.deadline({
-      duration: "5 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         failure(
           "chunk budget",
-          "Five-minute provider work limit exceeded before the catalog and closing reads or the set-date searches finished. No checkpoint advanced and previous inventory is preserved. Check native catalog latency before retrying",
+          `${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)} provider work limit exceeded before the catalog and closing reads or the set-date searches finished. No checkpoint advanced and previous inventory is preserved. Check native catalog latency before retrying`,
         ),
     }),
   );
