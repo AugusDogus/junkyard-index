@@ -129,7 +129,8 @@ function rec(url: string, bodyText: string): RecordedPageEntry {
 describe("alshned unified-engine source", () => {
   test("validates Bristol owner, catalog pagination, and donor JSON-LD / HTML reconciliation", () => {
     expect(parseAlshnedOwner(makeContactHtml()).ok).toBe(true);
-    expect(parseAlshnedOwner(makeContactHtml().replace("Bristol", "Camden")).ok).toBe(false);
+    expect(parseAlshnedOwner(makeContactHtml().replaceAll("Bristol", "Camden")).ok).toBe(true);
+    expect(parseAlshnedOwner(makeContactHtml().replaceAll("Alshned", "Other")).ok).toBe(false);
 
     const card = {
       handle: "donor-vehicle-2017-buick-lacrosse-black",

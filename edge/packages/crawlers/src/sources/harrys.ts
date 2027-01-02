@@ -227,30 +227,31 @@ function isUsableHarrysText(value: string): boolean {
   );
 }
 
-function verifyOwnerPage(raw: string): string | null {
+function readOwnerPage(
+  raw: string,
+):
+  | { readonly ok: true; readonly contacts: readonly Engine.ContactObservation[] }
+  | { readonly ok: false; readonly yardCode: string } {
   const html = assertCompleteHtml(raw, "Harry's contact", {
     requireBodyClose: true,
     requireUniqueRoot: true,
   });
 
+  const contacts: Engine.ContactObservation[] = [];
+
   for (const yard of YARDS) {
-    const region = extractBalancedElements(html, "div", (t) =>
+    const regions = extractBalancedElements(html, "div", (t) =>
       (cleanAttr(t, "class") ?? "").split(/\s+/u).includes("awb-tab-pane-inner"),
     ).filter((v) => decodeLenientHtmlText(v.body).includes(`Our ${yard.city} Yard`));
 
-    const text = decodeLenientHtmlText(region[0]?.body ?? "");
+    const region = regions[0];
 
-    if (
-      region.length !== 1 ||
-      (yard.address !== null && !text.includes(yard.address)) ||
-      !text.includes(`${yard.city}, PA`) ||
-      (yard.phone !== null && !text.replace(/\D/gu, "").includes(yard.phone.replace(/\D/gu, "")))
-    ) {
-      return yard.code;
-    }
+    if (regions.length !== 1 || region === undefined) return { ok: false, yardCode: yard.code };
+
+    contacts.push(...Engine.pageContacts(yard.code, region.body, ["address", "phone"]));
   }
 
-  return null;
+  return { ok: true, contacts };
 }
 
 function parseListingPage(raw: string, index: number) {
@@ -487,13 +488,17 @@ export const HARRYS_SOURCE: Engine.SourceDefinition<HarrysRow, HarrysState> = {
     }
 
     if (parsedKey.target.kind === "owner") {
-      const failedYard = verifyOwnerPage(body.body);
+      const owner = readOwnerPage(body.body);
 
-      if (failedYard !== null) {
-        return guardFailure(failedYard, `Harry's physical yard ownership changed: ${failedYard}.`);
+      if (!owner.ok) {
+        return guardFailure(
+          owner.yardCode,
+          `Harry's contact page no longer lists one yard: ${owner.yardCode}.`,
+        );
       }
 
       return {
+        contacts: owner.contacts,
         next: [buildHarrysRequest({ kind: "listing", index: 0 })],
       };
     }

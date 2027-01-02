@@ -75,7 +75,8 @@ function makeFeed(activeCount: number, excludedCount = 2) {
 describe("modernmuscle unified-engine source", () => {
   test("validates Ray owner contact, excludes sold_out/unlisted rows, and rejects pagination or count drift", () => {
     expect(parseModernmuscleOwner(CONTACT_HTML).ok).toBe(true);
-    expect(parseModernmuscleOwner(CONTACT_HTML.replace("Ray, MI 48096", "Other")).ok).toBe(false);
+    expect(parseModernmuscleOwner(CONTACT_HTML.replace("Ray, MI 48096", "Other")).ok).toBe(true);
+    expect(parseModernmuscleOwner(CONTACT_HTML.replace("Modern Muscle", "Other")).ok).toBe(false);
 
     const feed = makeFeed(4, 2);
     const parsed = parseModernmuscleInventory(JSON.stringify(feed));

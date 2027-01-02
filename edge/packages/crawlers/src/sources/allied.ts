@@ -84,14 +84,11 @@ export const ALLIED_SOURCE = createUrgMakeModelSource({
     {
       key: "home",
       path: "/",
-      verify: (_raw, html) => {
-        const text = decodeHtmlText(html).replaceAll("’", "'");
-        const required = ["Allied Auto Wrecking", "32 Dustin Tavern Rd", "Weare", "03281"];
-
-        return required.every((claim) => text.includes(claim))
+      contactFields: ["address", "postalCode"],
+      verify: (_raw, html) =>
+        decodeHtmlText(html).includes("Allied Auto Wrecking")
           ? null
-          : "Official Weare yard identity or address changed on homepage.";
-      },
+          : "Official Weare yard identity changed on homepage.",
     },
   ],
   arrivalsPage: {

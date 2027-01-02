@@ -73,13 +73,13 @@ function entry(url: string, bodyText: string, status = 200): RecordedPageEntry {
   };
 }
 
-function makeContactHtml(address = "233 Main St, Plaistow, NH 03865"): string {
+function makeContactHtml(): string {
   return [
     "<!doctype html><html><head>",
     `<link rel="canonical" href="${CONTACT_URL}">`,
     "</head><body>",
     '<header><p>603 Auto Salvage</p><a href="tel:6033927313">(603) 392-7313</a></header>',
-    `<div class="contact-info-card">Visit Us ${address} (603) 392-7313</div>`,
+    `<div class="contact-info-card">Visit Us 233 Main St, Plaistow, NH 03865 (603) 392-7313</div>`,
     '<iframe src="https://maps.google.com/maps?q=603+Auto+Salvage+233+Main+St+Plaistow+NH+03865&t=m&z=15&output=embed&iwloc=near"></iframe>',
     "</body></html>",
   ].join("");
@@ -629,8 +629,10 @@ describe("603 Auto Salvage source module", () => {
       readonly pages: readonly RecordedPageEntry[];
     }[] = [
       {
-        name: "owner-guard address changed",
-        pages: [entry(CONTACT_URL, makeContactHtml("999 Wrong St, Plaistow, NH 03865"))],
+        name: "contact page belongs to another business",
+        pages: [
+          entry(CONTACT_URL, makeContactHtml().replaceAll("603 Auto Salvage", "Other Salvage")),
+        ],
       },
       {
         name: "truncated catalog HTML",

@@ -22,11 +22,6 @@ const OWNER_URL = `${ORIGIN}/`;
 const CATALOG_URL = `${ORIGIN}/collections/vehicles-dismantled`;
 const OEMGARAGE_PLACEHOLDER_RE = /^(?:unknown|none|null|n\/?a|[-?]+)$/iu;
 
-const LICENSED_PREMISES = [
-  "5818/20 Dawson Street, Hollywood FL 33023",
-  "5808 Dawson Street, Hollywood FL 33023",
-] as const;
-
 const MONTHS = new Map<string, number>([
   ["Jan", 0],
   ["Feb", 1],
@@ -95,16 +90,8 @@ function parseOemgarageDocument(raw: string): string {
     rejectAccessControl: true,
   });
 
-  const footers = shopifyBalancedElements(html, "footer");
-  const contact = shopifyHtmlText(footers[0]?.body ?? "");
-
-  if (
-    footers.length !== 1 ||
-    !LICENSED_PREMISES.some((address) => contact.includes(address)) ||
-    !contact.includes("Sales@oe-mgarage.com") ||
-    !contact.includes("954-882-3346")
-  ) {
-    throw new Error("oeM Garage native physical owner/address/contact changed.");
+  if (!shopifyHtmlText(html).includes("oeM Garage")) {
+    throw new Error("oeM Garage is no longer named on its own site.");
   }
 
   return html;
@@ -365,6 +352,7 @@ export const OEMGARAGE_SOURCE = createShopifyCatalogDetailSource({
     initialMinimumCount: 79,
   },
   parseOwner: parseOemgarageOwner,
+  contactFields: ["address", "phone", "email"],
   parseCatalogPage: parseOemgarageCatalog,
   parseDetail: parseOemgarageDetail,
 });

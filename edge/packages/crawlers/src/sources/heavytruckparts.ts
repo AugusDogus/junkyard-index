@@ -91,11 +91,8 @@ export const HEAVYTRUCKPARTS_SOURCE = createHeavyTruckPartsSource({
       maxYearMode: "fetched-plus-one",
       makeAliases: MAKE_ALIASES,
       excludeRecord: (r) => excludeHtpRecord(r, "rydemore"),
-      storeClaims: [
-        "Rydemore Heavy Duty Truck Parts Inc",
-        "88 BENSON STREET",
-        "FITCHBURG, MA 01420",
-      ],
+      storeClaims: ["Rydemore Heavy Duty Truck Parts Inc"],
+      contactFields: ["address", "postalCode"],
       yard: {
         name: "Rydemore Heavy Duty Truck Parts Inc",
         operator: "Rydemore Heavy Duty Truck Parts Inc",
@@ -125,7 +122,8 @@ export const HEAVYTRUCKPARTS_SOURCE = createHeavyTruckPartsSource({
       maxYearMode: "fetched-plus-one",
       makeAliases: MAKE_ALIASES,
       excludeRecord: (r) => excludeHtpRecord(r, "westside"),
-      storeClaims: ["West Side Truck Parts", "1120 Crabtree ave.", "OWENSBORO, KY 42301"],
+      storeClaims: ["West Side Truck Parts"],
+      contactFields: ["address", "postalCode"],
       yard: {
         name: "West Side Truck Parts",
         operator: "West Side Truck Parts",
@@ -155,7 +153,8 @@ export const HEAVYTRUCKPARTS_SOURCE = createHeavyTruckPartsSource({
       maxYearMode: "fetched-plus-one",
       makeAliases: MAKE_ALIASES,
       excludeRecord: (r) => excludeHtpRecord(r, "allcounty"),
-      storeClaims: ["All County Truck Parts", "1073 Hooker Rd", "Chattanooga, TN 37407"],
+      storeClaims: ["All County Truck Parts"],
+      contactFields: ["address", "postalCode"],
       yard: {
         name: "All County Truck Parts",
         operator: "All County Truck Parts",
@@ -185,7 +184,8 @@ export const HEAVYTRUCKPARTS_SOURCE = createHeavyTruckPartsSource({
       maxYearMode: "fetched-plus-one",
       makeAliases: MAKE_ALIASES,
       excludeRecord: (r) => excludeHtpRecord(r, "crest"),
-      storeClaims: ["crest truck parts", "640 Joe Frank Harris Parkway", "CARTERSVILLE, GA 30120"],
+      storeClaims: ["crest truck parts"],
+      contactFields: ["address", "postalCode"],
       yard: {
         name: "crest truck parts",
         operator: "crest truck parts",
@@ -215,7 +215,8 @@ export const HEAVYTRUCKPARTS_SOURCE = createHeavyTruckPartsSource({
       maxYearMode: "fetched-plus-one",
       makeAliases: MAKE_ALIASES,
       excludeRecord: (r) => excludeHtpRecord(r, "american"),
-      storeClaims: ["American Truck Salvage", "2850 West Broadway Road", "Phoenix, AZ 85041"],
+      storeClaims: ["American Truck Salvage"],
+      contactFields: ["address", "postalCode"],
       yard: {
         name: "American Truck Salvage",
         operator: "American Truck Salvage",

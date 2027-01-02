@@ -62,10 +62,11 @@ export const CALTON_SOURCE = createUrgMakeModelSource({
   },
   deferrableStatuses: [403, 500, 502, 503, 504],
   arrivalsPage: { path: "/" },
+  contactFields: ["address", "postalCode"],
   documentGuard: {
     strictRootTags: true,
     requireMatchingCanonical: true,
-    requiredText: ["Calton Auto Parts Recyclers", "7491 Washington Blvd", "21075"],
+    requiredText: ["Calton Auto Parts Recyclers"],
   },
   directory: {
     style: "premium-links",

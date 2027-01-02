@@ -15,6 +15,8 @@ import {
   type SourceDefinition,
   type UserAgentProfile,
   type YardDefinition,
+  pageContacts,
+  type ContactField,
 } from "../engine/public.ts";
 
 const TPI_MAX_PAGE = 400;
@@ -181,6 +183,8 @@ export interface TpiSourceConfig {
   readonly requireTitleYmmMatch?: boolean | undefined;
   readonly rejectPlaceholderPhotoNames?: boolean | undefined;
   readonly verifyOwnership: (html: string) => string | null;
+  /** Yard contact details the first listing page shows. */
+  readonly contactFields?: readonly ContactField[] | undefined;
   readonly normalizeStock: (raw: string | null) => string | null;
   readonly normalizeEngine: (raw: string | null) => string | null;
   readonly isMissingMakeOrModel: (value: string) => boolean;
@@ -194,6 +198,7 @@ export interface TpiSourceConfig {
     readonly postalCode: string;
     readonly phone: string | null;
     readonly email: string | null;
+    readonly mapUrl?: string | undefined;
     readonly lat: number;
     readonly lng: number;
     readonly websiteUrl: string;
@@ -917,6 +922,7 @@ export function createTruckPartsInventorySource(
     websiteUrl: config.yard.websiteUrl,
     phone: config.yard.phone,
     email: config.yard.email,
+    mapUrl: config.yard.mapUrl ?? null,
     service: YardService.resolve(config.source, config.yard.code),
     initialMinimumCount: config.yard.minimum,
   };
@@ -1260,6 +1266,8 @@ export function createTruckPartsInventorySource(
       }
 
       return {
+        contacts:
+          pageNumber === 1 ? pageContacts(yard.code, body.body, config.contactFields) : undefined,
         cars,
         rejected,
         empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,

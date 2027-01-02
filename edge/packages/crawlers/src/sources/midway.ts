@@ -128,12 +128,11 @@ export const MIDWAY_SOURCE = createUrgMultiYardMakeSource({
       return (
         text.includes("Providing Fresh Inventory at a Fair Price") &&
         text.includes("Self-Serve Locations") &&
-        YARDS.every((y) =>
-          [y.name, y.address, y.city, y.postalCode, y.phone ?? ""].every((v) => text.includes(v)),
-        )
+        YARDS.every((y) => text.includes(y.name))
       );
     },
     failureDetail: "Midway native self-service yard identity changed or is incomplete.",
+    contactFields: ["address", "postalCode", "phone"],
   },
   parsePhoto: parseMidwayPhoto,
   parseStock: parseMidwayStock,

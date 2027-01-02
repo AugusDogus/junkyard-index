@@ -75,12 +75,10 @@ function isDetailUrl(raw: string): boolean {
 
 function verifyYardIdentity(plain: string): void {
   if (
-    !plain.includes("5156 Rt 66") ||
-    !plain.includes("New Bethlehem, PA 16242, US") ||
-    !plain.includes("814-297-0163") ||
+    !/mccauleys auto\b/iu.test(plain.replace(/['’]/gu, "")) ||
     !plain.includes("Junkyard, Salvage Yard")
   ) {
-    throw new Error("McCauley native physical yard identity changed or is missing.");
+    throw new Error("McCauley native yard identity changed or is missing.");
   }
 }
 
@@ -390,7 +388,11 @@ export const MCCAULEY_SOURCE: Engine.SourceDefinition<MccauleyRow, MccauleyState
         yardCode: CODE,
       });
 
-      return { next, state: { labelsByUrl } };
+      return {
+        contacts: Engine.pageContacts(CODE, body.body, ["address", "postalCode", "phone"]),
+        next,
+        state: { labelsByUrl },
+      };
     }
 
     if (page.key === "mccauley:current") {

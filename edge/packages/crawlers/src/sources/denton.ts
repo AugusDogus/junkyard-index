@@ -1,10 +1,6 @@
 import { YardService, documentedOverride } from "../engine/public.ts";
 import { createUrgMakeModelSource } from "../platforms/urg-make-model.ts";
-import {
-  decodeHtmlText,
-  extractBalancedElements,
-  readHtmlAttribute,
-} from "../platforms/urg-make-model-html.ts";
+import { decodeHtmlText } from "../platforms/urg-make-model-html.ts";
 
 const ORIGIN = "https://dentonauto.com";
 
@@ -28,6 +24,7 @@ export const DENTON_SOURCE = createUrgMakeModelSource({
     websiteUrl: `${ORIGIN}/`,
     phone: "785-437-2223",
     email: "parts@dentonauto.com",
+    mapUrl: "38.80331100000001,-95.686134",
     service: YardService.resolve("denton", "KS12"),
     initialMinimumCount: 765,
   },
@@ -59,9 +56,7 @@ export const DENTON_SOURCE = createUrgMakeModelSource({
       verify: (_raw, html) => {
         const text = decodeHtmlText(html);
 
-        return text.includes(
-          "all of our inventory to our Carbondale store at 14580 S Topeka Ave in Carbondale KS 66414",
-        ) &&
+        return text.includes("all of our inventory to our Carbondale store") &&
           text.includes(
             "Denton Auto Salvage is a second-generation family-owned business established in 1965",
           )
@@ -72,27 +67,7 @@ export const DENTON_SOURCE = createUrgMakeModelSource({
     {
       key: "contact",
       path: "/contact/",
-      verify: (_raw, html) => {
-        const text = decodeHtmlText(html);
-
-        const maps = extractBalancedElements(html, "iframe").map(
-          (frame) => readHtmlAttribute(frame.tag, "src") ?? "",
-        );
-
-        const hasMap = maps.some(
-          (url) =>
-            url.startsWith("https://www.google.com/maps/embed?") &&
-            url.includes("!2d-95.686134!3d38.80331100000001!") &&
-            url.includes("Denton%20Auto%20Salvage%20Inc"),
-        );
-
-        return /14580 South Topeka Ave/u.test(text) &&
-          /Carbondale,? KS 66414/u.test(text) &&
-          text.includes("785-437-2223") &&
-          hasMap
-          ? null
-          : "Carbondale address, phone, or named-business map embed on /contact/ changed.";
-      },
+      contactFields: ["address", "postalCode", "phone", "mapUrl"],
     },
   ],
   arrivalsPage: { path: "/iislatestarrivals/" },

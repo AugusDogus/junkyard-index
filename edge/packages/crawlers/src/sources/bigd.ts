@@ -120,15 +120,15 @@ export const BIGD_SOURCE: Engine.SourceDefinition<readonly string[]> = {
 
     const text = Engine.readHtmlText(html);
 
-    const owned =
-      html.includes("tel:2085221100") &&
-      text.includes("1296 E. Iona Rd. Idaho Falls, ID 83401") &&
-      text.includes("Big D Pick & Pull");
+    const owned = text.includes("Big D Pick & Pull");
 
     if (page.kind === "owner-guard")
       return owned && html.includes(YARD.websiteUrl)
-        ? { next: [pageReq("listing", "/inventory/")] }
-        : guard("Big D contact ownership or inventory link changed.");
+        ? {
+            contacts: Engine.pageContacts(CODE, html, ["address", "postalCode", "phone"]),
+            next: [pageReq("listing", "/inventory/")],
+          }
+        : guard("Big D ownership or inventory link changed.");
 
     if (!owned || paginationChanged(html)) return guard("Big D inventory guard failed.");
 

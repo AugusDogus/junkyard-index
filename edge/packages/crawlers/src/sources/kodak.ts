@@ -57,10 +57,9 @@ function verifyDocument(raw: string, expectedUrl: string): string {
   if (
     canonicals.length !== 1 ||
     htmlAttribute(canonicals[0]?.[0] ?? "", "href") !== expectedUrl ||
-    !preserveText(html).includes("Kodak Auto Inc") ||
-    !/<a\b[^>]*href=["']tel:8654012898["']/iu.test(html)
+    !preserveText(html).includes("Kodak Auto Inc")
   ) {
-    throw new Error("Kodak canonical URL, provider name, or native phone changed.");
+    throw new Error("Kodak canonical URL or provider name changed.");
   }
 
   if (
@@ -269,9 +268,6 @@ export const KODAK_SOURCE: Engine.SourceDefinition<KodakRow> = {
 
       if (
         ![
-          "647 Asheville Hwy",
-          "Strawberry Plains",
-          "37871",
           "parts stripped from our Salvage lot.",
           "full service salvage yard",
           "Pick and Pay here.",
@@ -304,6 +300,7 @@ export const KODAK_SOURCE: Engine.SourceDefinition<KodakRow> = {
       }
 
       return {
+        contacts: Engine.pageContacts(CODE, body.body, ["address", "postalCode", "phone"]),
         next: [
           {
             key: "kodak:inventory",

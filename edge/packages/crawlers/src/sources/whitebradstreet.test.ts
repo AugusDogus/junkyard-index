@@ -10,6 +10,7 @@ const DAY: IngestionDay = "2026-12-29";
 const ORIGIN = "https://white-bradstreet.com";
 
 const OWNER_FOOTER = [
+  "<p>White &amp; Bradstreet</p>",
   '<a href="https://maps.app.goo.gl/Ufxo1ycqWZjpHmtX8">1020 Weeks Mills Rd, Augusta, ME 04330, United States</a>',
   '<a href="tel:207-622-2622">207-622-2622</a>',
 ].join("");
@@ -126,7 +127,7 @@ describe("White & Bradstreet source module", () => {
     expect(res.vehicles[0]?.vehicle.stockNumber).toBe("WB-1");
   });
 
-  test("holds yard when Google Maps pin ownership link disappears", async () => {
+  test("holds yard when the page no longer names White & Bradstreet", async () => {
     const res = await Effect.runPromise(
       replayRecordedRun({
         definition: WHITEBRADSTREET_SOURCE,

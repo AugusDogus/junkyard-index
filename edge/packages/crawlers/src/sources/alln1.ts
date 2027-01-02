@@ -46,9 +46,7 @@ export const ALLN1_SOURCE = createUrgPaginatedTableSource({
       );
 
       return (
-        body.includes("2408 Blue Ridge Blvd") &&
-        body.includes("Kansas City, MO 64129") &&
-        body.replace(/\D/gu, "").includes("8162523930") &&
+        body.includes("All-N-1 Auto Parts") &&
         descriptions.length === 1 &&
         (readUrgDecodedAttr(descriptions[0]?.[0] ?? "", "content")?.includes(
           "self-service junkyard in Kansas City, MO",
@@ -56,7 +54,8 @@ export const ALLN1_SOURCE = createUrgPaginatedTableSource({
           false)
       );
     },
-    failureDetail: "All-N-1 physical ownership, address, phone, or self-service statement changed.",
+    failureDetail: "All-N-1 physical ownership or self-service statement changed.",
+    contactFields: ["address", "postalCode", "phone"],
   },
   cacheBust: true,
   closingAnchorReRead: true,

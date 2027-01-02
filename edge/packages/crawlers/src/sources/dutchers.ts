@@ -30,10 +30,9 @@ function verifyDutchersScope(raw: string): string | null {
   if (
     !headings.includes(SCOPE_ASSERTION) ||
     !hasStoreLink ||
-    !htpText(html).includes("Dutcher's Inc. Automotive & Heavy Truck Parts") ||
-    !html.includes("4495 Cramer Road, Morrisville, NY 13408")
+    !htpText(html).includes("Dutcher's Inc. Automotive & Heavy Truck Parts")
   ) {
-    return `Dutcher native purchased-for-parts assertion, operator address or directly published store changed (${htpHtmlDiagnostics(raw)}).`;
+    return `Dutcher native purchased-for-parts assertion, operator or directly published store changed (${htpHtmlDiagnostics(raw)}).`;
   }
 
   const titles: string[] = [];
@@ -80,11 +79,9 @@ export const DUTCHERS_SOURCE = createHeavyTruckPartsSource({
       },
       storeClaims: [
         "Dutchers Inc Heavy Truck Div NY",
-        "4495 Cramer rd",
-        "MORRISVILLE, NY 13408",
-        "315-684-9212",
         "dedicated to our heavy truck parts division",
       ],
+      contactFields: ["address", "postalCode", "phone"],
       rejectRecord(record) {
         const retailOverlap =
           record.year === "2020" &&

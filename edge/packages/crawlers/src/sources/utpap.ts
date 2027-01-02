@@ -6,6 +6,7 @@ import {
   inventoryVin,
   normalizeCanonicalColor,
   normalizeCanonicalMake,
+  pageContacts,
   type PageRequest,
   type RawRowObservation,
   type ReadOutcome,
@@ -235,24 +236,12 @@ function verifyYardOwner(html: string, code: UtpapYardCode): string | null {
     return `Utah Pic-A-Part yard ${code} contact page is oversized or truncated.`;
   }
 
-  const text = stripRawText(html)
-    .replace(/<[^>]*>/gu, " ")
-    .replace(/\s+/gu, " ");
-
-  const spec = YARD_SPECS[code];
-  const expected = spec.yard;
-  const phoneDigits = (expected.phone ?? "").replace(/\D/gu, "");
-
   if (
-    expected.address === null ||
-    expected.postalCode === null ||
-    !text.includes(expected.address) ||
-    !text.includes(`${expected.city}, UT ${expected.postalCode}`) ||
-    !text.replace(/\D/gu, "").includes(phoneDigits) ||
-    !html.includes(`${ORIGIN}/${spec.slug}-inventory/`) ||
+    !html.includes("Utah Pic-A-Part") ||
+    !html.includes(`${ORIGIN}/${YARD_SPECS[code].slug}-inventory/`) ||
     !html.includes(ORIGIN + makePath(code))
   ) {
-    return `Utah Pic-A-Part yard ${code} changed contact identity or PHP inventory link.`;
+    return `Utah Pic-A-Part yard ${code} changed its name or PHP inventory link.`;
   }
 
   return null;
@@ -599,6 +588,7 @@ export const UTPAP_SOURCE: SourceDefinition<UtpapJoinedRow, UtpapState> = {
       }
 
       return {
+        contacts: pageContacts(code, text, ["address", "postalCode", "phone"]),
         next: [
           pageReq(`premium::${code}`, "config-guard", `/${spec.slug}-premium-inventory/`, code),
         ],

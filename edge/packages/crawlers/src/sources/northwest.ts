@@ -60,6 +60,7 @@ export const NORTHWEST_SOURCE = createUrgMakeModelSource({
     {
       key: "root",
       path: "/search-inventory/",
+      contactFields: ["address", "postalCode", "phone"],
       verify: (_raw, html) => {
         const hasMakesEntry = [...html.matchAll(/<a\b[^>]*>/giu)].some(
           ([tag]) => URL.parse(readHtmlAttribute(tag, "href") ?? "", ORIGIN)?.href === MAKES_URL,
@@ -72,12 +73,7 @@ export const NORTHWEST_SOURCE = createUrgMakeModelSource({
   documentGuard: {
     strictRootTags: true,
     expectedIisHomeUrls: ["northwestautoparts.com", ORIGIN, `${ORIGIN}/`],
-    requiredTextPatterns: [
-      /\bNorthwest Auto Parts\b/u,
-      /\b5700 Camelot Drive\b/u,
-      /\bAnchorage, AK 99504\b/u,
-      /\b907-333-6531\b/u,
-    ],
+    requiredTextPatterns: [/\bNorthwest Auto Parts\b/u],
   },
   directory: {
     style: "classic-menu",

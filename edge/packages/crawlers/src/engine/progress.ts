@@ -125,6 +125,12 @@ const HeldYardSchema = Schema.Struct({
 
 export type HeldYardRecord = typeof HeldYardSchema.Type;
 
+const ContactFindingSchema = Schema.Struct({
+  yardCode: nonEmpty,
+  field: Schema.Literals(["address", "city", "state", "postalCode", "phone", "email", "mapUrl"]),
+  change: Schema.NullOr(Schema.Struct({ ours: Schema.String, theirs: Schema.String })),
+});
+
 const SyntheticFactsSchema = Schema.Struct({
   ymm: Schema.String,
   row: nullStr,
@@ -152,6 +158,7 @@ const EngineProgressPayloadSchema = Schema.Struct({
   badRows: Schema.Array(BadRowRecordSchema),
   enrichmentDiscrepancies: Schema.Array(RosterEnrichmentDiscrepancy),
   heldYards: Schema.Array(HeldYardSchema),
+  contactFindings: Schema.optionalKey(Schema.Array(ContactFindingSchema)),
   duplicateYardIds: Schema.optionalKey(
     Schema.Record(Schema.String, Schema.Array(SyntheticFactsSchema)),
   ),

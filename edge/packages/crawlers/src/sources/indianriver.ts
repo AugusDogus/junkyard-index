@@ -3,6 +3,7 @@ import {
   documentedOverride,
   inventoryVin,
   normalizeCanonicalMake,
+  pageContacts,
   type PageRequest,
   type RawRowObservation,
   type RejectedRowObservation,
@@ -118,14 +119,12 @@ function verifyOwnerPage(raw: string): void {
 
   const required = [
     YARD.name,
-    "4600 45th St, Vero Beach, Florida 32967",
-    "(772) 569-1563",
     "Visit the auto salvage yard of Indian River U-Pull-It",
     "Inventory",
   ];
 
   if (!required.every((s) => body.includes(s))) {
-    throw new Error("Indian River owned-yard identity, physical address, or phone changed.");
+    throw new Error("Indian River owned-yard identity changed.");
   }
 
   const hasInventoryLink = wpBalancedElements(html, "a").some(
@@ -170,7 +169,10 @@ export const INDIANRIVER_SOURCE: SourceDefinition<IndianriverRow, IndianriverSta
     if (page.kind === "owner-guard") {
       verifyOwnerPage(body.body);
 
-      return { next: [pageRequest(0)] };
+      return {
+        contacts: pageContacts(YARD.code, body.body, ["address", "postalCode", "phone"]),
+        next: [pageRequest(0)],
+      };
     }
 
     const index = Number(page.key.split(":").at(-1) ?? "0");

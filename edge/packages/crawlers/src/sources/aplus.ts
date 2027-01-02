@@ -1,6 +1,5 @@
 import { YardService, documentedOverride } from "../engine/public.ts";
 import { createUrgMakeModelSource } from "../platforms/urg-make-model.ts";
-import { decodeHtmlText } from "../platforms/urg-make-model-html.ts";
 
 const ORIGIN = "https://aplusauto.parts";
 
@@ -54,19 +53,12 @@ export const APLUS_SOURCE = createUrgMakeModelSource({
     {
       key: "home",
       path: "/",
-      verify: (_raw, html) =>
-        decodeHtmlText(html).includes("Nicholasville, KY 40356")
-          ? null
-          : "Official Nicholasville physical address changed on homepage.",
+      contactFields: ["address", "postalCode", "phone"],
     },
   ],
   arrivalsPage: { path: "/latest-arrivals/" },
   documentGuard: {
-    requiredText: ["2125 Catnip Hill Rd"],
     requiredTextPatterns: [/A Plus Auto LLC/iu],
-    requiredPhoneDigits: ["8597106294", "8594213043"],
-    phoneTelHrefOnly: true,
-    stripLeadingUsOneOnPhone: true,
   },
   directory: {
     style: "classic-menu",

@@ -30,13 +30,6 @@ const YARD: Engine.YardDefinition = {
 const YardIdentitySchema = Engine.Schema.Struct({
   "@type": Engine.Schema.Literal("AutoPartsStore"),
   name: Engine.Schema.Literal("Importapart"),
-  telephone: Engine.Schema.Literal("+1-314-502-3104"),
-  address: Engine.Schema.Struct({
-    streetAddress: Engine.Schema.Literal("7373 Hazelwood Ave"),
-    addressLocality: Engine.Schema.Literal("Hazelwood"),
-    addressRegion: Engine.Schema.Literal("MO"),
-    postalCode: Engine.Schema.Literal("63042"),
-  }),
 });
 
 const isYardIdentity = Engine.Schema.is(YardIdentitySchema);
@@ -267,14 +260,6 @@ function parseDetail(raw: string, url: string, postTitle: string): ImportapartRo
     throw new Error("Importapart donor description is incomplete.");
   }
 
-  const nativeText = content.replace(/<[^>]*>/gu, " ").replace(/\s+/gu, " ");
-
-  if (
-    !/7373 Hazelwood Ave(?:nue|\.)?\s*,?\s*Hazelwood,? (?:Missouri|MO) 63042/iu.test(nativeText)
-  ) {
-    throw new Error("Importapart donor does not establish physical salvage-yard ownership.");
-  }
-
   const first = /^\s*<p\b[^>]*>([\s\S]*?)<\/p>/iu.exec(content)?.[1];
 
   if (first === undefined || /<p\b/iu.test(first)) {
@@ -405,7 +390,14 @@ export const IMPORTAPART_SOURCE: Engine.SourceDefinition<ImportapartRow, Importa
         });
       }
 
-      return { next, state: { expectedLastPage: parsed.lastPage, titlesByUrl } };
+      return {
+        contacts:
+          pageNum === 1
+            ? Engine.pageContacts(CODE, body.body, ["address", "postalCode", "phone"])
+            : undefined,
+        next,
+        state: { expectedLastPage: parsed.lastPage, titlesByUrl },
+      };
     }
 
     const postTitle = state.titlesByUrl[page.url];

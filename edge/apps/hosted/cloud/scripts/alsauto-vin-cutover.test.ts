@@ -246,7 +246,7 @@ function catalog(page: number) {
   );
 
   return `<html><link rel="canonical" href="${ALSAUTO_CATALOG_URL}">
-    <a href="tel:+14144251890">Call</a><address>10942 S 124th Street<br>Franklin, WI 53132</address>
+    <p>Al's Auto Salvage</p><a href="tel:+14144251890">Call</a><address>10942 S 124th Street<br>Franklin, WI 53132</address>
     <p>854 records listed · Newest records first</p>
     <div class="inventory-card-grid">${cards.join("")}</div>
     <nav class="inventory-pagination"><span>Page ${page} of 48</span>

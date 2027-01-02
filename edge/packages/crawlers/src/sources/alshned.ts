@@ -83,15 +83,8 @@ function parseAlshnedDocument(raw: string): string {
   const footers = shopifyBalancedElements(html, "footer");
   const footerText = shopifyHtmlText(footers[0]?.body ?? "");
 
-  if (
-    footers.length !== 1 ||
-    ![
-      "Alshned Auto Parts",
-      "1231 Hayes Blvd suite b, Bristol, Pennsylvania 19007, United States",
-      "+1 267-818-9509",
-    ].every((marker) => footerText.includes(marker))
-  ) {
-    throw new Error("Alshned native physical operator, address or phone changed.");
+  if (footers.length !== 1 || !footerText.includes("Alshned Auto Parts")) {
+    throw new Error("Alshned native physical operator changed.");
   }
 
   return html;
@@ -104,27 +97,13 @@ function assertCanonical(html: string, expectedUrl: string): void {
 }
 
 export function parseAlshnedOwner(raw: string) {
-  let html: string;
-
   try {
-    html = parseAlshnedDocument(raw);
-    assertCanonical(html, CONTACT_URL);
+    assertCanonical(parseAlshnedDocument(raw), CONTACT_URL);
   } catch (cause) {
     return {
       ok: false as const,
       detail: cause instanceof Error ? cause.message : String(cause),
     };
-  }
-
-  const mains = shopifyBalancedElements(html, "main");
-
-  if (
-    mains.length !== 1 ||
-    !shopifyHtmlText(mains[0]?.body ?? "").includes(
-      "1231 Hayes Blvd suite b, Bristol, Pennsylvania 19007, United States",
-    )
-  ) {
-    return { ok: false as const, detail: "Alshned native contact identity changed." };
   }
 
   return { ok: true as const };
@@ -506,6 +485,7 @@ export const ALSHNED_SOURCE = createShopifyCatalogDetailSource({
     initialMinimumCount: 1,
   },
   parseOwner: parseAlshnedOwner,
+  contactFields: ["address", "postalCode", "phone"],
   parseCatalogPage: parseAlshnedCatalogPage,
   parseDetail: parseAlshnedDetail,
 });

@@ -55,21 +55,11 @@ export const JIMSIMPORT_SOURCE = createUrgMakeModelSource({
     {
       key: "contact",
       path: "/contact/",
-      verify: (_raw, html) => {
-        const text = decodeHtmlText(html).replaceAll("’", "'");
-
-        const required = [
-          "Jims Import Auto Salvage",
-          "3636 DeSoto Rd",
-          "Sebring",
-          "33870",
-          "863-471-1177",
-        ];
-
-        return required.every((claim) => text.includes(claim))
+      contactFields: ["address", "postalCode", "phone"],
+      verify: (_raw, html) =>
+        decodeHtmlText(html).includes("Jims Import Auto Salvage")
           ? null
-          : "Physical owner or Sebring address claims changed on /contact/.";
-      },
+          : "Physical owner claim changed on /contact/.",
     },
   ],
   documentGuard: {

@@ -101,18 +101,6 @@ function verifyDoc(raw: string): string {
   return clean;
 }
 
-function verifyOwner(html: string): void {
-  const plain = strictText(html);
-
-  if (
-    !plain.includes("840 Interchange Drive") ||
-    !plain.includes("Holland, MI 49423") ||
-    !plain.includes("616-392-8377")
-  ) {
-    throw new Error("K&R donor ownership/geography changed.");
-  }
-}
-
 function parseDestination(raw: string, detail: boolean) {
   const url = URL.parse(raw, ORIGIN);
 
@@ -396,8 +384,6 @@ function parseListing(raw: string, sourceUrl: string) {
       throw new Error("K&R native donor destinations conflict or disappear.");
     }
 
-    verifyOwner(top.outerHtml);
-
     const titles = [...group.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/giu)].map((m) =>
       strictText(m[1] ?? ""),
     );
@@ -500,8 +486,6 @@ function parseDetail(
   ) {
     throw new Error("K&R detail lost its donor scope or ID.");
   }
-
-  verifyOwner(region);
 
   const descriptions = [...region.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/giu)].flatMap((m) => {
     const d = strictText(m[1] ?? "");
@@ -642,7 +626,15 @@ export const KANDR_SOURCE: Engine.SourceDefinition<KandrRow, KandrState> = {
         });
       }
 
-      return { next, state: { cardsByUrl, totalsByCategory } };
+      return {
+        // Each car card carries the yard's address, so a page without cars shows none.
+        contacts:
+          parsed.cards.length > 0
+            ? Engine.pageContacts(CODE, body.body, ["address", "postalCode", "phone"])
+            : undefined,
+        next,
+        state: { cardsByUrl, totalsByCategory },
+      };
     }
 
     const card = state.cardsByUrl[page.url];

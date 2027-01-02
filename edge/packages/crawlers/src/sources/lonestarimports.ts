@@ -5,6 +5,7 @@ import {
   Schema,
   VehicleResult,
   YardService,
+  pageContacts,
   type PageRequest,
   type RawRowObservation,
   type SourceDefinition,
@@ -29,6 +30,7 @@ import {
 const ORIGIN = "https://www.lonestarimport.com";
 const CODE = "houston";
 const DOC_PATHS = ["/", "/about", "/contact", "/new-arrivals"] as const;
+const CONTACT_DOC_INDEX = DOC_PATHS.indexOf("/contact");
 const PAGE_SIZE = 20;
 const MAX_PAGES = 500;
 const STOCK_RE = /^LS\d{1,7}$/u;
@@ -129,6 +131,7 @@ const LONESTAR_YARD: YardDefinition = {
   websiteUrl: `${ORIGIN}/`,
   phone: "713-785-5151",
   email: null,
+  mapUrl: "29.7951041,-95.2997656",
   service: YardService.resolve("lonestarimports", CODE),
   initialMinimumCount: 843,
 };
@@ -194,12 +197,11 @@ function verifyDocument(rawHtml: string, index: number): string | null {
 
   if (
     footers.length !== 1 ||
-    !["LONESTAR", "6621 Liberty Rd", "Houston, TX 77028"].every((v) => footerText.includes(v)) ||
-    !hrefs.includes("tel:+17137855151") ||
+    !footerText.includes("LONESTAR") ||
     !hrefs.includes("/new-arrivals") ||
     !hrefs.includes("/search")
   ) {
-    return `Lonestar ${path} owner/address/phone/inventory links changed.`;
+    return `Lonestar ${path} owner or inventory links changed.`;
   }
 
   if (index === 0 && !["since 1989", "22 acres"].every((v) => visible.includes(v))) {
@@ -211,15 +213,6 @@ function verifyDocument(rawHtml: string, index: number): string | null {
     !["3,000+", "Vehicles in Inventory", "dismantle"].every((v) => visible.includes(v))
   ) {
     return "Lonestar about page inventory assertions changed.";
-  }
-
-  if (
-    index === 2 &&
-    !hrefs.some((h) =>
-      h.includes("!1s0x8640bbe646c39ea3:0x2548afb4706e332f!8m2!3d29.7951041!4d-95.2997656"),
-    )
-  ) {
-    return "Lonestar contact page Google Maps destination changed.";
   }
 
   const nextScripts = extractHtmlElements(
@@ -376,6 +369,10 @@ export const LONESTARIMPORTS_SOURCE: SourceDefinition<typeof RecordSchema.Type, 
       if (err !== null) return ownerGuardFailure(CODE, err);
 
       return {
+        contacts:
+          idx === CONTACT_DOC_INDEX
+            ? pageContacts(CODE, body.body, ["address", "postalCode", "phone", "mapUrl"])
+            : undefined,
         next: [idx + 1 < DOC_PATHS.length ? docRequest(idx + 1) : apiRequest(1)],
         state: ctx.state,
       };

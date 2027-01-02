@@ -43,14 +43,8 @@ const decodeFeed = Schema.decodeUnknownSync(Schema.fromJsonString(FeedSchema));
 export function parseModernmuscleOwner(raw: string) {
   const text = shopifyHtmlText(validateShopifyDocument(raw));
 
-  if (
-    !text.includes("Contact Modern Muscle Salvage") ||
-    !text.includes("15980 32 Mile Rd Ray, MI 48096")
-  ) {
-    return {
-      ok: false as const,
-      detail: "Modern Muscle Salvage physical Ray address changed or disappeared.",
-    };
+  if (!text.includes("Contact Modern Muscle Salvage")) {
+    return { ok: false as const, detail: "Modern Muscle Salvage contact page changed owner." };
   }
 
   return { ok: true as const };
@@ -148,5 +142,6 @@ export const MODERNMUSCLE_SOURCE = createShopifySingleCatalogSource({
     initialMinimumCount: 115,
   },
   parseOwner: parseModernmuscleOwner,
+  contactFields: ["address", "postalCode"],
   parseInventory: parseModernmuscleInventory,
 });

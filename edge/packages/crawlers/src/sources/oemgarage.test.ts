@@ -17,7 +17,7 @@ const OWNER_URL = `${ORIGIN}/`;
 const CATALOG_URL = `${ORIGIN}/collections/vehicles-dismantled`;
 
 const FOOTER =
-  "<footer>5818/20 Dawson Street, Hollywood FL 33023 | Sales@oe-mgarage.com | 954-882-3346</footer>";
+  "<footer>oeM Garage | 5818/20 Dawson Street, Hollywood FL 33023 | Sales@oe-mgarage.com | 954-882-3346</footer>";
 
 function makeOwnerHtml(): string {
   return `<!doctype html><html><body><a href="/collections/vehicles-dismantled">Vehicles Dismantled</a>${FOOTER}</body></html>`;
@@ -80,9 +80,9 @@ function rec(url: string, bodyText: string): RecordedPageEntry {
 describe("oemgarage unified-engine source", () => {
   test("validates Dawson St owner, strips exact Series suffix from model, and parses Arrived date + image", () => {
     expect(parseOemgarageOwner(makeOwnerHtml()).ok).toBe(true);
-    expect(
-      parseOemgarageOwner(makeOwnerHtml().replace("5818/20 Dawson Street", "Other St")).ok,
-    ).toBe(false);
+    expect(parseOemgarageOwner(makeOwnerHtml().replaceAll("oeM Garage", "Other Garage")).ok).toBe(
+      false,
+    );
 
     const catalog = parseOemgarageCatalog(makeCatalogHtml(["101"]));
     expect(catalog.cards).toHaveLength(1);

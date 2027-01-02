@@ -62,7 +62,7 @@ function buildYardCards(): string {
   const cards = Object.values(TEST_YARDS)
     .map(
       (y) =>
-        `<div class="fnx-ls-location-card"><div>${y.city}</div><div>${y.address}</div><div>${y.csz}</div><a href="https://maps.google.com/?${y.pin}">Map</a><a href="tel:${y.tel}">Call</a><a href="${y.link}">Loc</a></div>`,
+        `<div class="fnx-ls-location-card"><div class="fnx-ls-location-name">${y.city}</div><div class="fnx-ls-location-address">${y.address}</div><div class="fnx-ls-location-address2">${y.csz}</div><a href="https://www.google.com/maps?${y.pin}">Map</a><a href="mailto:info@fenixupull.com">Email</a><a href="tel:${y.tel}">Call</a><a href="${y.link}">Loc</a></div>`,
     )
     .join("");
 
@@ -406,6 +406,14 @@ describe("fenix unified-engine source", () => {
       expect(tagByYard.get("binghamton")).toBe("AcceptedYard");
       expect(tagByYard.get("east-syracuse")).toBe("AcceptedYard");
       expect(tagByYard.get("moultrie")).toBe("AcceptedYard");
+
+      // The splash cards and each yard's footer both agree with our details.
+      expect(outcome.contactChecks.map((c) => [c.yard, c.changes.length])).toEqual([
+        ["elmira", 0],
+        ["binghamton", 0],
+        ["east-syracuse", 0],
+        ["moultrie", 0],
+      ]);
     }
   });
 
@@ -439,7 +447,7 @@ describe("fenix unified-engine source", () => {
     // Missing footer altogether
     expect(() =>
       FENIX_SOURCE.read(page1, mkBody(buildFenixHtml(baseOpts)), { state: start.initialState }),
-    ).toThrow("Fenix physical contact or coordinate provenance changed for elmira.");
+    ).toThrow("Fenix yard identity or page link changed for elmira.");
 
     // Wrong yard's footer (Binghamton contact on an Elmira page)
     expect(() =>
@@ -448,35 +456,38 @@ describe("fenix unified-engine source", () => {
         mkBody(buildFenixHtml({ ...baseOpts, footerHtml: buildYardFooter("binghamton") })),
         { state: start.initialState },
       ),
-    ).toThrow("Fenix physical contact or coordinate provenance changed for elmira.");
+    ).toThrow("Fenix yard identity or page link changed for elmira.");
 
-    // Altered coordinate pin in Elmira footer
-    expect(() =>
-      FENIX_SOURCE.read(
-        page1,
-        mkBody(
-          buildFenixHtml({
-            ...baseOpts,
-            footerHtml: buildYardFooter("elmira").replace("42.15589", "42.99999"),
-          }),
-        ),
-        { state: start.initialState },
+    // A changed pin and phone on Elmira's own footer are reported and do not stop its cars
+    const changed = FENIX_SOURCE.read(
+      page1,
+      mkBody(
+        buildFenixHtml({
+          ...baseOpts,
+          footerHtml: buildYardFooter("elmira")
+            .replace("42.15589", "42.99999")
+            .replaceAll("(607) 739-3851", "(607) 555-0199"),
+        }),
       ),
-    ).toThrow("Fenix physical contact or coordinate provenance changed for elmira.");
+      { state: start.initialState },
+    );
 
-    // Altered phone number in Elmira footer
-    expect(() =>
-      FENIX_SOURCE.read(
-        page1,
-        mkBody(
-          buildFenixHtml({
-            ...baseOpts,
-            footerHtml: buildYardFooter("elmira").replace("(607) 739-3851", "(607) 555-0199"),
-          }),
-        ),
-        { state: start.initialState },
-      ),
-    ).toThrow("Fenix physical contact or coordinate provenance changed for elmira.");
+    if (changed instanceof Promise) throw new Error("expected a synchronous read");
+
+    expect(changed.cars).toHaveLength(1);
+    expect(changed.contacts).toEqual([
+      {
+        kind: "values",
+        yardCode: "elmira",
+        values: {
+          address: "1592 Sears Road",
+          postalCode: "14903",
+          phone: "(607) 555-0199",
+          email: "info@fenixupull.com",
+          mapUrl: "https://www.google.com/maps?ll=42.99999,-76.86269",
+        },
+      },
+    ]);
 
     // Broken #fullScreenLocationSelector still fails even if footer is intact
     const brokenSplash = buildFenixHtml({
@@ -490,6 +501,6 @@ describe("fenix unified-engine source", () => {
 
     expect(() =>
       FENIX_SOURCE.read(page1, mkBody(brokenSplash), { state: start.initialState }),
-    ).toThrow("Fenix physical contact or coordinate provenance changed for elmira.");
+    ).toThrow("Fenix yard identity or page link changed for elmira.");
   });
 });

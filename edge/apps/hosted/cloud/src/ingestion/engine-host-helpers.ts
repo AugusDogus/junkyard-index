@@ -365,6 +365,7 @@ export function translateEngineChunkOutcome(params: {
       outcomes: yardOutcomes,
       vehicleParts,
       counts,
+      contactChecks,
       diagnostics,
     }): Effect.Effect<ChunkResponse, ChunkRunnerError> =>
       Effect.gen(function* () {
@@ -491,6 +492,7 @@ export function translateEngineChunkOutcome(params: {
             : undefined),
           ...(yardIssues.length > 0 ? { yardIssues } : undefined),
           ...(keptYards.length > 0 ? { keptYards } : undefined),
+          ...(contactChecks.length > 0 ? { contactChecks } : undefined),
         } satisfies ChunkResponse;
       }),
   });

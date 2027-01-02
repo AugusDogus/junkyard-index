@@ -7,6 +7,8 @@ import {
   inventoryVin,
   normalizeCanonicalColor,
   normalizeCanonicalMake,
+  pageContacts,
+  type ContactObservation,
   type PageRequest,
   type RawRowObservation,
   type ReadOutcome,
@@ -78,6 +80,7 @@ const YARDS: readonly YardDefinition[] = [
     websiteUrl: ORIGIN,
     lat: 37.5070309,
     lng: -77.4922793,
+    mapUrl: "37.5070309,-77.4922793",
     service: YardService.resolve("chesterfield", "Richmond"),
     initialMinimumCount: 300,
   },
@@ -95,6 +98,7 @@ const YARDS: readonly YardDefinition[] = [
     websiteUrl: ORIGIN,
     lat: 37.2468736,
     lng: -77.3669944,
+    mapUrl: "37.2468736,-77.3669944",
     service: YardService.resolve("chesterfield", "Fort Lee"),
     initialMinimumCount: 200,
   },
@@ -112,6 +116,7 @@ const YARDS: readonly YardDefinition[] = [
     websiteUrl: ORIGIN,
     lat: 37.4510689,
     lng: -77.6318571,
+    mapUrl: "37.4510689,-77.6318571",
     service: YardService.resolve("chesterfield", "Southside"),
     initialMinimumCount: 200,
   },
@@ -276,59 +281,29 @@ function searchYears(upper: string) {
   return { begin: "1886", end: String(Number(upper) + 1) };
 }
 
-function verifyYardFooter(raw: string): string | null {
-  const html = stripRawText(raw);
-
-  const addresses = [...html.matchAll(/<address\b[^>]*>([\s\S]*?)<\/address\s*>/giu)].map(
+/** Finds each yard's own footer block by its name. Null when a yard is missing. */
+function readYardFooter(raw: string): readonly ContactObservation[] | null {
+  const blocks = [...stripRawText(raw).matchAll(/<address\b[^>]*>([\s\S]*?)<\/address\s*>/giu)].map(
     (m) => m[1] ?? "",
   );
 
-  if (addresses.length !== YARDS.length) return "Chesterfield yard metadata count changed.";
+  if (blocks.length !== YARDS.length) return null;
+
+  const contacts: ContactObservation[] = [];
 
   for (const yard of YARDS) {
-    const expectedLine = `${yard.address}, ${yard.city}, VA ${yard.postalCode}`;
+    const label = `${yard.code.replace("Fort ", "Ft. ")} Yard`;
 
-    const matching = addresses.filter((block) =>
-      block
-        .replace(/<[^>]*>/gu, " ")
-        .replace(/\s+/gu, " ")
-        .includes(expectedLine),
-    );
+    const matching = blocks.filter((block) => plainText(block).includes(label));
 
     const block = matching[0];
 
-    const links =
-      block === undefined
-        ? []
-        : [...block.matchAll(/<a\b([^>]*)>/giu)].map((m) => rawAttr(m[1] ?? "", "href"));
+    if (matching.length !== 1 || block === undefined) return null;
 
-    const maps = links.flatMap((href) => {
-      const url = href !== null ? URL.parse(href) : null;
-
-      return url !== null &&
-        url.origin === "https://www.google.com" &&
-        url.pathname.startsWith("/maps/place/") &&
-        url.username.length === 0 &&
-        url.password.length === 0
-        ? [url]
-        : [];
-    });
-
-    const pins = [...(maps[0]?.pathname ?? "").matchAll(/!3d(-?[\d.]+)!4d(-?[\d.]+)/gu)];
-    const pin = pins.at(-1);
-
-    if (
-      matching.length !== 1 ||
-      maps.length !== 1 ||
-      Number(pin?.[1]) !== yard.lat ||
-      Number(pin?.[2]) !== yard.lng ||
-      !links.some((href) => href?.replaceAll("-", "") === `tel:${yard.phone}`)
-    ) {
-      return `Chesterfield yard metadata changed or is ambiguous for ${yard.code}.`;
-    }
+    contacts.push(...pageContacts(yard.code, block, ["address", "postalCode", "phone", "mapUrl"]));
   }
 
-  return null;
+  return contacts;
 }
 
 function parseForm(raw: string, expected?: { readonly makeId: string; readonly modelId: string }) {
@@ -874,9 +849,10 @@ export const CHESTERFIELD_SOURCE: SourceDefinition<ChesterfieldRow, Chesterfield
     const html = PageBody.readText(body);
 
     if (page.key === "opening") {
-      const yardErr = verifyYardFooter(html);
+      const contacts = readYardFooter(html);
 
-      if (yardErr !== null) return guardAll(yardErr);
+      if (contacts === null)
+        return guardAll("Chesterfield footer no longer names all three yards.");
 
       const form = parseForm(html);
       const sig = makesSignature(form.makes);
@@ -897,6 +873,7 @@ export const CHESTERFIELD_SOURCE: SourceDefinition<ChesterfieldRow, Chesterfield
       ];
 
       return {
+        contacts,
         next: nextPages,
         state: {
           ...state,

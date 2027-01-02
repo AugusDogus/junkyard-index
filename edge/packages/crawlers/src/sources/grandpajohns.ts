@@ -49,8 +49,6 @@ export const GRANDPAJOHNS_SOURCE = createUrgPaginatedTableSource({
 
       return (
         body.includes("Grandpa John\u2019s") &&
-        body.includes("1746 Velp Avenue") &&
-        body.includes("Green Bay, WI 54303") &&
         descriptions.length === 1 &&
         (readUrgDecodedAttr(descriptions[0]?.[0] ?? "", "content")?.includes(
           "you are able to offset the cost of making a repair to your auto by pulling your needed parts in our yard using your tools.",
@@ -58,7 +56,8 @@ export const GRANDPAJOHNS_SOURCE = createUrgPaginatedTableSource({
           false)
       );
     },
-    failureDetail: "Grandpa John's physical ownership, address, or self-service statement changed.",
+    failureDetail: "Grandpa John's physical ownership or self-service statement changed.",
+    contactFields: ["address", "postalCode"],
   },
   cacheBust: true,
   closingAnchorReRead: true,

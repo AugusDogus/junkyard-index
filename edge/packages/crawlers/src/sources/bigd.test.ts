@@ -293,12 +293,14 @@ describe("Big D unified-engine source", () => {
     ],
     [
       "contact ownership changed",
-      { contactHtml: bigdNative.contact.replaceAll("1296 E. Iona Rd.", "999 Unknown Rd.") },
+      { contactHtml: bigdNative.contact.replace(/Big D Pick (?:&amp;|&#038;|&) Pull/gu, "Other") },
       "owner-or-config-changed",
     ],
     [
       "inventory ownership changed",
-      { inventoryHtml: bigdNative.opening.replaceAll("1296 E. Iona Rd.", "999 Unknown Rd.") },
+      {
+        inventoryHtml: bigdNative.opening.replace(/Big D Pick (?:&amp;|&#038;|&) Pull/gu, "Other"),
+      },
       "owner-or-config-changed",
     ],
     [

@@ -49,10 +49,11 @@ export const OEM_SOURCE = createUrgMakeModelSource({
   deferrableStatuses: [502, 503, 504],
   deferOpeningPage: true,
   arrivalsPage: { path: "/latest-arrivals/" },
+  contactFields: ["address", "postalCode"],
   documentGuard: {
     strictRootTags: true,
     requireMatchingCanonical: true,
-    requiredText: ["OEM Auto Recyclers", "481 Township Road 27", "Bluffton, OH 45817"],
+    requiredText: ["OEM Auto Recyclers"],
   },
   directory: {
     style: "classic-menu",

@@ -80,7 +80,7 @@ export const PICKERS_SOURCE = createVinplusTwoListSource({
   baseUrl: "https://pickerstxk.com",
   operatorId: "tri_state_iron_metal",
   stockPattern: /^STK\d{6}$/u,
-  verifyNativePhone: true,
+  contactFields: ["phone"],
   yards: SITES.map(({ origin, photoDir, ...geo }) => {
     const code = `pickers-${geo.city.toLowerCase()}`;
     const inventoryUrl = `${origin}/Home/Inventory`;

@@ -5,6 +5,7 @@ import {
   inventoryVin,
   normalizeCanonicalColor,
   normalizeCanonicalMake,
+  type ContactObservation,
   type PageRequest,
   type RawRowObservation,
   type RejectedRowObservation,
@@ -148,17 +149,22 @@ const YARDS = (["1074", "1075"] as const).map((code) => {
   });
 });
 
+/** Optional, so a detail the site drops is reported instead of stopping the yard. */
+const ContactText = Schema.optionalKey(Schema.NullOr(Schema.String));
+
 const ContactSchema = Schema.Struct({
   department: Schema.Array(
     Schema.Struct({
-      telephone: Schema.String,
-      address: Schema.Struct({
-        streetAddress: Schema.String,
-        addressLocality: Schema.String,
-        addressRegion: Schema.Literal("NV"),
-        postalCode: Schema.String,
-        addressCountry: Schema.Literal("US"),
-      }),
+      name: Schema.String,
+      telephone: ContactText,
+      address: Schema.optionalKey(
+        Schema.Struct({
+          streetAddress: ContactText,
+          addressLocality: ContactText,
+          addressRegion: ContactText,
+          postalCode: ContactText,
+        }),
+      ),
     }),
   ),
 });
@@ -218,7 +224,8 @@ function stockPostRequest(code: NvpapYardCode, year: number): PageRequest {
   };
 }
 
-function verifyContactDirectory(raw: string): void {
+/** Finds both stores by name. Their contact details are only compared with ours. */
+function readContactDirectory(raw: string): readonly ContactObservation[] {
   assertCompleteWpHtml(raw, "Nevada Pic-A-Part contact");
   const scripts = [...raw.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/gu)];
   const script = scripts[0]?.[1];
@@ -233,25 +240,27 @@ function verifyContactDirectory(raw: string): void {
     throw new Error("Nevada Pic-A-Part department count changed.");
   }
 
-  for (const code of ["1074", "1075"] as const) {
-    const expected = YARD_SPECS[code];
-
-    const matches = directory.department.filter(
-      (d) => d.address.streetAddress === expected.address,
-    );
-
+  return (["1074", "1075"] as const).map((code) => {
+    const storeName = `Nevada Pic-A-Part - ${YARD_SPECS[code].storeLabel}`;
+    const matches = directory.department.filter((d) => d.name === storeName);
     const entry = matches[0];
 
-    if (
-      matches.length !== 1 ||
-      entry === undefined ||
-      entry.address.addressLocality !== expected.city ||
-      entry.address.postalCode !== expected.postalCode ||
-      entry.telephone !== expected.phone
-    ) {
-      throw new Error(`Nevada Pic-A-Part yard ${code} contact identity changed.`);
+    if (matches.length !== 1 || entry === undefined) {
+      throw new Error(`Nevada Pic-A-Part yard ${code} is no longer listed as "${storeName}".`);
     }
-  }
+
+    return {
+      kind: "values",
+      yardCode: code,
+      values: {
+        address: entry.address?.streetAddress ?? null,
+        city: entry.address?.addressLocality ?? null,
+        state: entry.address?.addressRegion ?? null,
+        postalCode: entry.address?.postalCode ?? null,
+        phone: entry.telephone ?? null,
+      },
+    };
+  });
 }
 
 function parseNvpapResponse(raw: string, yardCode: NvpapYardCode, year: number) {
@@ -446,9 +455,8 @@ export const NVPAP_SOURCE: SourceDefinition<NvpapRow, NvpapState> = {
   }),
   read(page, body, ctx) {
     if (page.kind === "owner-guard") {
-      verifyContactDirectory(body.body);
-
       return {
+        contacts: readContactDirectory(body.body),
         next: [stockPostRequest("1074", 0), stockPostRequest("1075", 0)],
       };
     }

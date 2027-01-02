@@ -6,6 +6,7 @@ import {
   inventoryVin,
   normalizeCanonicalColor,
   normalizeCanonicalMake,
+  pageContacts,
   type CensusVehicle,
   type PageRequest,
   type RawRowObservation,
@@ -19,7 +20,6 @@ export const WEBERBROTHERS_CATALOG_URL = `${WEBERBROTHERS_ORIGIN}/product-catego
 
 const PAGE_SIZE = 36;
 const MAX_LISTING_PAGES = 256;
-const EXPECTED_FOOTER = "Weber Brothers Auto 1325 East Main Street Unit 1 Annville, PA 17003-1612";
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
 
 const PA_REGION = Region.fromAbbr("PA");
@@ -324,10 +324,10 @@ function validateDocument(raw: string): string {
 
   if (
     footers.length !== 1 ||
-    !footerText.includes(EXPECTED_FOOTER) ||
+    !footerText.includes("Weber Brothers Auto") ||
     ACCESS_DENIED_TITLE_RE.test(clean)
   ) {
-    throw new Error("Weber Brothers native owner/address footer or access content changed.");
+    throw new Error("Weber Brothers native owner footer or access content changed.");
   }
 
   return clean;
@@ -1121,6 +1121,10 @@ export const WEBERBROTHERS_SOURCE: SourceDefinition<WeberbrothersRow, Weberbroth
       }
 
       return {
+        contacts:
+          parsed.page === 1
+            ? pageContacts(WEBERBROTHERS_YARD.code, body.body, ["address", "postalCode"])
+            : undefined,
         cars,
         rejected,
         next: nextRequests,

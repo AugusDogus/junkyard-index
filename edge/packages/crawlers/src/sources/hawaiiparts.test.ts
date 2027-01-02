@@ -70,7 +70,7 @@ function makeYardHtml(
   return [
     "<!doctype html><html><head>",
     `<script type="application/ld+json">{${OWNER_JSONLD}}</script>`,
-    "</head><body>",
+    "</head><body><p>Hawaii Parts</p>",
     `<span id="hpy-count" data-total="${total}">${total} cars in the yard</span>`,
     `<div id="hpy-grid">${cards.join("\n")}</div>`,
     "</body></html>",
@@ -81,7 +81,8 @@ describe("hawaiiparts unified-engine source", () => {
   test("validates Kapolei JSON-LD owner and decodes base64 VINs into ?car= URLs", () => {
     const html = makeYardHtml(15);
     expect(parseHawaiipartsOwner(html).ok).toBe(true);
-    expect(parseHawaiipartsOwner(html.replace("91-222 Olai St", "Other St")).ok).toBe(false);
+    expect(parseHawaiipartsOwner(html.replace("91-222 Olai St", "Other St")).ok).toBe(true);
+    expect(parseHawaiipartsOwner(html.replaceAll("Hawaii Parts", "Other Parts")).ok).toBe(false);
 
     const parsed = parseHawaiipartsInventory(html);
     expect(parsed.donors).toHaveLength(15);

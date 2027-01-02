@@ -90,7 +90,7 @@ function wrapDoc(
   body: string,
   opts?: { readonly canonical?: string | undefined; readonly badOwner?: boolean | undefined },
 ): string {
-  const ld = opts?.badOwner ? OWNER_LD.replace("2150 West St", "999 Other Rd") : OWNER_LD;
+  const ld = opts?.badOwner ? OWNER_LD.replace("City Motors Parts", "Other Motors") : OWNER_LD;
 
   return [
     "<!doctype html><html><head>",
@@ -605,7 +605,7 @@ describe("City Motors source module", () => {
       readonly pages: readonly RecordedPageEntry[];
     }[] = [
       {
-        name: "JSON-LD owner address changed",
+        name: "JSON-LD owner name changed",
         pages: [entry(CATALOG_URL, makeCatalogHtml([card], { badOwner: true }))],
       },
       {

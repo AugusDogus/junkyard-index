@@ -67,17 +67,17 @@ function makeSignedPhotoUrl(blobId: string, filename = "car.jpg"): string {
 const FOOTER_HTML = `
 <footer>
   <address>
-    5111 Old Midlothian Tpke, Richmond, VA 23224
+    <span>Richmond Yard</span> 5111 Old Midlothian Tpke, Richmond, VA 23224
     <a href="https://www.google.com/maps/place/CAP/@37.5,-77.4/data=!3d37.5070309!4d-77.4922793">Map</a>
     <a href="tel:+1-804-233-5481">Call</a>
   </address>
   <address>
-    4855 Puddledock Rd, Prince George, VA 23875
+    <span>Ft. Lee Yard</span> 4855 Puddledock Rd, Prince George, VA 23875
     <a href="https://www.google.com/maps/place/CAP/@37.2,-77.3/data=!3d37.2468736!4d-77.3669944">Map</a>
     <a href="tel:+1-804-732-9253">Call</a>
   </address>
   <address>
-    12910 Genito Rd, Midlothian, VA 23112
+    <span>Southside Yard</span> 12910 Genito Rd, Midlothian, VA 23112
     <a href="https://www.google.com/maps/place/CAP/@37.4,-77.6/data=!3d37.4510689!4d-77.6318571">Map</a>
     <a href="tel:+1-804-744-0716">Call</a>
   </address>

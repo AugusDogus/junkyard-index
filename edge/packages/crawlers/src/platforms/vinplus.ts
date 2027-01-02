@@ -3,7 +3,6 @@ import {
   PageBody,
   VehicleResult,
   normalizeCanonicalMake,
-  readHtmlText,
   rosterEnrichmentAgreed,
   rosterEnrichmentConflict,
   type AuthoritativeRosterEntry,
@@ -15,6 +14,8 @@ import {
   type RosterEnrichmentDiscrepancy,
   type SourceDefinition,
   type YardDefinition,
+  pageContacts,
+  type ContactField,
 } from "../engine/public.ts";
 import { planVinplusTwoListQueries } from "./vinplus-planner.ts";
 import { handleVinplusSearchPage } from "./vinplus-api.ts";
@@ -81,7 +82,6 @@ export interface VinplusTwoListYardConfig extends VinplusYardCommonConfig {
         readonly body: string;
       }
     | undefined;
-  readonly verifyNativePhone?: boolean | undefined;
   readonly parseInventoryEntry: (html: string) => VinplusInventoryEntryResult;
   readonly parseRosterPage?:
     | ((html: string, keySuffix: string) => readonly VinplusNativeRowInput[])
@@ -93,7 +93,8 @@ export interface VinplusTwoListSourceConfig {
   readonly baseUrl: string;
   readonly operatorId?: string | undefined;
   readonly stockPattern?: RegExp | undefined;
-  readonly verifyNativePhone?: boolean | undefined;
+  /** Yard contact details each yard's own inventory page shows. */
+  readonly contactFields?: readonly ContactField[] | undefined;
   readonly yards: readonly VinplusTwoListYardConfig[];
   readonly toVehicle?: ((row: VinplusJoinedRow, yard: YardDefinition) => VehicleResult) | undefined;
 }
@@ -107,7 +108,6 @@ interface ResolvedVinplusYard extends ResolvedVinplusBaseYard {
         readonly body: string;
       }
     | undefined;
-  readonly verifyNativePhone: boolean;
   readonly parseInventoryEntry: (html: string) => VinplusInventoryEntryResult;
   readonly parseRosterPage?:
     | ((html: string, keySuffix: string) => readonly VinplusNativeRowInput[])
@@ -252,15 +252,6 @@ function uniqueRosterByStock(roster: readonly VinplusNativeRow[]) {
   return unique;
 }
 
-function assertNativePhoneIdentity(html: string, yard: ResolvedVinplusYard): void {
-  if (!yard.verifyNativePhone) return;
-  const digits = (yard.yard.phone ?? "").replace(/\D/gu, "");
-
-  if (digits.length > 0 && !readHtmlText(html).replace(/\D/gu, "").includes(digits)) {
-    throw new Error(`Native yard phone identity missing for ${yard.yard.code}.`);
-  }
-}
-
 /**
  * Shared VinPlus two-list platform module: the yard's native roster is ALWAYS
  * authoritative and VinPlus `POST /searchVehicleHttp` is ALWAYS enrichment.
@@ -281,7 +272,6 @@ export function createVinplusTwoListSource(
       ...resolveBaseYard(entry, operatorId, entry.locationId, stockPattern),
       inventoryUrl: entry.inventoryUrl,
       inventoryRequest: entry.inventoryRequest,
-      verifyNativePhone: entry.verifyNativePhone ?? config.verifyNativePhone ?? false,
       parseInventoryEntry: entry.parseInventoryEntry,
       parseRosterPage: entry.parseRosterPage,
     };
@@ -355,13 +345,13 @@ export function createVinplusTwoListSource(
       };
 
       if (page.key === `inventory::${yardCode}`) {
-        assertNativePhoneIdentity(raw, yard);
         const parsed = yard.parseInventoryEntry(raw);
+        const contacts = pageContacts(yardCode, raw, config.contactFields);
 
         if (parsed.kind === "rows") {
           const { valid, rejected } = partitionNativeRows(yardCode, parsed.rows);
 
-          return startRosterSearch(valid, rejected);
+          return { ...startRosterSearch(valid, rejected), contacts };
         }
 
         const nextPages: PageRequest[] = parsed.pages.map((req) => ({
@@ -376,6 +366,7 @@ export function createVinplusTwoListSource(
         }));
 
         return {
+          contacts,
           next: nextPages,
           state: updateYardState(ctx.state, yardCode, {
             ...currentYard,
@@ -390,8 +381,6 @@ export function createVinplusTwoListSource(
         if (yard.parseRosterPage === undefined) {
           throw new Error(`Yard ${yardCode} enqueued roster page without parseRosterPage.`);
         }
-
-        assertNativePhoneIdentity(raw, yard);
 
         const { valid, rejected } = partitionNativeRows(
           yardCode,

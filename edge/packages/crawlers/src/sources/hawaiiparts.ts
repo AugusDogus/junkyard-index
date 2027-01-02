@@ -37,18 +37,8 @@ function decodeHawaiipartsVin(encoded: string | null): string | null {
 }
 
 export function parseHawaiipartsOwner(raw: string) {
-  validateShopifyDocument(raw);
-
-  if (
-    !raw.includes('"streetAddress": "91-222 Olai St"') ||
-    !raw.includes('"addressLocality": "Kapolei"') ||
-    !raw.includes('"addressRegion": "HI"') ||
-    !raw.includes('"postalCode": "96707"')
-  ) {
-    return {
-      ok: false as const,
-      detail: "Hawaii Parts physical Kapolei address changed or disappeared.",
-    };
+  if (!shopifyHtmlText(validateShopifyDocument(raw)).includes("Hawaii Parts")) {
+    return { ok: false as const, detail: "Hawaii Parts is no longer named on its own site." };
   }
 
   return { ok: true as const };
@@ -196,5 +186,6 @@ export const HAWAIIPARTS_SOURCE = createShopifySingleCatalogSource({
     initialMinimumCount: 14,
   },
   parseOwner: parseHawaiipartsOwner,
+  contactFields: ["address", "postalCode"],
   parseInventory: parseHawaiipartsInventory,
 });

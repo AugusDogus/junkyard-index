@@ -3,6 +3,7 @@ import {
   documentedOverride,
   inventoryVin,
   normalizeCanonicalMake,
+  pageContacts,
   type PageRequest,
   type SourceDefinition,
 } from "../engine/public.ts";
@@ -148,15 +149,12 @@ export interface HagermanDetailRow {
 function verifyProfile(raw: string): void {
   const body = hText(readArticle(raw, "post-21"));
 
-  const identity =
-    "Umatilla Office 82891 Bud Draper Rd Umatilla, OR 97882 Phone: 541-922-6455 Toll-Free: 866-922-6455 Email: office@hagermanparts.com Salem Office 11000 Portland Road NE Salem, OR 97305 Phone: 503-289-0637";
-
   if (
     !body.includes("Contact Hagerman, Inc.") ||
-    !body.includes(identity) ||
+    !body.includes("Umatilla Office") ||
     !body.includes("We are a family owned and operated business.")
   ) {
-    throw new Error("Hagerman operator identity, ownership, or physical locations changed.");
+    throw new Error("Hagerman operator identity, ownership, or Umatilla office changed.");
   }
 }
 
@@ -425,7 +423,8 @@ function parseDetailAndAssess(raw: string, member: HagermanMember) {
     reasons.push("conflicting-opening-and-primary-detail");
   }
 
-  if (owner !== "82891 Bud Draper Rd UMATILLA, OR") {
+  // The supplier also has a Salem office, whose cars are not at this yard.
+  if (!/\bUMATILLA, OR\b/iu.test(owner)) {
     reasons.push("unverified-native-yard-ownership");
   }
 
@@ -492,6 +491,7 @@ export const HAGERMAN_SOURCE: SourceDefinition<HagermanDetailRow, HagermanState>
       verifyProfile(body.body);
 
       return {
+        contacts: pageContacts(YARD.code, body.body, ["address", "postalCode", "phone"]),
         next: [
           {
             key: "hagerman:catalog",
