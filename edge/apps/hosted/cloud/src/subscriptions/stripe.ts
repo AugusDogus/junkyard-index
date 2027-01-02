@@ -1,21 +1,12 @@
 import { plans, type Interval } from "@junkyard-index/marketing/pricing-plans";
-import {
-  type Cause,
-  Clock,
-  Config,
-  Effect,
-  Match,
-  Option,
-  Predicate,
-  Redacted,
-  Schema,
-} from "effect";
+import { Cause, Clock, Config, Effect, Match, Option, Predicate, Redacted, Schema } from "effect";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   cancelStripeResponseBody,
   STRIPE_API_BASE,
   STRIPE_API_VERSION,
   stripeGet,
+  StripeGetTimeoutError,
 } from "../infrastructure/stripe-get.ts";
 import type { OpsWebhookInput } from "../telemetry/ops-webhook.ts";
 
@@ -90,27 +81,46 @@ export const stripeRequest = (
 ) => {
   const operation = path.split("?")[0] ?? "request";
 
+  if (fields === undefined) {
+    return Effect.tryPromise({
+      try: async (signal) => {
+        const result = await stripeGet({
+          transport: billing.transport,
+          token: billing.token,
+          path,
+          signal,
+          attemptTimeoutMs: 5_000,
+          maxTimeoutAttempts: 2,
+        });
+
+        if (!result.ok) {
+          throw new StripeUnavailable({ operation, httpStatus: result.status });
+        }
+
+        return JSON.parse(result.text);
+      },
+      catch: (error) =>
+        error instanceof StripeUnavailable
+          ? error
+          : error instanceof StripeGetTimeoutError
+            ? new Cause.TimeoutError(error.message)
+            : new StripeUnavailable({ operation }),
+    }).pipe(Effect.timeout("11 seconds"));
+  }
+
   return Effect.tryPromise({
     try: async (signal) => {
-      const response =
-        fields === undefined
-          ? await stripeGet({
-              transport: billing.transport,
-              token: billing.token,
-              path,
-              signal,
-            })
-          : await billing.transport(new URL(STRIPE_API_BASE + path), {
-              method: fields === "DELETE" ? "DELETE" : "POST",
-              headers: {
-                authorization: "Bearer " + Redacted.value(billing.token),
-                "stripe-version": STRIPE_API_VERSION,
-                ...(key ? { "idempotency-key": key } : undefined),
-              },
-              body: fields instanceof URLSearchParams ? fields : null,
-              redirect: "manual",
-              signal,
-            });
+      const response = await billing.transport(new URL(STRIPE_API_BASE + path), {
+        method: fields === "DELETE" ? "DELETE" : "POST",
+        headers: {
+          authorization: "Bearer " + Redacted.value(billing.token),
+          "stripe-version": STRIPE_API_VERSION,
+          ...(key ? { "idempotency-key": key } : undefined),
+        },
+        body: fields instanceof URLSearchParams ? fields : null,
+        redirect: "manual",
+        signal,
+      });
 
       if (!response.ok) {
         await cancelStripeResponseBody(response);
