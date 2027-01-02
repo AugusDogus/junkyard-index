@@ -15,12 +15,12 @@
     "checkJs": true,
     /* Bundled projects */
     "lib": ["dom", "dom.iterable", "ES2022"],
+    "types": ["bun"],
     "noEmit": true,
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "incremental": true,
     /* Path Aliases */
-    "baseUrl": ".",
     "paths": {
       "~/*": ["./src/*"],
       "~/schema": ["./schema.ts"],

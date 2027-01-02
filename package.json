@@ -11,7 +11,7 @@
     "lint": "oxlint --ignore-pattern 'edge/**' .",
     "lint:fix": "bun run lint --fix",
     "test": "bun test src",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsrs --noEmit --fast"
   },
   "dependencies": {
     "@hyperbrowser/sdk": "^0.83.3",
@@ -38,7 +38,7 @@
     "@types/node": "^20.14.10",
     "oxfmt": "^0.24.0",
     "oxlint": "^1.39.0",
-    "tsx": "^4.23.12",
-    "typescript": "^5.8.2"
+    "tsrs": "7.1.2",
+    "tsx": "^4.23.12"
   }
 }

@@ -18,7 +18,7 @@
   "scripts": {
     "dev": "vp dev",
     "build": "vp build",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsrs --noEmit --fast",
     "judge:saved-searches": "bun scripts/judge-saved-searches.ts",
     "judge:paid-controls": "bun scripts/judge-paid-controls.ts",
     "judge:ui-states": "bun scripts/judge-ui-states.ts",

@@ -28,7 +28,7 @@ At the root, for the crawler:
 
 ```
 bun install --frozen-lockfile
-bun run check        # oxlint and tsc
+bun run check        # oxlint and tsrs
 bun test src
 bun test scripts/ingestion-container scripts/ingestion-http-worker
 bun test tests/browser # needs Chromium, see tests/browser/README.md
