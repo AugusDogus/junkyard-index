@@ -166,6 +166,8 @@ export const reportFailure = (operation: Operation) => (cause: Cause.Cause<unkno
         ? "WorkerDefect"
         : "WorkerFailure";
 
+    let transportFailed = false;
+
     const client = yield* Effect.acquireRelease(
       Effect.sync(() => {
         const client = new CloudflareClient({
@@ -176,24 +178,33 @@ export const reportFailure = (operation: Operation) => (cause: Cause.Cause<unkno
           stackParser: () => [],
           transport: (options) =>
             createTransport(options, async (request) => {
-              const response = await fetch(options.url, {
-                method: "POST",
-                redirect: "manual",
-                signal: AbortSignal.timeout(1500),
-                body: Schema.is(Schema.String)(request.body)
-                  ? request.body
-                  : new Uint8Array(request.body),
-              });
+              try {
+                const response = await fetch(options.url, {
+                  method: "POST",
+                  redirect: "manual",
+                  signal: AbortSignal.timeout(1500),
+                  body: Schema.is(Schema.String)(request.body)
+                    ? request.body
+                    : new Uint8Array(request.body),
+                });
 
-              await response.arrayBuffer();
+                await response.arrayBuffer();
 
-              return {
-                statusCode: response.status,
-                headers: {
-                  "x-sentry-rate-limits": response.headers.get("x-sentry-rate-limits"),
-                  "retry-after": response.headers.get("retry-after"),
-                },
-              };
+                if (response.status < 200 || response.status >= 300) {
+                  transportFailed = true;
+                }
+
+                return {
+                  statusCode: response.status,
+                  headers: {
+                    "x-sentry-rate-limits": response.headers.get("x-sentry-rate-limits"),
+                    "retry-after": response.headers.get("retry-after"),
+                  },
+                };
+              } catch (cause) {
+                transportFailed = true;
+                throw cause;
+              }
             }),
         });
 
@@ -240,7 +251,7 @@ export const reportFailure = (operation: Operation) => (cause: Cause.Cause<unkno
       });
     }
 
-    if (!flushed) return yield* new ExportFailed();
+    if (!flushed || transportFailed) return yield* new ExportFailed();
   }).pipe(
     Effect.scoped,
     Effect.catchCause(() => Effect.logWarning("Worker error export failed", { operation })),

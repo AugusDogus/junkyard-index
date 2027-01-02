@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
 import { ConfigProvider, Effect, ManagedRuntime, Redacted, Result } from "effect";
 import { SqlClient } from "effect/sql";
@@ -44,48 +44,51 @@ const config = ConfigProvider.layer(
 
 const stripeCalls: string[] = [];
 let stripeDown = false;
+let stripe: ReturnType<typeof spyOn<typeof globalThis, "fetch">> | null = null;
 
-const stripe = spyOn(globalThis, "fetch").mockImplementation(
-  Object.assign(
-    async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = new URL(input instanceof Request ? input.url : String(input));
-      const method = init?.method ?? "GET";
-      stripeCalls.push(method + " " + url.pathname);
+function installStripeFetch() {
+  return spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const method = init?.method ?? "GET";
+        stripeCalls.push(method + " " + url.pathname);
 
-      if (url.pathname === "/v1/checkout/sessions")
-        return Response.json({ data: [], has_more: false });
+        if (url.pathname === "/v1/checkout/sessions")
+          return Response.json({ data: [], has_more: false });
 
-      const customer = url.searchParams.get("customer") ?? "cus_leaver";
+        const customer = url.searchParams.get("customer") ?? "cus_leaver";
 
-      if (method === "DELETE")
-        return stripeDown
-          ? new Response(null, { status: 500 })
-          : Response.json({ id: "sub_leaver", customer, status: "canceled" });
+        if (method === "DELETE")
+          return stripeDown
+            ? new Response(null, { status: 500 })
+            : Response.json({ id: "sub_leaver", customer, status: "canceled" });
 
-      return Response.json({
-        has_more: false,
-        data: [
-          {
-            id: "sub_leaver",
-            customer,
-            status: "active",
-            cancel_at_period_end: false,
-            items: {
-              has_more: false,
-              data: [
-                {
-                  current_period_end: Math.floor(Date.now() / 1000) + 86_400,
-                  price: { id: "price_fm" },
-                },
-              ],
+        return Response.json({
+          has_more: false,
+          data: [
+            {
+              id: "sub_leaver",
+              customer,
+              status: "active",
+              cancel_at_period_end: false,
+              items: {
+                has_more: false,
+                data: [
+                  {
+                    current_period_end: Math.floor(Date.now() / 1000) + 86_400,
+                    price: { id: "price_fm" },
+                  },
+                ],
+              },
             },
-          },
-        ],
-      });
-    },
-    { preconnect: globalThis.fetch.preconnect },
-  ),
-);
+          ],
+        });
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
+  );
+}
 
 const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => db.runPromise(effect);
 
@@ -137,6 +140,7 @@ beforeAll(
 beforeEach(async () => {
   stripeCalls.length = 0;
   stripeDown = false;
+  stripe = installStripeFetch();
   await query(`TRUNCATE auth."user", yard_os.yard_profile CASCADE`);
   await query(`INSERT INTO auth."user"(id, name, email) VALUES
     ('leaver', 'Leaver', 'leaver@example.invalid'), ('stayer', 'Stayer', 'stayer@example.invalid')`);
@@ -147,8 +151,14 @@ beforeEach(async () => {
     VALUES ('leaver', 'cus_leaver', false, 'none')`);
 });
 
+afterEach(() => {
+  stripe?.mockRestore();
+  stripe = null;
+});
+
 afterAll(async () => {
-  stripe.mockRestore();
+  stripe?.mockRestore();
+  stripe = null;
   await db.dispose();
 });
 
