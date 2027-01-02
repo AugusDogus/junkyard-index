@@ -20,7 +20,6 @@ import { hollanderstoresFixture } from "./hollanderstores-test-fixtures";
 import { validationRejectionKind } from "./ingestion-validation";
 import {
   PROVIDER_CHUNK_WALL_LIMIT,
-  ProviderChunkClock,
   ProviderRefusedDeferred,
   ProviderTurnDeferred,
 } from "./provider-chunk-clock";
@@ -301,7 +300,7 @@ test("a stalled response body times out, cancels and unlocks before retry", asyn
   expect(calls).toBe(2);
 });
 
-test("a stalled durable card POST is cancelled and defers its cursor before the chunk deadline", async () => {
+test("a stalled durable card POST is cancelled and preserves the hung yard before the chunk deadline", async () => {
   const signals: AbortSignal[] = [];
   fetchMock = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
@@ -331,7 +330,7 @@ test("a stalled durable card POST is cancelled and defers its cursor before the 
         decodeBatch: () => Effect.die("Unexpected decode"),
       }),
   );
-  const run = Effect.runPromise(
+  const result = await Effect.runPromise(
     Effect.gen(function* () {
       const fiber = yield* Effect.fork(chunk);
       yield* TestClock.adjust(PROVIDER_CHUNK_WALL_LIMIT);
@@ -342,10 +341,9 @@ test("a stalled durable card POST is cancelled and defers its cursor before the 
       return yield* Fiber.join(fiber);
     }).pipe(Effect.provide(TestContext.TestContext)),
   );
-  const failure: unknown = await run.catch((error: unknown) => error);
-  expect(ProviderChunkClock.deferralOf(failure)).toBeInstanceOf(
-    ProviderTurnDeferred,
-  );
+  expect(result.status).toBe("paused");
+  expect(result.count).toBe(0);
+  expect(result.cursor.preserved).toEqual([HOLLANDERSTORES_YARDS[0].code]);
   expect(signals.map((signal) => signal.aborted)).toEqual([true]);
 });
 
@@ -538,7 +536,7 @@ test("Hollander timeouts and chunk wall limit stay strictly inside the 240 s con
   expect(Duration.toMillis(HOLLANDERSTORES_CHUNK_WALL_LIMIT)).toBeLessThan(
     240_000,
   );
-  // Stalled POST aborts at 120 s and defers cleanly before 180 s (never reaching 240 s).
+  // Stalled POST aborts at 120 s and isolates the hung yard before 180 s (never reaching 240 s).
   const signals: AbortSignal[] = [];
   fetchMock = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
@@ -572,9 +570,13 @@ test("Hollander timeouts and chunk wall limit stay strictly inside the 240 s con
       return yield* Fiber.join(fiber);
     }).pipe(Effect.provide(TestContext.TestContext)),
   );
-  expect(exit._tag).toBe("Left");
-  if (exit._tag === "Left") {
-    expect(exit.left).toBeInstanceOf(ProviderTurnDeferred);
+  expect(exit._tag).toBe("Right");
+  if (exit._tag === "Right") {
+    expect(exit.right.status).toBe("paused");
+    expect(exit.right.cursor.preserved?.map((y) => y.code)).toEqual([
+      HOLLANDERSTORES_YARDS[0].code,
+    ]);
+    expect(exit.right.cursor.preserved?.[0]?.reason).toContain("120 seconds");
   }
   expect(signals.map((s) => s.aborted)).toEqual([true]);
 });
@@ -736,4 +738,248 @@ test("streaming card parser matches full-string parse across tiny chunk splits a
     expect(validationRejectionKind(failed.left)).toBe("deterministic");
   }
   expect(grammarCalls).toBe(1);
+});
+
+test("real client isolates a hung yard (>120s) or slow 504 yard while healthy siblings advance cleanly across chunks", async () => {
+  const byHost = new Map(
+    HOLLANDERSTORES_YARDS.map((y) => [new URL(y.websiteUrl).host, y]),
+  );
+  const minimalCard = (yard: HollanderstoresYard) =>
+    `<html><body><a class="hpdcLogo">${yard.logo.replaceAll("&", "&amp;")}</a>` +
+    `<p>Showing 1 Vehicles in Inventory</p><div class="individualPartHolder">` +
+    `<span>&#39;13 ACURA RDX</span><li>VIN 5J8TB4H35DL015046</li><li>Stock# s1</li>` +
+    `<a href="/VehicleDealerShowParts/${yard.tenant}/1">View Parts</a></div></body></html>`;
+
+  const runChunkWithVirtualClock = async (
+    startCursor: HollanderstoresCursor,
+    maxPages: number,
+    plan: (
+      yard: HollanderstoresYard,
+    ) => "ok" | "hang" | { readonly status: number; readonly afterMs: number },
+  ) => {
+    let virtualNow = 0;
+    const called: string[] = [];
+    fetchMock?.mockRestore();
+    fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        (input: RequestInfo | URL, init?: RequestInit) => {
+          const yard = byHost.get(new URL(String(input)).host);
+          if (!yard) return Promise.reject(new Error("Unexpected host"));
+          called.push(yard.code);
+          const action = plan(yard);
+          if (action === "ok") {
+            return Promise.resolve(
+              new Response(minimalCard(yard), {
+                headers: { "content-type": "text/html" },
+              }),
+            );
+          }
+          const deliverAt =
+            action === "hang" ? Infinity : virtualNow + action.afterMs;
+          return new Promise<Response>((resolve, reject) => {
+            let timer: ReturnType<typeof setInterval> | null = null;
+            if (action !== "hang") {
+              timer = setInterval(() => {
+                if (virtualNow >= deliverAt) {
+                  if (timer !== null) clearInterval(timer);
+                  resolve(
+                    new Response("upstream error", {
+                      status: action.status,
+                      headers: { "content-type": "text/html" },
+                    }),
+                  );
+                }
+              }, 0);
+            }
+            init?.signal?.addEventListener(
+              "abort",
+              () => {
+                if (timer !== null) clearInterval(timer);
+                reject(init.signal?.reason);
+              },
+              { once: true },
+            );
+          });
+        },
+        { preconnect: globalThis.fetch.preconnect },
+      ),
+    );
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(
+          streamHollanderstoresInventory({
+            startCursor,
+            maxPages,
+            decodeBatch: () => Effect.die("No blank makes in minimal cards"),
+            onBatch: () => Effect.die("Opening chunks cannot publish"),
+          }),
+        );
+        for (let step = 0; step < 200; step++) {
+          if (Option.isSome(yield* Fiber.poll(fiber))) break;
+          yield* TestClock.adjust("1 seconds");
+          virtualNow += 1_000;
+          yield* Effect.promise(
+            () => new Promise<void>((resolve) => setTimeout(resolve, 1)),
+          );
+        }
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+    return { result, called, elapsedMs: virtualNow };
+  };
+
+  // 1) Hung yard 0 with maxPages: 8 isolates yard 0 at 120s, saves yards 1..3,
+  //    and pauses before sending batch 2 (yards 4..7) because only 60s remain.
+  const hangChunk1 = await runChunkWithVirtualClock(
+    HollanderstoresCursor.initial(),
+    8,
+    (yard) => (yard.code === HOLLANDERSTORES_YARDS[0].code ? "hang" : "ok"),
+  );
+  expect(hangChunk1.result.status).toBe("paused");
+  expect(hangChunk1.result.pagesProcessed).toBe(4);
+  expect(hangChunk1.result.cursor.preserved?.map((y) => y.code)).toEqual([
+    HOLLANDERSTORES_YARDS[0].code,
+  ]);
+  expect(hangChunk1.result.cursor.preserved?.[0]?.reason).toContain(
+    "120 seconds",
+  );
+  expect(hangChunk1.result.cursor.pages.map((p) => p.yard)).toEqual(
+    HOLLANDERSTORES_YARDS.slice(1, 4).map((y) => y.code),
+  );
+  // Batch 2 never sent a network request when room was exhausted.
+  expect(hangChunk1.called).not.toContain(HOLLANDERSTORES_YARDS[4].code);
+
+  // Next chunk starts cleanly at yard 4 and advances through yards 4..11.
+  const hangChunk2 = await runChunkWithVirtualClock(
+    hangChunk1.result.cursor,
+    8,
+    (yard) => (yard.code === HOLLANDERSTORES_YARDS[0].code ? "hang" : "ok"),
+  );
+  expect(hangChunk2.result.status).toBe("paused");
+  expect(hangChunk2.result.pagesProcessed).toBe(8);
+  expect(hangChunk2.result.cursor.pages).toHaveLength(11);
+  expect(hangChunk2.result.cursor.preserved?.map((y) => y.code)).toEqual([
+    HOLLANDERSTORES_YARDS[0].code,
+  ]);
+
+  // 2) Slow HTTP 504 after 30s (exhausting retry room after 2 attempts at ~80s)
+  //    isolates yard 0 instead of looping ProviderTurnDeferred across chunks.
+  const slow504 = await runChunkWithVirtualClock(
+    HollanderstoresCursor.initial(),
+    4,
+    (yard) =>
+      yard.code === HOLLANDERSTORES_YARDS[0].code
+        ? { status: 504, afterMs: 30_000 }
+        : "ok",
+  );
+  expect(slow504.result.status).toBe("paused");
+  expect(slow504.result.pagesProcessed).toBe(4);
+  expect(slow504.result.cursor.preserved?.map((y) => y.code)).toEqual([
+    HOLLANDERSTORES_YARDS[0].code,
+  ]);
+  expect(slow504.result.cursor.preserved?.[0]?.reason).toContain(
+    "received 504",
+  );
+  expect(slow504.result.cursor.pages.map((p) => p.yard)).toEqual(
+    HOLLANDERSTORES_YARDS.slice(1, 4).map((y) => y.code),
+  );
+});
+
+test("brief one-off HTTP 503 retries once and recovers, while persistent HTTP 503 isolates only that yard", async () => {
+  const byHost = new Map(
+    HOLLANDERSTORES_YARDS.map((y) => [new URL(y.websiteUrl).host, y]),
+  );
+  const minimalCard = (yard: HollanderstoresYard) =>
+    `<html><body><a class="hpdcLogo">${yard.logo.replaceAll("&", "&amp;")}</a>` +
+    `<p>Showing 1 Vehicles in Inventory</p><div class="individualPartHolder">` +
+    `<span>&#39;13 ACURA RDX</span><li>VIN 5J8TB4H35DL015046</li><li>Stock# s1</li>` +
+    `<a href="/VehicleDealerShowParts/${yard.tenant}/1">View Parts</a></div></body></html>`;
+
+  // 1) One-off 503 on yard 0 recovers on its single retry and preserves 0 yards.
+  const attemptsByYard = new Map<string, number>();
+  fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: RequestInfo | URL) => {
+        const yard = byHost.get(new URL(String(input)).host);
+        if (!yard) throw new Error("Unexpected host");
+        const count = (attemptsByYard.get(yard.code) ?? 0) + 1;
+        attemptsByYard.set(yard.code, count);
+        if (yard.code === HOLLANDERSTORES_YARDS[0].code && count === 1) {
+          return new Response("Service Unavailable", {
+            status: 503,
+            headers: { "content-type": "text/html" },
+          });
+        }
+        return new Response(minimalCard(yard), {
+          headers: { "content-type": "text/html" },
+        });
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
+  );
+  const recovered = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(
+        streamHollanderstoresInventory({
+          maxPages: 4,
+          decodeBatch: () => Effect.die("No decode"),
+          onBatch: () => Effect.die("Partial cannot publish"),
+        }),
+      );
+      yield* TestClock.adjust("15 seconds");
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+  expect(recovered.status).toBe("paused");
+  expect(recovered.cursor.preserved).toBeUndefined();
+  expect(recovered.cursor.pages.map((p) => p.yard)).toEqual(
+    HOLLANDERSTORES_YARDS.slice(0, 4).map((y) => y.code),
+  );
+  expect(attemptsByYard.get(HOLLANDERSTORES_YARDS[0].code)).toBe(2);
+
+  // 2) Persistent 503 on yard 0 fails after 2 attempts and isolates only yard 0.
+  attemptsByYard.clear();
+  fetchMock.mockRestore();
+  fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: RequestInfo | URL) => {
+        const yard = byHost.get(new URL(String(input)).host);
+        if (!yard) throw new Error("Unexpected host");
+        const count = (attemptsByYard.get(yard.code) ?? 0) + 1;
+        attemptsByYard.set(yard.code, count);
+        if (yard.code === HOLLANDERSTORES_YARDS[0].code) {
+          return new Response("Service Unavailable", {
+            status: 503,
+            headers: { "content-type": "text/html" },
+          });
+        }
+        return new Response(minimalCard(yard), {
+          headers: { "content-type": "text/html" },
+        });
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
+  );
+  const isolated = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(
+        streamHollanderstoresInventory({
+          maxPages: 4,
+          decodeBatch: () => Effect.die("No decode"),
+          onBatch: () => Effect.die("Partial cannot publish"),
+        }),
+      );
+      yield* TestClock.adjust("15 seconds");
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+  expect(isolated.status).toBe("paused");
+  expect(attemptsByYard.get(HOLLANDERSTORES_YARDS[0].code)).toBe(2);
+  expect(isolated.cursor.preserved?.map((y) => y.code)).toEqual([
+    HOLLANDERSTORES_YARDS[0].code,
+  ]);
+  expect(isolated.cursor.preserved?.[0]?.reason).toContain("503");
+  expect(isolated.cursor.pages.map((p) => p.yard)).toEqual(
+    HOLLANDERSTORES_YARDS.slice(1, 4).map((y) => y.code),
+  );
 });

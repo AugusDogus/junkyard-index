@@ -6,7 +6,7 @@ import { z } from "zod";
 import {
   ProviderChunkClock,
   ProviderRefusedDeferred,
-  type ProviderTurnDeferred,
+  ProviderTurnDeferred,
 } from "./provider-chunk-clock";
 import { ProviderFailure } from "./provider-failure";
 import {
@@ -48,6 +48,8 @@ export const HOLLANDERSTORES_REQUEST_CONCURRENCY = 4;
 // live card roster (Stricker ~48 MiB in ~72 s).
 export const HOLLANDERSTORES_HTML_TIMEOUT_MS = 120_000;
 export const HOLLANDERSTORES_VPIC_TIMEOUT_MS = 60_000;
+export const HOLLANDERSTORES_503_RETRY_DELAY_MS = 5_000;
+const HOLLANDERSTORES_503_MAX_RETRY_DELAY_MS = 20_000;
 const REQUEST_GAP_MS = 500;
 const WORK_ROOM_MARGIN_MS = 3_000;
 const HOLLANDERSTORES_REFUSAL_COOLDOWN = {
@@ -183,13 +185,13 @@ function requestWithConsumer<A>(
     mime === "text/html"
       ? HOLLANDERSTORES_HTML_TIMEOUT_MS
       : HOLLANDERSTORES_VPIC_TIMEOUT_MS;
+  const hasRoom = (backoffMs: number) =>
+    ProviderChunkClock.workFits(
+      backoffMs + timeoutMs + Math.max(REQUEST_GAP_MS, WORK_ROOM_MARGIN_MS),
+    );
   const requireRoom = (backoffMs: number) =>
     Effect.gen(function* () {
-      if (
-        !(yield* ProviderChunkClock.workFits(
-          backoffMs + timeoutMs + Math.max(REQUEST_GAP_MS, WORK_ROOM_MARGIN_MS),
-        ))
-      )
+      if (!(yield* hasRoom(backoffMs)))
         return yield* Effect.flip(
           ProviderChunkClock.deferred(new URL(url).host, "allowance"),
         );
@@ -297,17 +299,60 @@ function requestWithConsumer<A>(
   // Time spent waiting for the shared permit can consume the attempt's room.
   const send = gate(Effect.zipRight(requireRoom(0), attempt));
   return Effect.gen(function* () {
+    let lastYardFailure: HollanderstoresRequestError | null = null;
     for (let retries = 0; ; retries++) {
       const outcome = yield* Effect.either(send);
       if (Either.isRight(outcome)) return outcome.right;
-      if (
-        retries === 2 ||
-        outcome.left instanceof HollanderstoresParseFailure ||
-        ProviderChunkClock.isDeferral(outcome.left)
-      )
-        return yield* Effect.fail(outcome.left);
+      const err = outcome.left;
+      if (err instanceof HollanderstoresParseFailure)
+        return yield* Effect.fail(err);
+      if (ProviderChunkClock.isDeferral(err)) {
+        // HTTP 503 on a single yard gets one short bounded retry when room
+        // fits in the chunk so a brief blip recovers instead of preserving
+        // the yard for the whole day.
+        if (
+          yard !== undefined &&
+          err instanceof ProviderRefusedDeferred &&
+          err.failure.fault.kind === "origin-unavailable"
+        ) {
+          lastYardFailure = err;
+          if (retries >= 1) return yield* Effect.fail(err);
+          const retryAfterMs = err.failure.fault.retryAfterMs;
+          const backoffMs =
+            retryAfterMs !== null
+              ? Math.max(HOLLANDERSTORES_503_RETRY_DELAY_MS, retryAfterMs)
+              : HOLLANDERSTORES_503_RETRY_DELAY_MS;
+          if (
+            backoffMs > HOLLANDERSTORES_503_MAX_RETRY_DELAY_MS ||
+            !(yield* hasRoom(backoffMs))
+          )
+            return yield* Effect.fail(err);
+          yield* Effect.sleep(backoffMs);
+          continue;
+        }
+        // If a previous attempt for this yard already failed and waiting for
+        // the retry permit exhausted chunk allowance, surface the yard's own
+        // failure so the connector isolates it instead of deferring forever.
+        if (
+          yard !== undefined &&
+          lastYardFailure !== null &&
+          err instanceof ProviderTurnDeferred
+        )
+          return yield* Effect.fail(lastYardFailure);
+        return yield* Effect.fail(err);
+      }
+      if (yard !== undefined) lastYardFailure = err;
+      if (retries === 2) return yield* Effect.fail(err);
       const backoffMs = 20_000;
-      yield* requireRoom(backoffMs);
+      if (!(yield* hasRoom(backoffMs))) {
+        // When a yard request was actually sent and timed out or returned 5xx,
+        // do not discard that failure behind a chunk-allowance deferral that
+        // would loop on the same broken yard across every subsequent chunk.
+        if (yard !== undefined) return yield* Effect.fail(err);
+        return yield* Effect.flip(
+          ProviderChunkClock.deferred(new URL(url).host, "allowance"),
+        );
+      }
       yield* Effect.sleep(backoffMs);
     }
   });
