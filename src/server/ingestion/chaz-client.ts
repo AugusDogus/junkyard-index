@@ -1,3 +1,4 @@
+import { CLOUDFLARE_ORIGIN_STATUSES } from "./transient-status";
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Data, Effect } from "effect";
 import { BrowserProfiles } from "./browser-profiles";
@@ -32,7 +33,7 @@ export class ChazProviderError extends Data.TaggedError("ChazProviderError")<{
  * The run keeps one of the URG group places while it waits, and Nov 26
  * outages lasted 44 s to 4.6 min, so it stops after 45 minutes. */
 const CHAZ_REFUSALS = {
-  deferStatuses: [429, 502, 503, 504],
+  deferStatuses: [429, 502, 503, 504, ...CLOUDFLARE_ORIGIN_STATUSES],
   cooldown: { delayMs: 5 * 60_000, doubling: true, limitMs: 45 * 60_000 },
 } as const;
 

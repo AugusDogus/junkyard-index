@@ -22,6 +22,7 @@ import {
   vinplusQuerySignature,
   type VinplusSearchQuery,
 } from "./vinplus-planner.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "./transient-statuses.ts";
 
 export const VINPLUS_API = "https://inventory-search-api-581547763015.us-central1.run.app";
 export const VINPLUS_SEARCH_URL = `${VINPLUS_API}/searchVehicleHttp`;
@@ -343,7 +344,7 @@ export function vinplusConfigGuardPage(yard: ResolvedVinplusBaseYard): PageReque
     url: yard.configUrl,
     extraHeaders: vinplusApiHeaders(yard.appUrl, yard.hiddenSearch),
     expectedMime: "application/json",
-    deferrableStatuses: [500, 502, 503, 504],
+    deferrableStatuses: [...TRANSIENT_ORIGIN_STATUSES],
     yardCode: yard.yard.code,
   };
 }
@@ -395,7 +396,7 @@ export function enqueueSearchQueries(
       }),
       extraHeaders: vinplusApiHeaders(yard.appUrl, yard.hiddenSearch),
       expectedMime: "application/json",
-      deferrableStatuses: [500, 502, 503, 504],
+      deferrableStatuses: [...TRANSIENT_ORIGIN_STATUSES],
       yardCode: yard.yard.code,
     });
   }

@@ -10,6 +10,7 @@ import {
   type SourceDefinition,
 } from "../engine/public.ts";
 import { buildWpYard, wpText } from "../platforms/wp-html.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://www.lomoca.com";
 const TRUCKS_URL = `${ORIGIN}/trucks/`;
@@ -134,7 +135,7 @@ function searchPageRequest(page: number, nonce: string): PageRequest {
     url: `${SEARCH_URL}?object_type=truck&results_per_page=${PAGE_SIZE}&offset=${page}&orderby=date-desc`,
     expectedMime: "application/json",
     followRedirects: false,
-    deferrableStatuses: [403, 500, 502, 503, 504],
+    deferrableStatuses: [403, ...TRANSIENT_ORIGIN_STATUSES],
     extraHeaders: {
       "Accept-Language": "en-US,en;q=0.9",
       Referer: TRUCKS_URL,
@@ -305,7 +306,7 @@ export const LOMOCA_SOURCE: SourceDefinition<LomocaRow, LomocaState> = {
         url: TRUCKS_URL,
         expectedMime: "text/html",
         followRedirects: false,
-        deferrableStatuses: [403, 500, 502, 503, 504],
+        deferrableStatuses: [403, ...TRANSIENT_ORIGIN_STATUSES],
         extraHeaders: {
           "Accept-Language": "en-US,en;q=0.9",
           "Cache-Control": "no-cache",

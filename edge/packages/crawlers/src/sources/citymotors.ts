@@ -14,6 +14,7 @@ import {
   stripRawText,
   type CarriedDonorRow,
 } from "../platforms/browser-incremental.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://citymotorsparts.com";
 const CATALOG_URL = `${ORIGIN}/used-car-parts/cars/`;
@@ -135,7 +136,7 @@ function pageReq(kind: "directory" | "detail", url: string, key: string): Engine
     expectedMime: "text/html",
     followRedirects: false,
     extraHeaders: { Referer: `${ORIGIN}/` },
-    deferrableStatuses: [403, 500, 502, 503, 504],
+    deferrableStatuses: [403, ...TRANSIENT_ORIGIN_STATUSES],
     yardCode: CODE,
   };
 }

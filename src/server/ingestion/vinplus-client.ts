@@ -1,3 +1,4 @@
+import { TRANSIENT_ORIGIN_STATUSES } from "./transient-status";
 import { sharedProviderHostSlot } from "./shared-provider-host";
 import { Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
@@ -36,7 +37,7 @@ export const VINPLUS_REQUEST_RETRY = {
   timeoutMs: 20_000,
   retryLimit: 0,
   retryNetworkErrors: false,
-  deferStatuses: [429, 500, 502, 503, 504],
+  deferStatuses: [429, ...TRANSIENT_ORIGIN_STATUSES],
   cooldown: {
     delayMs: 10 * 60_000,
     doubling: true,

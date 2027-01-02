@@ -11,6 +11,7 @@ import {
   type UserAgentProfile,
   type YardDefinition,
 } from "../engine/public.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "./transient-statuses.ts";
 
 export type UrgLimitsPreset = "default" | "urg-3500ms" | "urg-uncached-60s";
 
@@ -129,8 +130,8 @@ const STRICT_TABLE_ENTITIES = new Map<string, string>([
   ["mdash", "\u2014"],
 ]);
 
-const DEFERRABLE_HTTP_STATUSES = [500, 502, 503, 504] as const;
-const EWEPULLET_DEFERRABLE_STATUSES = [403, 500, 502, 503, 504] as const;
+const DEFERRABLE_HTTP_STATUSES = [...TRANSIENT_ORIGIN_STATUSES] as const;
+const EWEPULLET_DEFERRABLE_STATUSES = [403, ...TRANSIENT_ORIGIN_STATUSES] as const;
 const URG_PLACEHOLDER_RE = /^(?:other|unknown|n\/?a|none|null|undefined|[-?]+|0+)$/iu;
 
 export function buildUrgYardDefinition(source: IngestionSource, spec: UrgYardSpec): YardDefinition {

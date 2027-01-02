@@ -10,6 +10,7 @@ import {
   parseUsSlashDate,
   resolveTableRows,
 } from "../platforms/html-table.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://centralfloridapickandpay.com";
 const CATALOG_URL = `${ORIGIN}/vehicle-inventory/`;
@@ -138,7 +139,7 @@ export const CFPICKANDPAY_SOURCE: Engine.SourceDefinition<CfpickandpayRow> = {
         kind: "listing",
         url: CATALOG_URL,
         yardCode: CODE,
-        deferrableStatuses: [403, 500, 502, 503, 504],
+        deferrableStatuses: [403, ...TRANSIENT_ORIGIN_STATUSES],
         extraHeaders: { "cache-control": "no-cache" },
       }),
     ],

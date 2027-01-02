@@ -499,6 +499,9 @@ export async function executeEngineFetch(
     };
   }
 
+  const startedAt = Date.now();
+  const refusalDelayMs =
+    options?.refusalDelayMs ?? IngestionProxy.REFUSAL_RETRY_DELAY_MS;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), req.timeoutMs);
   let activeProxyUrl =
@@ -566,7 +569,10 @@ export async function executeEngineFetch(
         resolvedProxyUrl !== undefined &&
         activeProxyUrl !== undefined &&
         req.allowedStatuses?.includes(res.status) !== true &&
-        IngestionProxy.isRetryableRefusal(method, res)
+        IngestionProxy.isRetryableRefusal(method, res) &&
+        // Room to wait and send again, else the refusal beats a timeout.
+        req.timeoutMs - (Date.now() - startedAt) >
+          refusalDelayMs + (Date.now() - startedAt)
       ) {
         const nextProxy = IngestionProxy.replaceRefusedSession(
           resolvedProxyUrl,
@@ -575,12 +581,7 @@ export async function executeEngineFetch(
         if (nextProxy !== undefined) {
           retriedRefusal = true;
           await res.body?.cancel().catch(() => undefined);
-          await new Promise((resolve) =>
-            setTimeout(
-              resolve,
-              options?.refusalDelayMs ?? IngestionProxy.REFUSAL_RETRY_DELAY_MS,
-            ),
-          );
+          await new Promise((resolve) => setTimeout(resolve, refusalDelayMs));
           activeProxyUrl = nextProxy;
           rotatedProxyUrl = nextProxy;
           res = await fetchImpl(

@@ -1,6 +1,7 @@
 import { YardService, documentedOverride } from "../engine/public.ts";
 import { createUrgMakeModelSource } from "../platforms/urg-make-model.ts";
 import { decodeHtmlText } from "../platforms/urg-make-model-html.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://alliedautowrecking.com";
 
@@ -78,7 +79,7 @@ export const ALLIED_SOURCE = createUrgMakeModelSource({
     Referer: `${ORIGIN}/parts/`,
     "Sec-Fetch-Site": "same-origin",
   },
-  deferrableStatuses: [403, 500, 502, 503, 504],
+  deferrableStatuses: [403, ...TRANSIENT_ORIGIN_STATUSES],
   ownerPages: [
     {
       key: "home",

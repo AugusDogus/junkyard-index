@@ -9,6 +9,7 @@ import {
   yardDefinition,
   parseUsSlashDate,
 } from "../platforms/html-table.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://picknpullsa.com";
 const CATALOG_URL = `${ORIGIN}/inventory`;
@@ -116,7 +117,7 @@ function pageRequest(page: number): Engine.PageRequest {
     kind: "listing",
     url: `${CATALOG_URL}?page=${page}`,
     yardCode: CODE,
-    deferrableStatuses: [403, 500, 502, 503, 504],
+    deferrableStatuses: [403, ...TRANSIENT_ORIGIN_STATUSES],
     extraHeaders: { referer: CATALOG_URL, "cache-control": "no-cache" },
   });
 }

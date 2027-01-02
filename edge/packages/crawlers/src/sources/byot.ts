@@ -13,6 +13,7 @@ import {
 } from "../engine/public.ts";
 import { BYOT_QUERIES } from "../platforms/byot-directory.ts";
 import { assertAllowedKeys, decodeJsonBody, decodeJsonOrNull } from "../platforms/json-rest.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const API_ORIGIN = "https://api.byotautoparts.com";
 const WEB_ORIGIN = "https://www.byotautoparts.com";
@@ -204,7 +205,7 @@ function arrivalsRequest(yardIdx: number): PageRequest {
     url: ARRIVALS_URL,
     expectedMime: "application/json",
     followRedirects: false,
-    deferrableStatuses: [500, 502, 503, 504],
+    deferrableStatuses: [...TRANSIENT_ORIGIN_STATUSES],
     deferBackoffMs: [...BYOT_DEFER_SCHEDULE_MS],
     extraHeaders: yardHeaders(cfg),
     yardCode: cfg.yard.code,
@@ -232,7 +233,7 @@ function searchRequest(yardIdx: number, queryIdx: number): PageRequest {
     url: `${API_ORIGIN}/search/vehicles?${params}`,
     expectedMime: "application/json",
     followRedirects: false,
-    deferrableStatuses: [500, 502, 503, 504],
+    deferrableStatuses: [...TRANSIENT_ORIGIN_STATUSES],
     deferBackoffMs: [...BYOT_DEFER_SCHEDULE_MS],
     extraHeaders: yardHeaders(cfg),
     yardCode: cfg.yard.code,

@@ -26,6 +26,7 @@ import {
   ownerGuardFailure,
   validateOffsetPage,
 } from "../platforms/json-rest.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://www.lonestarimport.com";
 const CODE = "houston";
@@ -147,7 +148,7 @@ function docRequest(index: number): PageRequest {
     url: `${ORIGIN}${path}`,
     expectedMime: "text/html",
     followRedirects: false,
-    deferrableStatuses: [500, 502, 503, 504],
+    deferrableStatuses: [...TRANSIENT_ORIGIN_STATUSES],
     deferBackoffMs: [...LONESTAR_DEFER_SCHEDULE_MS],
     yardCode: CODE,
   };
@@ -160,7 +161,7 @@ function apiRequest(pageNum: number): PageRequest {
     url: `${ORIGIN}/api/new-arrivals?page=${pageNum}`,
     expectedMime: "application/json",
     followRedirects: false,
-    deferrableStatuses: [500, 502, 503, 504],
+    deferrableStatuses: [...TRANSIENT_ORIGIN_STATUSES],
     deferBackoffMs: [...LONESTAR_DEFER_SCHEDULE_MS],
     yardCode: CODE,
   };

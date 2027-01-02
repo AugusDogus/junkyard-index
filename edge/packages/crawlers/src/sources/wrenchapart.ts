@@ -17,6 +17,7 @@ import {
   hasValidCoordinates,
   normalizePublicHttpUrl,
 } from "../platforms/json-rest.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const API_ORIGIN = "https://api.wrenchapart.com";
 const WEB_ORIGIN = "https://wrenchapart.com";
@@ -132,7 +133,7 @@ function yardPageRequest(locationId: number): PageRequest {
     kind: "listing",
     url: `${API_ORIGIN}/v1/vehicles?locationId=${code}`,
     expectedMime: "application/json",
-    deferrableStatuses: [500, 502, 503, 504],
+    deferrableStatuses: [...TRANSIENT_ORIGIN_STATUSES],
     yardCode: code,
   };
 }
@@ -160,7 +161,7 @@ export const WRENCHAPART_SOURCE: SourceDefinition<WrenchApartRow, WrenchApartSta
         kind: "directory",
         url: `${API_ORIGIN}/locations`,
         expectedMime: "application/json",
-        deferrableStatuses: [500, 502, 503, 504],
+        deferrableStatuses: [...TRANSIENT_ORIGIN_STATUSES],
       },
     ],
     initialState: { pricesUrlByCode: {} },

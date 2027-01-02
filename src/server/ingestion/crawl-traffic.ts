@@ -104,6 +104,12 @@ export const crawlTraffic = new AsyncLocalStorage<CrawlTraffic>();
 
 const requestYard = new AsyncLocalStorage<{ origin: string; code: string }>();
 
+export type RefusalRetry = {
+  /** The caller's deadline for the request, including any resend. */
+  readonly timeoutMs: number;
+  readonly delayMs?: number;
+};
+
 /** Bind the connector's yard to this fetch only. Reuse the normal transport,
  * including its redirects and retries, and keep other origins host-only. When
  * `proxy` is provided, routes only this fetch through Bun's per-request proxy
@@ -115,7 +121,7 @@ export function fetchCrawlDocument(
   init: RequestInit,
   yard?: string,
   proxy?: string,
-  retryRefusal?: { readonly delayMs?: number },
+  retryRefusal?: RefusalRetry,
 ) {
   const trimmedProxy = proxy?.trim() || undefined;
   return withCrawlYard(url, yard, async () => {
@@ -132,6 +138,7 @@ export function fetchCrawlDocument(
       sentProxy = to;
       return fetch(url, IngestionProxy.requestInit(init, to));
     };
+    const startedAt = Date.now();
     try {
       const response = await send(sentProxy).catch((cause: unknown) => {
         if (
@@ -146,18 +153,20 @@ export function fetchCrawlDocument(
         !IngestionProxy.isRetryableRefusal(init.method ?? "GET", response)
       )
         return response;
+      // Without room to wait and send again, the caller gets the refusal
+      // rather than a timeout. The resend is assumed to take as long.
+      const delayMs =
+        retryRefusal.delayMs ?? IngestionProxy.REFUSAL_RETRY_DELAY_MS;
+      const elapsedMs = Date.now() - startedAt;
+      if (retryRefusal.timeoutMs - elapsedMs <= delayMs + elapsedMs)
+        return response;
       const next = IngestionProxy.replaceRefusedSession(
         trimmedProxy,
         sentProxy,
       );
       if (next === undefined) return response;
       await response.body?.cancel().catch(() => undefined);
-      await new Promise((resolve) =>
-        setTimeout(
-          resolve,
-          retryRefusal.delayMs ?? IngestionProxy.REFUSAL_RETRY_DELAY_MS,
-        ),
-      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
       init.signal?.throwIfAborted();
       return await send(next);
     } catch (cause) {

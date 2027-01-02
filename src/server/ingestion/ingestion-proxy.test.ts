@@ -5,6 +5,7 @@ import { Effect, Layer } from "effect";
 import { BrowserProfiles } from "./browser-profiles";
 import { IngestionProxy } from "./ingestion-proxy";
 import { fetchCrawlDocument } from "./crawl-traffic";
+import { alliedProxyTransport } from "./allied-client";
 import { DocumentTransport, type BrowserSessions } from "./document-transport";
 import { Config, Database } from "./context";
 import { urgiisPageReader } from "./urgiis-client";
@@ -703,13 +704,16 @@ describe("Migrated IP-blocked connectors bypass Kernel when INGESTION_PROXY_URL 
     const six03 = seen.filter(
       (entry) => new URL(entry.url).hostname === "603autosalvage.com",
     );
-    expect(nonRotating.map((entry) => entry.proxy)).toEqual([
-      TEST_PROXY,
-      TEST_PROXY,
-    ]);
-    expect(
-      nonRotating.map((entry) => new URL(entry.url).hostname).sort(),
-    ).toEqual(["alliedautowrecking.com", "citymotorsparts.com"]);
+    // Allied and City Motors each resend a refused read once on a new session.
+    for (const host of ["alliedautowrecking.com", "citymotorsparts.com"]) {
+      const sent = nonRotating.filter(
+        (entry) => new URL(entry.url).hostname === host,
+      );
+      expect(sent).toHaveLength(2);
+      expect(sent[0]?.proxy).toBe(TEST_PROXY);
+      expect(sent[1]?.proxy).toContain("_session-");
+    }
+    expect(nonRotating).toHaveLength(4);
     // Northwest and Six03 rotate their Evomi sticky session up to 2 times on HTTP 403.
     for (const rotated of [northwest, six03]) {
       expect(rotated).toHaveLength(3);
@@ -743,7 +747,7 @@ describe("fetchCrawlDocument refused proxy sessions", () => {
       { method: "GET" },
       undefined,
       IngestionProxy.withStickySession(TEST_PROXY, session),
-      opted ? { delayMs: 0 } : undefined,
+      opted ? { timeoutMs: 5_000, delayMs: 0 } : undefined,
     );
 
   test("retries a 403 once on a fresh session", async () => {
@@ -765,5 +769,53 @@ describe("fetchCrawlDocument refused proxy sessions", () => {
     const sent = refusing([]);
     expect((await read("legacy003", false)).status).toBe(403);
     expect(sent).toHaveLength(1);
+  });
+});
+
+describe("live proxy transports with a refused session", () => {
+  test("Allied cancels the refused body and reads the page on a fresh session", async () => {
+    const events: string[] = [];
+    mockFetch(async (_input, init) => {
+      events.push(proxyOf(init) ?? "direct");
+      if (events.length > 1) return new Response(VALID_HTML);
+      const body = new ReadableStream({
+        cancel: () => {
+          events.push("cancelled");
+        },
+      });
+      return new Response(body, { status: 403 });
+    });
+
+    const transport = await Effect.runPromise(
+      alliedProxyTransport(
+        IngestionProxy.withStickySession(TEST_PROXY, "allied001"),
+      ).open,
+    );
+    const response = await transport("https://proxied.example.com/parts/", {
+      signal: new AbortController().signal,
+      headers: {},
+    });
+
+    expect(response.status).toBe(200);
+    expect(events).toHaveLength(3);
+    expect(events[1]).toBe("cancelled");
+    expect(events[2]).not.toBe(events[0]);
+  }, 10_000);
+
+  test("keeps the 403 when there is no time left to resend", async () => {
+    let sends = 0;
+    mockFetch(async () => {
+      sends += 1;
+      return new Response(VALID_HTML, { status: 403 });
+    });
+    const response = await fetchCrawlDocument(
+      "https://proxied.example.com/",
+      { method: "GET" },
+      undefined,
+      IngestionProxy.withStickySession(TEST_PROXY, "late00001"),
+      { timeoutMs: 1_000, delayMs: 2_000 },
+    );
+    expect(response.status).toBe(403);
+    expect(sends).toBe(1);
   });
 });

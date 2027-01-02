@@ -26,6 +26,7 @@ import {
   yardDefinition,
   type YardConfig,
 } from "./html-table.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "./transient-statuses.ts";
 
 export interface YardConnectProYardConfig extends Omit<YardConfig, "source"> {
   /** Form parameter value sent for this yard (e.g. "South", "Lincoln", "Flagstaff"). */
@@ -134,7 +135,7 @@ const EMPTY_NOTICE_RE = /^no\s+vehicles?\s+found\.?$/iu;
 const PAGE_LINK_RE = /(paged_[a-zA-Z0-9_-]+)=(\d+)/u;
 const PAGE_KEY_RE = /^[^:]+:yard:([^:]+):page:(\d+)$/u;
 const EXTRA_UNKNOWN_RE = /^(?:unkown|unkpown|not\s+available)$/iu;
-const DEFERRABLE_STATUSES = [403, 500, 502, 503, 504] as const;
+const DEFERRABLE_STATUSES = [403, ...TRANSIENT_ORIGIN_STATUSES] as const;
 
 const normalizeSpace = (raw: string): string => raw.replace(/\s+/gu, " ").trim();
 const normalizeUpper = (raw: string): string => normalizeSpace(raw).toUpperCase();

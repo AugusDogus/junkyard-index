@@ -12,6 +12,7 @@ import {
   type YardDefinition,
 } from "../engine/public.ts";
 import { decodeJsonBody, ownerGuardFailure } from "../platforms/json-rest.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://u-pullandsave.com";
 const STATIC_IMAGE_ORIGIN = "https://static.u-pullandsave.com";
@@ -234,7 +235,7 @@ function apiPage(
     url: `${ORIGIN}${path}`,
     expectedMime: "application/json",
     followRedirects: false,
-    deferrableStatuses: [403, 500, 502, 503, 504],
+    deferrableStatuses: [403, ...TRANSIENT_ORIGIN_STATUSES],
     deferBackoffMs: [...PONTIAC_DEFER_SCHEDULE_MS],
     allowedStatuses: allowMissing ? [404] : undefined,
     yardCode: CODE,
@@ -335,7 +336,7 @@ export const PONTIAC_SOURCE: SourceDefinition<PontiacCombinedRow, PontiacState> 
         url: `${ORIGIN}/used-car-parts-pontiac`,
         expectedMime: "text/html",
         followRedirects: false,
-        deferrableStatuses: [500, 502, 503, 504],
+        deferrableStatuses: [...TRANSIENT_ORIGIN_STATUSES],
         deferBackoffMs: [...PONTIAC_DEFER_SCHEDULE_MS],
         yardCode: CODE,
       },

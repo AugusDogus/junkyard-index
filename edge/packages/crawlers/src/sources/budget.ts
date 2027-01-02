@@ -14,6 +14,7 @@ import {
   parseUsDotDate,
   readTagAttribute,
 } from "../platforms/html-table.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://budgetupullit.com";
 const CATALOG_URL = `${ORIGIN}/current-inventory/`;
@@ -55,7 +56,7 @@ interface BudgetRow {
 }
 
 const NO_CACHE_HEADERS = { "cache-control": "no-cache" } as const;
-const DEFERRABLE_STATUSES = [500, 502, 503, 504] as const;
+const DEFERRABLE_STATUSES = [...TRANSIENT_ORIGIN_STATUSES] as const;
 
 type BudgetRowTuple = readonly [
   year: string,

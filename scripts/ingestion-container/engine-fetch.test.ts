@@ -678,3 +678,78 @@ describe("refused proxy sessions", () => {
     expect(result.sent).toHaveLength(1);
   });
 });
+
+describe("refused proxy sessions safety", () => {
+  async function run(
+    sessionId: string,
+    overrides: { allowedStatuses?: number[]; refusalDelayMs?: number },
+  ) {
+    const events: string[] = [];
+    const result = await executeEngineFetch(
+      {
+        transport: "proxy",
+        url: "https://yard.test/inventory",
+        method: "GET",
+        headers: {},
+        timeoutMs: 1_000,
+        maxBodyBytes: 2048,
+        sessionId,
+        ...(overrides.allowedStatuses
+          ? { allowedStatuses: overrides.allowedStatuses }
+          : {}),
+      },
+      {
+        proxyUrl: "http://proxyuser:secretPass99@rp.evomi.com:1000",
+        refusalDelayMs: overrides.refusalDelayMs ?? 0,
+        fetchImpl: async () => {
+          events.push("send");
+          if (events.length > 1) return new Response("page");
+          const body = new ReadableStream({
+            start: (controller) => {
+              if (overrides.allowedStatuses) controller.close();
+            },
+            cancel: () => {
+              events.push("cancelled");
+            },
+          });
+          return new Response(body, { status: 403 });
+        },
+      },
+    );
+    return { status: result.ok ? result.status : null, events };
+  }
+
+  test("releases the refused body before resending", async () => {
+    const { status, events } = await run("safety001", {});
+    expect(status).toBe(200);
+    expect(events).toEqual(["send", "cancelled", "send"]);
+  });
+
+  test("does not resend an allowed 403", async () => {
+    const { status, events } = await run("safety002", {
+      allowedStatuses: [403],
+    });
+    expect(status).toBe(403);
+    expect(events).toEqual(["send"]);
+  });
+
+  test("keeps the 403 when there is no time left to resend", async () => {
+    const result = await executeEngineFetch(
+      {
+        transport: "proxy",
+        url: "https://yard.test/inventory",
+        method: "GET",
+        headers: {},
+        timeoutMs: 1_000,
+        maxBodyBytes: 2048,
+        sessionId: "safety003",
+      },
+      {
+        proxyUrl: "http://proxyuser:secretPass99@rp.evomi.com:1000",
+        refusalDelayMs: 2_000,
+        fetchImpl: async () => new Response("refused", { status: 403 }),
+      },
+    );
+    expect(result.ok && result.status).toBe(403);
+  });
+});

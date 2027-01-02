@@ -1,3 +1,4 @@
+import { isTransientOriginStatus, singleTransientResend } from "./transient-status";
 import { observeCrawlPage } from "./crawl-browser-observer";
 import { Data, Effect } from "effect";
 import {
@@ -66,10 +67,6 @@ export type VanderHaagsFetchOutcome =
   | { readonly ok: true; readonly html: string; readonly status?: number; readonly finalUrl?: string; readonly headers?: ReadonlyArray<readonly [string, string]> }
   | { readonly ok: false; readonly status: number; readonly reason: string; readonly finalUrl?: string; readonly headers?: ReadonlyArray<readonly [string, string]> };
 
-function isTransientServerStatus(status: number): boolean {
-  return status === 500 || status === 502 || status === 503 || status === 504;
-}
-
 /** Retry transient 5xx responses inside the existing browser session before
  * deferring the chunk so a single upstream blip never wipes a multi-pass
  * checkpoint. Non-5xx contract errors still fail immediately. */
@@ -80,6 +77,7 @@ export function readVanderHaagsDocument(
 ): Effect.Effect<string, VanderHaagsSessionError | ProviderNotReadyDeferred> {
   return Effect.gen(function* () {
     const maxAttempts = TRANSIENT_STATUS_RETRY_DELAYS.length + 1;
+    const mayResend = singleTransientResend();
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (attempt > 0) {
         const delay = TRANSIENT_STATUS_RETRY_DELAYS[attempt - 1];
@@ -92,12 +90,17 @@ export function readVanderHaagsDocument(
       if (outcome.status === 403 || outcome.status === 429) {
         return yield* Effect.fail(blockedError());
       }
-      if (isTransientServerStatus(outcome.status)) {
-        if (attempt + 1 < maxAttempts) continue;
+      if (isTransientOriginStatus(outcome.status)) {
+        // HTTP 500 already had this session's whole budget; 52x gets one.
+        if (
+          attempt + 1 < maxAttempts &&
+          (outcome.status === 500 || mayResend(outcome.status))
+        )
+          continue;
         return yield* Effect.fail(
           new ProviderNotReadyDeferred({
             provider: "Vander Haags",
-            detail: `Vander Haags inventory returned HTTP ${outcome.status} for ${path} on all ${maxAttempts} attempts.`,
+            detail: `Vander Haags inventory returned HTTP ${outcome.status} for ${path} on ${attempt + 1} attempts.`,
           }),
         );
       }

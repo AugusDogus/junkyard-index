@@ -10,6 +10,7 @@ import {
   type SourceDefinition,
   type YardDefinition,
 } from "../engine/public.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://acepickapart.com";
 const INVENTORY_URL = `${ORIGIN}/search-inventory/`;
@@ -366,7 +367,7 @@ function makeTableRequest(make: string): PageRequest {
     url: acepickapartMakeUrl(make),
     method: "POST",
     expectedMime: "text/html",
-    deferrableStatuses: [403, 500, 502, 503, 504],
+    deferrableStatuses: [403, ...TRANSIENT_ORIGIN_STATUSES],
     yardCode: YARD_CODE,
     extraHeaders: {
       accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
@@ -433,7 +434,7 @@ export const ACEPICKAPART_SOURCE: SourceDefinition<AcepickapartRow, Acepickapart
         kind: "directory",
         url: INVENTORY_URL,
         expectedMime: "text/html",
-        deferrableStatuses: [403, 500, 502, 503, 504],
+        deferrableStatuses: [403, ...TRANSIENT_ORIGIN_STATUSES],
         extraHeaders: {
           accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
           "accept-language": "en-US,en;q=0.9",

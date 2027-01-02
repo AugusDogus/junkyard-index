@@ -1,3 +1,7 @@
+import {
+  isTransientOriginStatus,
+  singleTransientResend,
+} from "./transient-status";
 import { Data, Duration, Effect, Either } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import {
@@ -37,7 +41,6 @@ export const BEAVERS_TRANSIENT_COOLDOWN = {
 const BEAVERS_ABORT_BACKSTOP_MS = 5_000;
 const BEAVERS_ATTEMPT_WORK_MS =
   BEAVERS_REQUEST_TIMEOUT_MS + BEAVERS_REQUEST_GAP_MS + 5_000;
-const BEAVERS_TRANSIENT_STATUSES = new Set([502, 503, 504]);
 const BEAVERS_TRANSIENT_CODES = new Set([
   "ECONNRESET",
   "ETIMEDOUT",
@@ -77,7 +80,7 @@ function isTransientBeaversCause(cause: unknown, depth = 0): boolean {
   if (depth > 4 || cause === null || cause === undefined) return false;
   if (cause instanceof BeaversTimeoutError) return true;
   if (cause instanceof BeaversStatusRefusal)
-    return BEAVERS_TRANSIENT_STATUSES.has(cause.status);
+    return isTransientOriginStatus(cause.status);
   if (
     cause instanceof DOMException &&
     (cause.name === "TimeoutError" || cause.name === "AbortError")
@@ -212,6 +215,7 @@ export function fetchBeaversPage(
   );
 
   return Effect.gen(function* () {
+    const mayResend = singleTransientResend();
     for (let attempt = 1; ; attempt++) {
       const backoffMs =
         attempt === 1 ? 0 : BEAVERS_RETRY_BASE_DELAY_MS * 2 ** (attempt - 2);
@@ -229,12 +233,16 @@ export function fetchBeaversPage(
       const cause = outcome.left;
       if (!isTransientBeaversCause(cause))
         return yield* new BeaversProviderError({ operation: url, cause });
-      if (attempt < BEAVERS_REQUEST_ATTEMPTS) continue;
+      if (
+        attempt < BEAVERS_REQUEST_ATTEMPTS &&
+        (!(cause instanceof BeaversStatusRefusal) || mayResend(cause.status))
+      )
+        continue;
       if (deferTransient) {
         const detail = cause instanceof Error ? cause.message : String(cause);
         return yield* new ProviderNotReadyDeferred({
           provider: "Beaver's " + url,
-          detail: `Transient network/origin error after ${BEAVERS_REQUEST_ATTEMPTS} attempts (${detail}); backing off before resuming the last validated checkpoint.`,
+          detail: `Transient network/origin error after ${attempt} attempts (${detail}); backing off before resuming the last validated checkpoint.`,
           cooldown: BEAVERS_TRANSIENT_COOLDOWN,
         });
       }

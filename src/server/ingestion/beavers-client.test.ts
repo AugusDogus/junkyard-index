@@ -321,3 +321,36 @@ test("native request gate serializes callers with a 1.6 second gap", async () =>
   expect(starts).toHaveLength(2);
   expect((starts[1] ?? 0) - (starts[0] ?? 0)).toBe(1600);
 });
+
+test.each([500, 522])(
+  "HTTP %i is sent once more and recovery is accepted",
+  async (status) => {
+    let calls = 0;
+    stub(async () => {
+      calls++;
+      return calls === 1
+        ? new Response("unavailable", { status })
+        : new Response("<html></html>", {
+            headers: { "content-type": "text/html" },
+          });
+    });
+    const result = await onTestClock(fetchBeaversPage(BEAVERS_CATALOG, direct));
+    expect(Either.isRight(result)).toBe(true);
+    expect(calls).toBe(2);
+  },
+);
+
+test("a persistent HTTP 522 stops after one resend and defers", async () => {
+  let calls = 0;
+  stub(async () => {
+    calls++;
+    return new Response("unavailable", { status: 522 });
+  });
+  const result = await onTestClock(
+    fetchBeaversPage(BEAVERS_CATALOG, direct, { deferTransient: true }),
+  );
+  expect(Either.isLeft(result) && result.left).toBeInstanceOf(
+    ProviderNotReadyDeferred,
+  );
+  expect(calls).toBe(2);
+});

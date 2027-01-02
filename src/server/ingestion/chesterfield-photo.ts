@@ -1,3 +1,4 @@
+import { isTransientOriginStatus, singleTransientResend } from "./transient-status";
 import {
   catalogDonor,
   observeFetch,
@@ -161,6 +162,7 @@ export function preserveChesterfieldPhoto(
         Effect.tryPromise({
           try: async (signal) => {
             const read = photoRead(current.href, donor, hop, predecessor);
+            const mayResend = singleTransientResend();
             for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
               try {
                 const response = await observeFetch(read, () =>
@@ -225,16 +227,16 @@ export function preserveChesterfieldPhoto(
                 }
                 if (
                   response.status === 429 ||
-                  response.status === 502 ||
-                  response.status === 503 ||
-                  response.status === 504
+                  // A 500 still fails the read, as before.
+                  (response.status !== 500 &&
+                    isTransientOriginStatus(response.status))
                 ) {
                   const retryAfter = parseRetryAfterMs(
                     response.headers.get("Retry-After"),
                     now(),
                   );
                   await response.body?.cancel();
-                  if (response.status !== 429 && attempt < maxAttempts && !signal.aborted) {
+                  if (response.status !== 429 && attempt < maxAttempts && !signal.aborted && mayResend(response.status)) {
                     await new Promise((resolve) =>
                       setTimeout(resolve, retryDelayMs * attempt),
                     );

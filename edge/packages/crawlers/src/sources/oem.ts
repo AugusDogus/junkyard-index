@@ -1,5 +1,6 @@
 import { YardService, documentedOverride } from "../engine/public.ts";
 import { createUrgMakeModelSource } from "../platforms/urg-make-model.ts";
+import { CLOUDFLARE_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://oemautorecyclers.com";
 
@@ -46,7 +47,7 @@ export const OEM_SOURCE = createUrgMakeModelSource({
   extraHeaders: {
     Referer: `${ORIGIN}/`,
   },
-  deferrableStatuses: [502, 503, 504],
+  deferrableStatuses: [502, 503, 504, ...CLOUDFLARE_ORIGIN_STATUSES],
   deferOpeningPage: true,
   arrivalsPage: { path: "/latest-arrivals/" },
   contactFields: ["address", "postalCode"],

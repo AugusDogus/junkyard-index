@@ -1,5 +1,6 @@
 import { Data, Effect, Option, Result } from "effect";
 import { ENGINE_LIMITS, type ResolvedEngineLimits } from "./limits.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 import type {
   OriginRateBudget,
   PageBody,
@@ -716,8 +717,7 @@ interface ExecutePageParams {
   readonly originRequestTimes?: Record<string, number[]> | undefined;
 }
 
-/** Origin errors that usually clear on the next request, including Cloudflare's 52x. */
-const RETRYABLE_HTTP_STATUSES = new Set([500, 502, 503, 504, 520, 521, 522, 523, 524]);
+const RETRYABLE_HTTP_STATUSES: ReadonlySet<number> = new Set(TRANSIENT_ORIGIN_STATUSES);
 
 type BodyConsumeError<TReadError> =
   | { readonly kind: "transport"; readonly failure: TransportFailure }

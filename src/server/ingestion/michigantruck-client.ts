@@ -22,6 +22,8 @@ export class MichigantruckProviderError extends Data.TaggedError(
   }
 }
 
+const MICHIGANTRUCK_READ_TIMEOUT_MS = 20_000;
+
 /** The response and its body each get 20 seconds. The transport's status,
  * range, destination and MIME are checked before any body is read. */
 async function readMichigantruckDocument(
@@ -30,7 +32,10 @@ async function readMichigantruckDocument(
   transport: DocumentTransport,
 ): Promise<string> {
   const response = await transport(url, {
-    signal: AbortSignal.any([lifetime, AbortSignal.timeout(20_000)]),
+    signal: AbortSignal.any([
+      lifetime,
+      AbortSignal.timeout(MICHIGANTRUCK_READ_TIMEOUT_MS),
+    ]),
     headers: { "User-Agent": "JunkyardIndex/1.0", Accept: "text/html" },
   });
   const refusal =
@@ -52,7 +57,10 @@ async function readMichigantruckDocument(
   return readIPullUPullResponseText(
     response,
     "Michigan Truck",
-    AbortSignal.any([lifetime, AbortSignal.timeout(20_000)]),
+    AbortSignal.any([
+      lifetime,
+      AbortSignal.timeout(MICHIGANTRUCK_READ_TIMEOUT_MS),
+    ]),
   );
 }
 
@@ -123,6 +131,7 @@ export const michigantruckProxyTransport = (proxyUrl: string) =>
       proxyUrl,
       BrowserProfiles.currentSessionId(),
     ),
+    { timeoutMs: MICHIGANTRUCK_READ_TIMEOUT_MS },
   );
 
 /** Fallback without a proxy: a browser session loads every document by
