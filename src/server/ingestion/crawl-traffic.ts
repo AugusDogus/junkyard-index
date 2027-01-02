@@ -116,14 +116,14 @@ export type RefusalRetry = {
  * and redacts any proxy credentials from thrown errors. `retryRefusal` resends
  * a refused read once through a fresh proxy session; leave it unset when the
  * caller changes sessions itself. */
-export function fetchCrawlDocument(
+export async function fetchCrawlDocument(
   url: string,
   init: RequestInit,
   yard?: string,
   proxy?: string,
   retryRefusal?: RefusalRetry,
 ) {
-  const trimmedProxy = proxy?.trim() || undefined;
+  const trimmedProxy = IngestionProxy.forRequest(proxy);
   return withCrawlYard(url, yard, async () => {
     if (!trimmedProxy) return fetch(url, init);
     let sentProxy = retryRefusal

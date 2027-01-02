@@ -242,10 +242,11 @@ export function streamAlliedInventoryFromProvider<E, R>(
 ) {
   return Effect.gen(function* () {
     const config = yield* Config;
-    if (config.ingestionProxyUrl) {
+    const proxyUrl = config.ingestionProxyUrl?.trim();
+    if (proxyUrl) {
       return yield* streamAlliedInventoryWithTransport(
         options,
-        alliedProxyTransport(config.ingestionProxyUrl),
+        alliedProxyTransport(proxyUrl),
       );
     }
     const sessions = yield* alliedSessions;

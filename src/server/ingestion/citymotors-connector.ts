@@ -456,11 +456,12 @@ export function streamCitymotorsInventory<E, R>(
   return Effect.scoped(
     Effect.gen(function* () {
       const config = yield* Config;
+      const proxyUrl = config.ingestionProxyUrl?.trim();
       const transport =
-        sessions === undefined && config.ingestionProxyUrl
+        sessions === undefined && proxyUrl
           ? DocumentTransport.proxiedLazy(
               IngestionProxy.withStickySession(
-                config.ingestionProxyUrl,
+                proxyUrl,
                 BrowserProfiles.currentSessionId(),
               ),
               { timeoutMs: CITYMOTORS_REQUEST_BUDGET_MS },

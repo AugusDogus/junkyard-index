@@ -8,6 +8,9 @@ import { BrowserProfiles } from "./browser-profiles";
  * opt in route requests through `INGESTION_PROXY_URL`, and any proxy URL or
  * embedded credentials (including Evomi sticky session tokens) are stripped
  * from thrown errors before they can reach logs, Sentry, or crawl evidence.
+ *
+ * `undefined` means no proxy is configured. A blank value is a broken secret:
+ * these helpers keep it as "" and no request is ever sent directly for it.
  */
 
 export interface BunProxyRequestInit extends RequestInit {
@@ -57,8 +60,18 @@ function fromEnv(
     readonly [key: string]: unknown;
   } = process.env,
 ): string | undefined {
-  const value = source.INGESTION_PROXY_URL?.trim();
-  return value && value.length > 0 ? value : undefined;
+  return source.INGESTION_PROXY_URL?.trim();
+}
+
+/** The proxy one request is about to use. Throws on a blank value. */
+function forRequest(proxyUrl: string | undefined): string | undefined {
+  const trimmed = proxyUrl?.trim();
+  if (trimmed === "") {
+    throw new Error(
+      "INGESTION_PROXY_URL is set but blank, so the request was not sent: reading directly could get this server's address blocked. Prior inventory is preserved; set the secret to the proxy URL, or remove it to read directly, then redeploy.",
+    );
+  }
+  return trimmed;
 }
 
 function isEvomiProxy(proxyUrl: string | undefined): boolean {
@@ -83,7 +96,7 @@ function withStickySession(
   sessionId: string | undefined,
 ): string | undefined {
   const trimmed = proxyUrl?.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed) return trimmed;
   const cleanSession = sessionId?.trim();
   if (!cleanSession || !SESSION_ID_RE.test(cleanSession)) return trimmed;
   if (!isEvomiProxy(trimmed)) {
@@ -116,7 +129,7 @@ function rotateStickySession(
   sessionId: string = BrowserProfiles.createSession().sessionId,
 ): string | undefined {
   const trimmed = proxyUrl?.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed) return trimmed;
   return isEvomiProxy(trimmed)
     ? withStickySession(trimmed, sessionId)
     : trimmed;
@@ -252,13 +265,14 @@ function requestInit(
   init: RequestInit,
   proxyUrl?: string,
 ): BunProxyRequestInit {
-  const trimmed = proxyUrl?.trim();
-  if (!trimmed) return init;
+  const trimmed = forRequest(proxyUrl);
+  if (trimmed === undefined) return init;
   return { ...init, proxy: trimmed };
 }
 
 export const IngestionProxy = {
   fromEnv,
+  forRequest,
   isEvomiProxy,
   withStickySession,
   rotateStickySession,

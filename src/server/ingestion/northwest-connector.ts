@@ -343,9 +343,10 @@ export function streamNorthwestInventory<E, R>(
   return Effect.scoped(
     Effect.gen(function* () {
       const config = yield* Config;
+      const proxyUrl = config.ingestionProxyUrl?.trim();
       const transport =
-        sessions === undefined && config.ingestionProxyUrl
-          ? northwestProxyTransport(config.ingestionProxyUrl)
+        sessions === undefined && proxyUrl
+          ? northwestProxyTransport(proxyUrl)
           : yield* acquireNorthwestBrowser(
               sessions ?? northwestBrowserSessions(config),
             );

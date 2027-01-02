@@ -111,8 +111,8 @@ export const BoatReaderConfig = {
       BOAT_API_KEY: apiKey,
       BOAT_READER_SANDBOX_ID: sandboxId,
       BOAT_READER_TOKEN: token,
-      INGESTION_PROXY_URL: proxyUrl,
     } = source;
+    const proxyUrl = source.INGESTION_PROXY_URL?.trim();
     return apiKey && sandboxId && token && proxyUrl
       ? { apiKey, sandboxId, token, proxyUrl }
       : null;

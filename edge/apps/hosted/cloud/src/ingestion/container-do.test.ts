@@ -310,6 +310,38 @@ const noopSession = {
   done: () => Effect.void,
 };
 
+describe("IngestionContainer proxy setting", () => {
+  const load = (env: Record<string, string>) =>
+    ingestionContainerProps.pipe(
+      Effect.provideService(Stage, "production"),
+      Effect.provide(
+        ConfigProvider.layer(
+          // The provider a deploy uses; it reads "" as unset.
+          ConfigProvider.fromEnv({
+            env: { INGESTION_CONTAINER_SECRET: "test-ingestion-secret", ...env },
+          }),
+        ),
+      ),
+      Effect.runPromise,
+    );
+
+  it.each(["", "   "])("refuses to deploy with a blank value %j", async (value) => {
+    const previous = process.env.INGESTION_PROXY_URL;
+    process.env.INGESTION_PROXY_URL = value;
+
+    try {
+      await expect(load({ INGESTION_PROXY_URL: value })).rejects.toThrow("set but blank");
+    } finally {
+      if (previous === undefined) delete process.env.INGESTION_PROXY_URL;
+      else process.env.INGESTION_PROXY_URL = previous;
+    }
+  });
+
+  it("deploys without one when it is unset", async () => {
+    expect("INGESTION_PROXY_URL" in (await load({})).env).toBe(false);
+  });
+});
+
 describe("IngestionContainer placement constraints", () => {
   it("pins IngestionContainer to US regions and jurisdiction while preserving basic sizing and config", async () => {
     const props = await Effect.runPromise(
