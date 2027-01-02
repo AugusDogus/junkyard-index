@@ -11,6 +11,12 @@ import {
   Schema,
 } from "effect";
 import { createHmac, timingSafeEqual } from "node:crypto";
+import {
+  cancelStripeResponseBody,
+  STRIPE_API_BASE,
+  STRIPE_API_VERSION,
+  stripeGet,
+} from "../infrastructure/stripe-get.ts";
 import type { OpsWebhookInput } from "../telemetry/ops-webhook.ts";
 
 export const stripeKey = "JUNKYARD_STRIPE_BILLING";
@@ -86,19 +92,31 @@ export const stripeRequest = (
 
   return Effect.tryPromise({
     try: async (signal) => {
-      const response = await billing.transport(new URL("https://api.stripe.com/v1/" + path), {
-        method: fields === "DELETE" ? "DELETE" : fields ? "POST" : "GET",
-        headers: {
-          authorization: "Bearer " + Redacted.value(billing.token),
-          "stripe-version": "2026-11-18.endive",
-          ...(key ? { "idempotency-key": key } : undefined),
-        },
-        body: fields instanceof URLSearchParams ? fields : null,
-        redirect: "manual",
-        signal,
-      });
+      const response =
+        fields === undefined
+          ? await stripeGet({
+              transport: billing.transport,
+              token: billing.token,
+              path,
+              signal,
+            })
+          : await billing.transport(new URL(STRIPE_API_BASE + path), {
+              method: fields === "DELETE" ? "DELETE" : "POST",
+              headers: {
+                authorization: "Bearer " + Redacted.value(billing.token),
+                "stripe-version": STRIPE_API_VERSION,
+                ...(key ? { "idempotency-key": key } : undefined),
+              },
+              body: fields instanceof URLSearchParams ? fields : null,
+              redirect: "manual",
+              signal,
+            });
 
-      if (!response.ok) throw new StripeUnavailable({ operation, httpStatus: response.status });
+      if (!response.ok) {
+        await cancelStripeResponseBody(response);
+
+        throw new StripeUnavailable({ operation, httpStatus: response.status });
+      }
 
       return response.json();
     },
@@ -107,13 +125,13 @@ export const stripeRequest = (
   }).pipe(Effect.timeout("5 seconds"));
 };
 
-// Timeouts, network failures and Stripe's own errors. A refusal such as a 403 stays a refusal.
+// Timeouts, network failures, rate limits and Stripe's own errors. A refusal such as a 403 stays a refusal.
 export const isTransientStripeError = (
   error: StripeUnavailable | Cause.TimeoutError | Schema.SchemaError,
 ) =>
   Predicate.isTagged(error, "TimeoutError") ||
   (error instanceof StripeUnavailable &&
-    (error.httpStatus === undefined || error.httpStatus >= 500));
+    (error.httpStatus === undefined || error.httpStatus === 429 || error.httpStatus >= 500));
 
 // IDs alone cannot distinguish a valid price accidentally assigned to the wrong plan.
 export const checkoutPrice = Effect.fnUntraced(function* (

@@ -1262,10 +1262,10 @@ test("the readiness check says when disputes would go unnoticed, and never fails
     Response.json({ data: [connectEndpoint, { ...platformEndpoint, enabled_events: ["*"] }] });
 
   for (const [status, reply] of [
-    [403, Response.json({ error: { type: "invalid_request_error" } }, { status: 403 })],
-    [500, new Response("down", { status: 500 })],
+    [403, () => Response.json({ error: { type: "invalid_request_error" } }, { status: 403 })],
+    [500, () => new Response("down", { status: 500 })],
   ] as const)
-    expect(await check(subscribed, () => reply)).toEqual({
+    expect(await check(subscribed, reply)).toEqual({
       enabled: true,
       ready: false,
       reasons: [expect.stringContaining(`GET /v1/disputes failed (${status})`)],
