@@ -8233,4 +8233,492 @@ describe("unified engine UTC midnight 1-day checkpoint carryover", () => {
       r2.keys().some((k) => k.startsWith(`engine-parts/${today}/rustyhook/rh-corrupt-t1/`)),
     ).toBe(true);
   }, 30_000);
+
+  test("unified engine self-restart after 24h expiry propagates restart:true so census-driver resets crawlStartedAt and publishes the fresh crawl", async () => {
+    const dayStartMs = Date.parse(`${DAY}T00:00:00.000Z`);
+    const yesterday = DAY;
+
+    const today = Schema.decodeUnknownSync(IngestionDay)(
+      new Date(dayStartMs + 86_400_000).toISOString().slice(0, 10),
+    );
+
+    // Started yesterday 04:10Z -> resumed today 04:05Z (within 24h) -> crosses 24h mid-chunk at 04:11Z
+    // -> engine checkLifetime() restarts fresh from page 1 and finishes at 04:12Z.
+    const crawlStartMs = dayStartMs + 4 * 3_600_000 + 10 * 60_000;
+    const resumeStartMs = dayStartMs + 86_400_000 + 4 * 3_600_000 + 5 * 60_000;
+    const afterExpiryMs = dayStartMs + 86_400_000 + 4 * 3_600_000 + 11 * 60_000;
+    const yard = makeTestYard("rustyhook", "rh-self-restart", "Rusty Hook Self Restart");
+
+    interface SelfRestartRow {
+      readonly vin: string;
+      readonly year: number;
+      readonly make: string;
+      readonly model: string;
+      readonly stock: string;
+    }
+
+    const SelfRestartPageJson = Schema.fromJsonString(
+      Schema.Struct({
+        rows: Schema.Array(
+          Schema.Struct({
+            vin: Schema.String,
+            year: Schema.Int,
+            make: Schema.String,
+            model: Schema.String,
+            stock: Schema.String,
+          }),
+        ),
+      }),
+    );
+
+    const row1: SelfRestartRow = {
+      vin: makeValidVin("1RHSRT", 1),
+      year: 2018,
+      make: "Honda",
+      model: "Accord",
+      stock: "SRT-001",
+    };
+
+    const row2: SelfRestartRow = {
+      vin: makeValidVin("1RHSRT", 2),
+      year: 2019,
+      make: "Toyota",
+      model: "Camry",
+      stock: "SRT-002",
+    };
+
+    const pagesByUrl = new Map<string, string>([
+      ["https://rustyhook.example/sr-page-1", JSON.stringify({ rows: [row1] })],
+      ["https://rustyhook.example/sr-page-2", JSON.stringify({ rows: [row2] })],
+    ]);
+
+    const makeDefinition = (maxPagesPerChunk: number): SourceDefinition<SelfRestartRow> => ({
+      source: "rustyhook",
+      yards: { kind: "static", yards: [yard.def] },
+      site: {
+        baseUrl: "https://rustyhook.example",
+        platform: "test-self-restart",
+        transport: "http",
+        limits: {
+          spacingMs: documentedOverride(0, "Offline self-restart test."),
+          maxPagesPerChunk: documentedOverride(maxPagesPerChunk, "Control chunk size."),
+        },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "sr-page-1",
+            kind: "listing",
+            url: "https://rustyhook.example/sr-page-1",
+            expectedMime: "application/json",
+            yardCode: yard.def.code,
+          },
+          {
+            key: "sr-page-2",
+            kind: "listing",
+            url: "https://rustyhook.example/sr-page-2",
+            expectedMime: "application/json",
+            yardCode: yard.def.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: (_page, body) => ({
+        cars: Schema.decodeUnknownSync(SelfRestartPageJson)(body.body).rows.map((row) => ({
+          yardCode: yard.def.code,
+          identityKey: row.vin,
+          row,
+        })),
+      }),
+      toVehicle: (row, y) =>
+        VehicleResult.accepted({
+          source: "rustyhook",
+          vin: row.vin,
+          year: row.year,
+          make: row.make,
+          model: row.model,
+          color: "Blue",
+          stockNumber: row.stock,
+          imageUrl: null,
+          availableDate: yesterday,
+          locationCode: y.code,
+          locationName: y.name,
+          locationCity: y.city,
+          state: y.stateName,
+          stateAbbr: y.state,
+          lat: y.lat ?? 41.52,
+          lng: y.lng ?? -88.05,
+          section: null,
+          row: "A1",
+          space: null,
+          detailsUrl: y.websiteUrl,
+          partsUrl: null,
+          pricesUrl: null,
+          engine: null,
+          trim: null,
+          transmission: null,
+        }),
+    });
+
+    const fetchedUrls: string[] = [];
+    let currentClockMs = crawlStartMs;
+
+    const adapter: TransportAdapter = {
+      kind: "http",
+      name: "self-restart-http",
+      send: (req) => {
+        fetchedUrls.push(req.url);
+        const body = pagesByUrl.get(req.url) ?? "";
+
+        return Effect.succeed({
+          status: 200,
+          finalUrl: req.url,
+          headers: { "content-type": "application/json" },
+          body,
+          bytes: Buffer.byteLength(body),
+        });
+      },
+    };
+
+    const db = PgliteClient.layer({});
+    const r2 = createMemoryR2Bucket();
+
+    const clock = spyOn(Date, "now").mockImplementation(() => currentClockMs);
+
+    try {
+      const outcome = await Effect.runPromise(
+        Effect.gen(function* () {
+          yield* setupSchema;
+          yield* seedYardWithVehicles({
+            yard: yard.census,
+            vehicles: [
+              makeTestVehicle("rustyhook", yard.census, row1.vin, 1, {
+                year: row1.year,
+                make: row1.make,
+                model: row1.model,
+              }),
+              makeTestVehicle("rustyhook", yard.census, row2.vin, 2, {
+                year: row2.year,
+                make: row2.make,
+                model: row2.model,
+              }),
+            ],
+          });
+          yield* seedSourceCensusBaseline({
+            source: "rustyhook",
+            runId: "seed-rustyhook-self-restart",
+            publishedAt: PRIOR_PUBLISHED_AT,
+            accepted: 2,
+            sha256: "a".repeat(64),
+            yards: [{ code: yard.def.code, accepted: 2 }],
+          });
+
+          const sql = yield* SqlClient.SqlClient;
+          const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+          const progressStore = createProgressStore(r2.bucket);
+
+          // Yesterday 04:10Z: crawls page 1 and saves checkpoint.
+          const yOut = yield* runSourceDailyIngestion({
+            source: "rustyhook",
+            day: yesterday,
+            runId: "rh-sr-y1",
+            resumeDays: 1,
+            deadlineMs: crawlStartMs,
+            progressStore,
+            runner: createUnifiedEngineChunkRunner({
+              registered: registerEngineSource(makeDefinition(1)),
+              bucket: r2.bucket,
+              transports: createEngineTransportRegistry({ httpAdapter: adapter }),
+              maxCarryoverDays: 1,
+              loadPriorRun: () =>
+                loadEnginePriorRunSnapshot("rustyhook").pipe(Effect.provide(dbLayer)),
+              now: () => currentClockMs,
+              sleep: () => Effect.void,
+            }),
+          });
+
+          expect(yOut).toMatchObject({ status: "held", error: CHECKPOINT_RESUME_ERROR });
+
+          // Today 04:05Z: census-driver adopts yesterday's checkpoint (age 23h55m < 24h),
+          // then the clock reaches 04:11Z inside the engine chunk so checkLifetime() triggers
+          // restartedFromExpiry=true, restarts fresh from page 1, completes both pages, and
+          // propagates restart:true so census-driver resets crawlStartedAt and publishes!
+          currentClockMs = resumeStartMs;
+
+          let advancedClock = false;
+
+          const baseRunner = createUnifiedEngineChunkRunner({
+            registered: registerEngineSource(makeDefinition(5)),
+            bucket: r2.bucket,
+            transports: createEngineTransportRegistry({ httpAdapter: adapter }),
+            maxCarryoverDays: 1,
+            loadPriorRun: () =>
+              loadEnginePriorRunSnapshot("rustyhook").pipe(Effect.provide(dbLayer)),
+            now: () => currentClockMs,
+            sleep: () => Effect.void,
+          });
+
+          const tOut = yield* runSourceDailyIngestion({
+            source: "rustyhook",
+            day: today,
+            runId: "rh-sr-t1",
+            resumeDays: 1,
+            progressStore,
+            runner: {
+              runChunk: (req) =>
+                Effect.suspend(() => {
+                  if (!advancedClock) {
+                    advancedClock = true;
+                    currentClockMs = afterExpiryMs;
+                  }
+
+                  return baseRunner.runChunk(req);
+                }),
+            },
+          });
+
+          return tOut;
+        }).pipe(Effect.provide(db)),
+      );
+
+      expect(outcome).toMatchObject({ source: "rustyhook", status: "published", accepted: 2 });
+      expect(fetchedUrls).toEqual([
+        "https://rustyhook.example/sr-page-1",
+        "https://rustyhook.example/sr-page-1",
+        "https://rustyhook.example/sr-page-2",
+      ]);
+      expect(r2.keys()).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+  }, 30_000);
+
+  test("runDuePass production wiring carries over yesterday's in-Worker unified engine checkpoint across UTC midnight without re-fetching completed pages", async () => {
+    const dayStartMs = Date.parse(`${DAY}T00:00:00.000Z`);
+    const yesterday = DAY;
+
+    const today = Schema.decodeUnknownSync(IngestionDay)(
+      new Date(dayStartMs + 86_400_000).toISOString().slice(0, 10),
+    );
+
+    const yesterdayMs = dayStartMs + 23 * 3_600_000 + 50 * 60_000;
+    const todayMs = dayStartMs + 86_400_000 + 5 * 60_000;
+    const alshnedOrigin = "https://alshnedauto.com";
+
+    const alshnedFooter =
+      "<footer>Alshned Auto Parts | 1231 Hayes Blvd suite b, Bristol, Pennsylvania 19007, United States | +1 267-818-9509</footer>";
+
+    const alshnedYard: CensusYard = {
+      source: "alshned",
+      code: "bristol",
+      name: "Alshned Auto Parts - Bristol",
+      operator: "Alshned Auto Parts",
+      address: "1231 Hayes Blvd suite b",
+      city: "Bristol",
+      state: "PA",
+      postalCode: "19007",
+      lat: 40.120438479353,
+      lng: -74.856847323102,
+      websiteUrl: alshnedOrigin,
+      phone: "2678189509",
+      email: null,
+    };
+
+    const vin = "1G4ZP5SS8HU100001";
+    const handle = "donor-vehicle-2017-buick-lacrosse-black";
+    const title = "Donor vehicle 2017 Buick LaCrosse Black";
+    const detailUrl = `${alshnedOrigin}/products/${handle}`;
+    const contactUrl = `${alshnedOrigin}/pages/contact`;
+    const catalogUrl = `${alshnedOrigin}/collections/new-arrivals-1`;
+
+    const makeDoc = (canonical: string, body: string) =>
+      `<!doctype html><html><head><link rel="canonical" href="${canonical}"></head><body>${body}${alshnedFooter}</body></html>`;
+
+    const contactHtml = makeDoc(
+      contactUrl,
+      "<main>1231 Hayes Blvd suite b, Bristol, Pennsylvania 19007, United States</main>",
+    );
+
+    const catalogHtml = makeDoc(
+      catalogUrl,
+      `<span id="ProductCount">1 products</span><span id="ProductCountDesktop">1 products</span><ul id="product-grid"><li class="grid__item"><a href="/products/${handle}">img</a><h3>${title}</h3><a href="/products/${handle}"><h3>${title}</h3></a><div class="caption-with-letter-spacing">Buick</div></li></ul>`,
+    );
+
+    const detailJsonLd = JSON.stringify({
+      "@type": "Product",
+      name: "Donor vehicle 2017 Buick LaCrosse Black",
+      url: detailUrl,
+      description: `VIN: ${vin}\nExterior Color: Black`,
+      brand: { name: "Buick" },
+      image: [`${alshnedOrigin}/cdn/shop/files/${handle}.jpg?v=12345`],
+      offers: [
+        {
+          availability: "https://schema.org/InStock",
+          url: `${detailUrl}?variant=1`,
+          sku: "AL-1001",
+        },
+      ],
+    });
+
+    const detailHtml = makeDoc(
+      detailUrl,
+      `<script type="application/ld+json">${detailJsonLd}</script><div class="product__description"><h2>Donor vehicle 2017 Buick LaCrosse Black</h2>\n<p>VIN: ${vin}<br>Exterior Color: Black<br>Engine: 3.6L V6<br>Transmission: Automatic</p></div>`,
+    );
+
+    const db = PgliteClient.layer({});
+    const r2 = createMemoryR2Bucket();
+
+    const configLayer = ConfigProvider.layer(
+      ConfigProvider.fromUnknown({
+        INGESTION_CONTAINER_SECRET: "test-secret",
+        INGESTION_ENABLED_SOURCES: "alshned",
+      }),
+    );
+
+    const yesterdayUrls: string[] = [];
+    const todayUrls: string[] = [];
+    let phase: "yesterday" | "today" = "yesterday";
+    let currentNowMs = yesterdayMs;
+
+    const clock = spyOn(Date, "now").mockImplementation(() => currentNowMs);
+
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          yield* setupSchema;
+          yield* seedYardWithVehicles({
+            yard: alshnedYard,
+            vehicles: [
+              makeTestVehicle("alshned", alshnedYard, vin, 1, {
+                year: 2017,
+                make: "Buick",
+                model: "LaCrosse Black",
+              }),
+            ],
+          });
+          yield* seedSourceCensusBaseline({
+            source: "alshned",
+            runId: "seed-alshned-midnight",
+            publishedAt: PRIOR_PUBLISHED_AT,
+            accepted: 1,
+            sha256: "a".repeat(64),
+            yards: [{ code: "bristol", accepted: 1 }],
+          });
+
+          const sql = yield* SqlClient.SqlClient;
+          const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+          const invokePass = (day: typeof IngestionDay.Type) =>
+            runDuePass(
+              { day, requestedSources: ["alshned"], republish: false },
+              dbLayer,
+              () => Effect.succeed({ status: 500, text: "unexpected legacy http" }),
+              () => Effect.succeed({ status: 500, text: "unexpected legacy container" }),
+              () => Effect.void,
+              () => Effect.void,
+              () => Effect.void,
+              () => Effect.succeed(true),
+              () => Effect.succeed({ status: "missing" as const }),
+              (source) => createSourceProgressStore(r2.bucket, source),
+              {
+                load: () => Effect.succeed({ status: "missing" as const }),
+                save: () => Effect.void,
+              },
+              {
+                load: () => Effect.succeed({ status: "missing" as const }),
+                merge: () => Effect.void,
+                reserve: () => Effect.void,
+              },
+              { load: () => Effect.succeed([]), merge: () => Effect.void },
+              {
+                load: () => Effect.succeed({ status: "missing" as const }),
+                merge: () => Effect.void,
+              },
+              { load: () => Effect.succeed({}), save: () => Effect.void },
+              () => Effect.succeed({}),
+              () => Effect.void,
+              () => Effect.succeed(false),
+              {
+                saveCensus: publishSourceCensus,
+                engineBucket: r2.bucket,
+                callHttpWorkerEngineFetch: (body) => {
+                  const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
+
+                  if (phase === "yesterday") yesterdayUrls.push(req.url);
+                  else todayUrls.push(req.url);
+
+                  if (phase === "yesterday" && req.url === detailUrl) {
+                    return Effect.succeed({
+                      status: 200,
+                      text: JSON.stringify({
+                        ok: true,
+                        status: 429,
+                        finalUrl: req.url,
+                        headers: { "retry-after": "120", "content-type": "text/plain" },
+                        setCookies: [],
+                        body: "Too Many Requests",
+                        bodyEncoding: "utf8",
+                        bytes: 17,
+                      }),
+                    });
+                  }
+
+                  const html =
+                    req.url === contactUrl
+                      ? contactHtml
+                      : req.url === catalogUrl
+                        ? catalogHtml
+                        : detailHtml;
+
+                  return Effect.succeed({
+                    status: 200,
+                    text: JSON.stringify({
+                      ok: true,
+                      status: 200,
+                      finalUrl: req.url,
+                      headers: { "content-type": "text/html; charset=utf-8" },
+                      setCookies: [],
+                      body: html,
+                      bodyEncoding: "utf8",
+                      bytes: Buffer.byteLength(html),
+                    }),
+                  });
+                },
+              },
+            );
+
+          // Pass 1 on yesterday (23:50Z): reads contact + catalog, hits 429 on detail -> saves checkpoint under yesterday.
+          const pass1 = yield* invokePass(yesterday);
+          const keysAfterPass1 = r2.keys();
+
+          // Pass 2 on today (00:05Z): production runDuePass must wire resumeDays + maxCarryoverDays,
+          // adopt yesterday's checkpoint, fetch ONLY detailUrl (never re-fetching contact/catalog), and publish!
+          phase = "today";
+          currentNowMs = todayMs;
+          const pass2 = yield* invokePass(today);
+          const keysAfterPass2 = r2.keys();
+
+          return { pass1, keysAfterPass1, pass2, keysAfterPass2 };
+        }).pipe(Effect.provide(Layer.mergeAll(db, configLayer))),
+      );
+
+      expect(result.pass1.outcomes.find((o) => o.source === "alshned")?.status).toBe("held");
+      expect(result.keysAfterPass1).toContain(`progress/v2/${yesterday}/alshned.json`);
+      expect(
+        result.keysAfterPass1.some((k) => k.startsWith(`engine-parts/${yesterday}/alshned/`)),
+      ).toBe(true);
+      expect(yesterdayUrls).toEqual([contactUrl, catalogUrl, detailUrl]);
+
+      expect(result.pass2.outcomes.find((o) => o.source === "alshned")).toMatchObject({
+        source: "alshned",
+        status: "published",
+        accepted: 1,
+      });
+      // Proves ingestion-worker.ts wired BOTH resumeDays and maxCarryoverDays: contact & catalog were NOT re-fetched!
+      expect(todayUrls).toEqual([detailUrl]);
+      expect(result.keysAfterPass2).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+  }, 30_000);
 });

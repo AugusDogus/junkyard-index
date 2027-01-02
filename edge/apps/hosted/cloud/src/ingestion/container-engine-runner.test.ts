@@ -11,8 +11,8 @@ import {
 import type { FetchLike } from "@junkyard-index/crawlers/engine/transport";
 import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
 import { createYardPoints } from "@junkyard-index/search/yard-point";
-import { describe, expect, test } from "bun:test";
-import { ConfigProvider, Effect, Predicate, Result, Schema, Stream } from "effect";
+import { describe, expect, spyOn, test } from "bun:test";
+import { ConfigProvider, Effect, Layer, Predicate, Result, Schema, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAcceptedCensusBaseline } from "../migrations/accepted-census-baseline.ts";
 import { createCrawlerPublication } from "../migrations/crawler-publication.ts";
@@ -938,6 +938,149 @@ describe("executeContainerEngineChunk end-to-end", () => {
     expect(seenUrls).toEqual(["https://row52.test/api/page-1", "https://row52.test/api/page-2"]);
   });
 
+  test("executeContainerEngineChunk cleans up yesterday's corrupt carried-over engine-parts via scope.day=priorEnvelope.day before restarting on today", async () => {
+    clearContainerPriorRunCache();
+    const yesterday = Schema.decodeUnknownSync(IngestionDay)("2026-12-29");
+    const today = Schema.decodeUnknownSync(IngestionDay)("2026-12-30");
+    const yesterdayMs = Date.parse("2026-12-29T23:50:00Z");
+    const todayMs = Date.parse("2026-12-30T00:05:00Z");
+    const db = PgliteClient.layer({});
+    const combined = createMemoryCombinedBucket();
+    const runId = "row52-corrupt-mid-1";
+
+    const priorKeyYesterday = enginePriorSnapshotR2Key({
+      day: yesterday,
+      source: "row52",
+      runId,
+    });
+
+    const priorKeyToday = enginePriorSnapshotR2Key({
+      day: today,
+      source: "row52",
+      runId,
+    });
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* createInventory;
+        const sql = yield* SqlClient.SqlClient;
+
+        yield* sql`INSERT INTO inventory.yard(source, code, name, operator, address, city, state, postal_code, lat, lng, website_url, phone, email, updated_at)
+          VALUES ('row52', 'row52-alpha', 'Row52 Alpha', 'Row52', '100 Main St', 'Oakland', 'CA', '94601', 37.8, -122.2, 'https://row52.test/alpha', NULL, NULL, ${PRIOR_PUBLISHED_AT})`;
+
+        yield* streamEnginePriorRunSnapshotToR2("row52", combined.handoff, priorKeyYesterday);
+        yield* streamEnginePriorRunSnapshotToR2("row52", combined.handoff, priorKeyToday);
+      }).pipe(Effect.provide(db)),
+    );
+
+    const workerFetch = makeWorkerProxyFetch({
+      secret: "container-secret",
+      bucket: combined.streaming,
+      recordingUploads: [],
+      priorGets: [],
+    });
+
+    const upstreamFetch: FetchLike = async (input) => {
+      const url = String(input);
+
+      if (url.endsWith("/page-1")) {
+        return new Response(
+          JSON.stringify({
+            rows: [{ vin: "1FAHP2J89EG000001", year: 2014, make: "Ford", model: "Focus" }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          rows: [{ vin: "1FAHP2J89EG000002", year: 2015, make: "Ford", model: "Fusion" }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const syntheticRegistered = registerEngineSource(makeSyntheticRow52Definition(1));
+
+    const chunk1 = await executeContainerEngineChunk(
+      {
+        source: "row52",
+        day: yesterday,
+        runId,
+        priorSnapshotKey: priorKeyYesterday,
+        workerUrl: "https://worker.test",
+        maxCarryoverDays: 1,
+      },
+      {
+        secret: "container-secret",
+        fetchImpl: upstreamFetch,
+        workerFetchImpl: workerFetch,
+        registeredOverride: syntheticRegistered,
+        now: () => yesterdayMs,
+      },
+    );
+
+    expect(chunk1.ok).toBe(true);
+
+    if (!chunk1.ok) throw new Error(chunk1.error);
+
+    const yesterdayPrefix = `engine-parts/${yesterday}/row52/${runId}/`;
+
+    const yesterdayVehicleKey = combined
+      .keys()
+      .find((k) => k.startsWith(yesterdayPrefix) && k.includes("vehicles-"));
+
+    expect(yesterdayVehicleKey).toBeDefined();
+
+    if (yesterdayVehicleKey !== undefined) {
+      combined.objects.set(yesterdayVehicleKey, {
+        bytes: new Uint8Array([1, 2, 3]),
+        contentType: "application/gzip",
+      });
+    }
+
+    // Resuming on today hits the corrupt vehicle part, cleans up yesterday's touched engine-parts
+    // under scope.day=priorEnvelope.day, and restarts cleanly on today with restart: true.
+    const chunk2 = await executeContainerEngineChunk(
+      {
+        source: "row52",
+        day: today,
+        runId: "row52-corrupt-today-1",
+        cursor: chunk1.response.cursor,
+        priorSnapshotKey: priorKeyToday,
+        workerUrl: "https://worker.test",
+        maxCarryoverDays: 1,
+      },
+      {
+        secret: "container-secret",
+        fetchImpl: upstreamFetch,
+        workerFetchImpl: workerFetch,
+        registeredOverride: syntheticRegistered,
+        now: () => todayMs,
+      },
+    );
+
+    expect(chunk2.ok).toBe(true);
+
+    if (!chunk2.ok) throw new Error(chunk2.error);
+
+    expect(chunk2.response.status).toBe("paused");
+    expect(chunk2.response.restart).toBe(true);
+    expect(
+      combined
+        .keys()
+        .filter(
+          (k) =>
+            k.startsWith(yesterdayPrefix) && (k.includes("vehicles-") || k.includes("cursor-")),
+        ),
+    ).toEqual([]);
+    expect(
+      combined
+        .keys()
+        .some((k) => k.startsWith(`engine-parts/${today}/row52/row52-corrupt-today-1/`)),
+    ).toBe(true);
+  });
+
   test("createBunProxyTransportAdapter rotates Evomi sticky session once on transient socket drop and redacts credentials", async () => {
     const seenProxies: Array<string | undefined> = [];
 
@@ -1020,6 +1163,7 @@ const WireContainerRequestSchema = Schema.fromJsonString(
     engineMode: Schema.optionalKey(Schema.String),
     priorSnapshotKey: Schema.optionalKey(Schema.String),
     workerUrl: Schema.optionalKey(Schema.String),
+    maxCarryoverDays: Schema.optionalKey(Schema.Int),
     cursor: Schema.optionalKey(Schema.Json),
     batchContinuation: Schema.optionalKey(
       Schema.Struct({
@@ -1317,6 +1461,285 @@ describe("DailyIngestion runDuePass container unified engine routing", () => {
 
     // All engine-parts/ keys (including prior-snapshot.json.gz) cleaned up after publish.
     expect(combined.keys().filter((k) => k.startsWith(`engine-parts/${DAY}/row52/`))).toEqual([]);
+  });
+
+  test("runDuePass production wiring carries over yesterday's container unified engine checkpoint across UTC midnight with maxCarryoverDays=1 and cleans up all R2 keys on publish", async () => {
+    clearContainerPriorRunCache();
+    const dayStartMs = Date.parse(`${DAY}T00:00:00.000Z`);
+    const yesterday = DAY;
+
+    const today = Schema.decodeUnknownSync(IngestionDay)(
+      new Date(dayStartMs + 86_400_000).toISOString().slice(0, 10),
+    );
+
+    const yesterdayMs = dayStartMs + 23 * 3_600_000 + 50 * 60_000;
+    const todayMs = dayStartMs + 86_400_000 + 5 * 60_000;
+    const db = PgliteClient.layer({});
+    const combined = createMemoryCombinedBucket();
+    const seenContainerPayloads: SeenContainerPayload[] = [];
+    const yesterdayUrls: string[] = [];
+    const todayUrls: string[] = [];
+    let phase: "yesterday" | "today" = "yesterday";
+    let currentNowMs = yesterdayMs;
+
+    const priorVehicles: CensusVehicle[] = [
+      {
+        source: "row52",
+        vin: "1FAHP2J89EG200001",
+        year: 2014,
+        make: "Ford",
+        model: "Focus",
+        sourceMake: "FORD",
+        sourceModel: "FOCUS",
+        color: "Blue",
+        stockNumber: "STK-0001",
+        imageUrl: null,
+        availableDate: "2026-12-28",
+        locationCode: TEST_CENSUS_YARD.code,
+        locationName: TEST_CENSUS_YARD.name,
+        locationCity: TEST_CENSUS_YARD.city,
+        state: "California",
+        stateAbbr: "CA",
+        lat: 37.8,
+        lng: -122.2,
+        section: null,
+        row: "12",
+        space: null,
+        detailsUrl: "https://row52.test/v/1FAHP2J89EG200001",
+        partsUrl: null,
+        pricesUrl: null,
+        engine: null,
+        trim: null,
+        transmission: null,
+      },
+      {
+        source: "row52",
+        vin: "1FAHP2J89EG200002",
+        year: 2015,
+        make: "Ford",
+        model: "Fusion",
+        sourceMake: "FORD",
+        sourceModel: "FUSION",
+        color: "Red",
+        stockNumber: "STK-0002",
+        imageUrl: null,
+        availableDate: "2026-12-28",
+        locationCode: TEST_CENSUS_YARD.code,
+        locationName: TEST_CENSUS_YARD.name,
+        locationCity: TEST_CENSUS_YARD.city,
+        state: "California",
+        stateAbbr: "CA",
+        lat: 37.8,
+        lng: -122.2,
+        section: null,
+        row: "14",
+        space: null,
+        detailsUrl: "https://row52.test/v/1FAHP2J89EG200002",
+        partsUrl: null,
+        pricesUrl: null,
+        engine: null,
+        trim: null,
+        transmission: null,
+      },
+    ];
+
+    const workerFetch = makeWorkerProxyFetch({
+      secret: "test-container-secret",
+      bucket: combined.streaming,
+      recordingUploads: [],
+      priorGets: [],
+    });
+
+    const upstreamFetch: FetchLike = async (input) => {
+      const url = String(input);
+
+      if (phase === "yesterday") yesterdayUrls.push(url);
+      else todayUrls.push(url);
+
+      if (url === "https://row52.test/api/page-1") {
+        return new Response(
+          JSON.stringify({
+            rows: [{ vin: "1FAHP2J89EG200001", year: 2014, make: "Ford", model: "Focus" }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (phase === "yesterday" && url === "https://row52.test/api/page-2") {
+        return new Response("Too Many Requests", {
+          status: 429,
+          headers: { "retry-after": "120", "content-type": "text/plain" },
+        });
+      }
+
+      return new Response(
+        JSON.stringify({
+          rows: [{ vin: "1FAHP2J89EG200002", year: 2015, make: "Ford", model: "Fusion" }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const syntheticRegistered = registerEngineSource(makeSyntheticRow52Definition(1));
+
+    const passConfig = ConfigProvider.layer(
+      ConfigProvider.fromUnknown({
+        INGESTION_CONTAINER_SECRET: "test-container-secret",
+        INGESTION_ENABLED_SOURCES: "row52",
+        INGESTION_WORKER_URL: "https://worker.test",
+      }),
+    );
+
+    const clock = spyOn(Date, "now").mockImplementation(() => currentNowMs);
+
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          yield* setupSchema;
+          const sql = yield* SqlClient.SqlClient;
+
+          yield* sql.withTransaction(
+            reconcileYardInventory(
+              {
+                yards: [TEST_CENSUS_YARD],
+                vehicles: priorVehicles,
+                observedVins: priorVehicles.map((v) => v.vin),
+              },
+              PRIOR_PUBLISHED_AT,
+              {
+                source: "row52",
+                code: TEST_CENSUS_YARD.code,
+                keepsOwner: () => false,
+              },
+            ),
+          );
+
+          yield* seedSourceCensusBaseline({
+            source: "row52",
+            runId: "seed-row52-midnight-due",
+            publishedAt: PRIOR_PUBLISHED_AT,
+            accepted: priorVehicles.length,
+            sha256: "a".repeat(64),
+            yards: [{ code: TEST_CENSUS_YARD.code, accepted: priorVehicles.length }],
+          });
+
+          const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+          const invokePass = (day: typeof IngestionDay.Type) =>
+            runDuePass(
+              { day, requestedSources: ["row52"], republish: false },
+              dbLayer,
+              () => Effect.succeed({ status: 500, text: "unexpected legacy http" }),
+              () => Effect.succeed({ status: 500, text: "unexpected legacy container" }),
+              () => Effect.void,
+              () => Effect.void,
+              () => Effect.void,
+              () => Effect.succeed(true),
+              () => Effect.succeed({ status: "missing" as const }),
+              (source) => createSourceProgressStore(combined.handoff, source),
+              {
+                load: () => Effect.succeed({ status: "missing" as const }),
+                save: () => Effect.void,
+              },
+              {
+                load: () => Effect.succeed({ status: "missing" as const }),
+                merge: () => Effect.void,
+                reserve: () => Effect.void,
+              },
+              { load: () => Effect.succeed([]), merge: () => Effect.void },
+              {
+                load: () => Effect.succeed({ status: "missing" as const }),
+                merge: () => Effect.void,
+              },
+              { load: () => Effect.succeed({}), save: () => Effect.void },
+              () => Effect.succeed({}),
+              () => Effect.void,
+              () => Effect.succeed(false),
+              {
+                saveCensus: publishSourceCensus,
+                engineBucket: combined.handoff,
+                isContainerUnifiedEngineSource: (source) => source === "row52",
+                callContainerEngineChunk: (slotName, body) =>
+                  Effect.promise(async () => {
+                    const wire = Schema.decodeUnknownSync(WireContainerRequestSchema)(body);
+                    seenContainerPayloads.push({ ...wire, slotName });
+
+                    const executed = await executeContainerEngineChunk(
+                      {
+                        source: wire.source,
+                        day: wire.day,
+                        runId: wire.runId,
+                        ...(wire.priorSnapshotKey !== undefined
+                          ? { priorSnapshotKey: wire.priorSnapshotKey }
+                          : undefined),
+                        ...(wire.workerUrl !== undefined
+                          ? { workerUrl: wire.workerUrl }
+                          : undefined),
+                        ...(wire.maxCarryoverDays !== undefined
+                          ? { maxCarryoverDays: wire.maxCarryoverDays }
+                          : undefined),
+                        ...(wire.cursor !== undefined ? { cursor: wire.cursor } : undefined),
+                      },
+                      {
+                        secret: "test-container-secret",
+                        fetchImpl: upstreamFetch,
+                        workerFetchImpl: workerFetch,
+                        registeredOverride: syntheticRegistered,
+                        now: () => currentNowMs,
+                        sleep: () => Effect.void,
+                      },
+                    );
+
+                    if (!executed.ok) {
+                      return {
+                        status: executed.status,
+                        text: JSON.stringify({ error: executed.error }),
+                      };
+                    }
+
+                    return { status: 200, text: JSON.stringify(executed.response) };
+                  }),
+              },
+            );
+
+          // Pass 1 on yesterday (23:50Z): processes page 1, hits 429 on page 2, saves checkpoint under yesterday.
+          const pass1 = yield* invokePass(yesterday);
+          const keysAfterPass1 = combined.keys();
+
+          // Pass 2 on today (00:05Z): production runDuePass must pass resumeDays + maxCarryoverDays=1,
+          // adopt yesterday's checkpoint, fetch ONLY page 2, publish both vehicles, and clean up all R2 keys!
+          phase = "today";
+          currentNowMs = todayMs;
+          const pass2 = yield* invokePass(today);
+          const keysAfterPass2 = combined.keys();
+
+          return { pass1, keysAfterPass1, pass2, keysAfterPass2 };
+        }).pipe(Effect.provide(Layer.mergeAll(db, passConfig))),
+      );
+
+      expect(result.pass1.outcomes.find((o) => o.source === "row52")?.status).toBe("held");
+      expect(result.keysAfterPass1).toContain(`progress/v2/${yesterday}/row52.json`);
+      expect(yesterdayUrls).toEqual([
+        "https://row52.test/api/page-1",
+        "https://row52.test/api/page-2",
+      ]);
+
+      const todayPayloads = seenContainerPayloads.filter((p) => p.day === today);
+
+      expect(todayPayloads).toHaveLength(1);
+      expect(todayPayloads[0]?.maxCarryoverDays).toBe(1);
+      expect(todayPayloads[0]?.cursor).toBeDefined();
+      expect(todayUrls).toEqual(["https://row52.test/api/page-2"]);
+
+      expect(result.pass2.outcomes.find((o) => o.source === "row52")).toMatchObject({
+        source: "row52",
+        status: "published",
+        accepted: 2,
+      });
+      expect(result.keysAfterPass2).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 
