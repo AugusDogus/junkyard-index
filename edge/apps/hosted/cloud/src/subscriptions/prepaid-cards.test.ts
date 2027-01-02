@@ -39,7 +39,12 @@ function fakeStripe() {
   const subscriptions: Subscription[] = [];
   const writes: string[] = [];
   const reads: string[] = [];
-  const failures: Array<{ readonly path: string; readonly reply: () => Response }> = [];
+
+  const failures: Array<{
+    readonly path: string;
+    readonly reply: (init: RequestInit) => Response | Promise<Response>;
+  }> = [];
+
   let cancel: "ok" | "fails" | "response lost" | "already canceled" = "ok";
   let listLags = false;
 
@@ -64,7 +69,7 @@ function fakeStripe() {
 
     const failure = failures.findIndex((next) => path + url.search === next.path);
 
-    if (failure !== -1) return failures.splice(failure, 1)[0]?.reply() ?? Response.error();
+    if (failure !== -1) return failures.splice(failure, 1)[0]?.reply(init) ?? Response.error();
 
     if (path === "prices/price_F1")
       return Response.json({
@@ -186,7 +191,7 @@ function fakeStripe() {
     subscriptions,
     writes,
     reads,
-    failOnce: (path: string, reply: () => Response) => {
+    failOnce: (path: string, reply: (init: RequestInit) => Response | Promise<Response>) => {
       failures.push({ path, reply });
     },
     setListLags: (next: boolean) => {
@@ -455,6 +460,16 @@ test("a card read that fails for a moment is retried within bounds, and a refuse
         () => {
           throw new Error("connection reset");
         },
+        () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('{"card":'));
+                controller.error(new Error("body stream reset"));
+              },
+            }),
+            { status: 200 },
+          ),
       ]) {
         yield* sql`UPDATE billing.stripe_customer SET overview='none', subscription=NULL, paid_until=NULL`;
         trial.status = "trialing";
@@ -465,9 +480,40 @@ test("a card read that fails for a moment is retried within bounds, and a refuse
         delete trial.metadata.prepaid_trial_refused;
       }
 
-      expect(cardReads()).toBe(8);
+      expect(cardReads()).toBe(10);
     }),
   ));
+
+test(
+  "a card read that stalls past the 5s attempt timeout is retried and still refuses a prepaid trial",
+  () =>
+    withBuyer((stripe) =>
+      Effect.gen(function* () {
+        const card = "payment_methods/pm_sub_1";
+        const trial = stripe.subscribe("prepaid");
+        let firstAttemptAborted = false;
+
+        stripe.failOnce(card, (init) => {
+          return new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener(
+              "abort",
+              () => {
+                firstAttemptAborted = true;
+                reject(init.signal?.reason ?? new DOMException("aborted", "AbortError"));
+              },
+              { once: true },
+            );
+          });
+        });
+
+        expect(yield* syncStripeCustomer(stripe.billing, "cus_1")).toBe("none");
+        expect(firstAttemptAborted).toBe(true);
+        expect(trial.status).toBe("canceled");
+        expect(stripe.reads.filter((path) => path === card)).toHaveLength(2);
+      }),
+    ),
+  15_000,
+);
 
 test("a trial without its own card is checked against the customer's default card", () =>
   withBuyer((stripe) =>

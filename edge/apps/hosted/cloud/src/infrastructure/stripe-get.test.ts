@@ -24,6 +24,7 @@ import {
 } from "../subscriptions/stripe.ts";
 import {
   STRIPE_API_VERSION,
+  StripeGetTimeoutError,
   isTransientStripeStatus,
   stripeGet,
   type StripeTransport,
@@ -47,6 +48,35 @@ const makeTrackedResponse = (body: string, status: number, headers?: Record<stri
       status,
       ...(headers ? { headers } : undefined),
     }),
+    cancelled: () => didCancel,
+  };
+};
+
+const makeResettingBodyResponse = (status: number, message = "body stream reset") => {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"partial":'));
+      controller.error(new Error(message));
+    },
+  });
+
+  return new Response(stream, { status });
+};
+
+const makeHangingBodyResponse = (status: number) => {
+  let didCancel = false;
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"partial":'));
+    },
+    cancel() {
+      didCancel = true;
+    },
+  });
+
+  return {
+    response: new Response(stream, { status }),
     cancelled: () => didCancel,
   };
 };
@@ -81,7 +111,7 @@ test("stripeGet recovers on transient 429/500/502/503/504 and network resets, ca
       return ok.response;
     };
 
-    const response = await stripeGet({
+    const result = await stripeGet({
       transport,
       token: Redacted.make("sk_test_secret"),
       path: "prices/price_1",
@@ -90,8 +120,9 @@ test("stripeGet recovers on transient 429/500/502/503/504 and network resets, ca
       },
     });
 
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ ok: true });
+    expect(result.ok).toBe(true);
+    expect(result.status).toBe(200);
+    expect(JSON.parse(result.text)).toEqual({ ok: true });
     expect(attempts).toBe(3);
     expect(seenMethods).toEqual(["GET", "GET", "GET"]);
     expect(delays).toEqual([150, 350]);
@@ -104,7 +135,7 @@ test("stripeGet recovers on transient 429/500/502/503/504 and network resets, ca
   const netDelays: number[] = [];
   let netAttempts = 0;
 
-  const netResponse = await stripeGet({
+  const netResult = await stripeGet({
     transport: async () => {
       netAttempts += 1;
 
@@ -121,10 +152,180 @@ test("stripeGet recovers on transient 429/500/502/503/504 and network resets, ca
     },
   });
 
-  expect(netResponse.status).toBe(200);
-  expect(await netResponse.json()).toEqual({ recovered: true });
+  expect(netResult.status).toBe(200);
+  expect(JSON.parse(netResult.text)).toEqual({ recovered: true });
   expect(netAttempts).toBe(3);
   expect(netDelays).toEqual([150, 350]);
+});
+
+test("stripeGet retries a 200 mid-body stream reset and never retries a 4xx body reset", async () => {
+  // 200 OK whose body resets mid-read retries cleanly and succeeds on attempt 2
+  const delays: number[] = [];
+  let attempts = 0;
+
+  const recovered = await stripeGet({
+    transport: async () => {
+      attempts += 1;
+
+      if (attempts === 1) return makeResettingBodyResponse(200, "stream reset mid-body");
+
+      return Response.json({ card: { funding: "prepaid" } });
+    },
+    token: Redacted.make("sk_test_secret"),
+    path: "payment_methods/pm_1",
+    sleep: async (ms) => {
+      delays.push(ms);
+    },
+  });
+
+  expect(attempts).toBe(2);
+  expect(delays).toEqual([150]);
+  expect(recovered.ok).toBe(true);
+  expect(JSON.parse(recovered.text)).toEqual({ card: { funding: "prepaid" } });
+
+  // Non-retryable 403 whose body resets mid-read fails on attempt 1 with zero retries
+  let clientAttempts = 0;
+  const clientDelays: number[] = [];
+
+  await expect(
+    stripeGet({
+      transport: async () => {
+        clientAttempts += 1;
+
+        return makeResettingBodyResponse(403, "403 body reset");
+      },
+      token: Redacted.make("sk_test_secret"),
+      path: "payment_methods/pm_1",
+      sleep: async (ms) => {
+        clientDelays.push(ms);
+      },
+    }),
+  ).rejects.toThrow("403 body reset");
+
+  expect(clientAttempts).toBe(1);
+  expect(clientDelays).toEqual([]);
+});
+
+test("stripeGet retries per-attempt header and body timeouts up to maxTimeoutAttempts and stops immediately on caller abort", async () => {
+  // 1. Stall before headers on attempt 1 -> attempt timeout aborts attempt 1 -> attempt 2 recovers
+  const headerDelays: number[] = [];
+  let headerAttempts = 0;
+  let firstSignalAborted = false;
+
+  const headerRecovered = await stripeGet({
+    transport: (_url, init) => {
+      headerAttempts += 1;
+
+      if (headerAttempts === 1) {
+        return new Promise((_resolve, reject) => {
+          init.signal?.addEventListener(
+            "abort",
+            () => {
+              firstSignalAborted = true;
+              reject(init.signal?.reason ?? new DOMException("aborted", "AbortError"));
+            },
+            { once: true },
+          );
+        });
+      }
+
+      expect(init.signal?.aborted).toBe(false);
+
+      return Promise.resolve(Response.json({ recovered: "headers" }));
+    },
+    token: Redacted.make("sk_test_secret"),
+    path: "payment_methods/pm_1",
+    attemptTimeoutMs: 40,
+    maxTimeoutAttempts: 2,
+    sleep: async (ms) => {
+      headerDelays.push(ms);
+    },
+  });
+
+  expect(firstSignalAborted).toBe(true);
+  expect(headerAttempts).toBe(2);
+  expect(headerDelays).toEqual([150]);
+  expect(JSON.parse(headerRecovered.text)).toEqual({ recovered: "headers" });
+
+  // 2. Stall mid-body after 200 headers on attempt 1 -> cancels body -> attempt 2 recovers
+  const bodyDelays: number[] = [];
+  let bodyAttempts = 0;
+  const hanging = makeHangingBodyResponse(200);
+
+  const bodyRecovered = await stripeGet({
+    transport: async () => {
+      bodyAttempts += 1;
+
+      if (bodyAttempts === 1) return hanging.response;
+
+      return Response.json({ recovered: "body" });
+    },
+    token: Redacted.make("sk_test_secret"),
+    path: "payment_methods/pm_1",
+    attemptTimeoutMs: 40,
+    maxTimeoutAttempts: 2,
+    sleep: async (ms) => {
+      bodyDelays.push(ms);
+    },
+  });
+
+  expect(hanging.cancelled()).toBe(true);
+  expect(bodyAttempts).toBe(2);
+  expect(bodyDelays).toEqual([150]);
+  expect(JSON.parse(bodyRecovered.text)).toEqual({ recovered: "body" });
+
+  // 3. Two consecutive per-attempt timeouts exhaust maxTimeoutAttempts=2 (never runs attempt 3)
+  let stallAttempts = 0;
+  const stallDelays: number[] = [];
+
+  await expect(
+    stripeGet({
+      transport: () => {
+        stallAttempts += 1;
+
+        return new Promise<Response>(() => {});
+      },
+      token: Redacted.make("sk_test_secret"),
+      path: "payment_methods/pm_1",
+      attemptTimeoutMs: 30,
+      maxTimeoutAttempts: 2,
+      sleep: async (ms) => {
+        stallDelays.push(ms);
+      },
+    }),
+  ).rejects.toBeInstanceOf(StripeGetTimeoutError);
+
+  expect(stallAttempts).toBe(2);
+  expect(stallDelays).toEqual([150]);
+
+  // 4. Caller abort stops immediately on attempt 1 even when attemptTimeoutMs is set
+  const callerController = new AbortController();
+  let callerAbortAttempts = 0;
+  const startedAt = Date.now();
+
+  const callerPending = stripeGet({
+    transport: (_url, init) => {
+      callerAbortAttempts += 1;
+      setTimeout(() => callerController.abort(new Error("caller cancelled")), 15);
+
+      return new Promise((_resolve, reject) => {
+        init.signal?.addEventListener(
+          "abort",
+          () => reject(init.signal?.reason ?? new DOMException("aborted", "AbortError")),
+          { once: true },
+        );
+      });
+    },
+    token: Redacted.make("sk_test_secret"),
+    path: "payment_methods/pm_1",
+    signal: callerController.signal,
+    attemptTimeoutMs: 500,
+    maxTimeoutAttempts: 2,
+  });
+
+  await expect(callerPending).rejects.toThrow("caller cancelled");
+  expect(callerAbortAttempts).toBe(1);
+  expect(Date.now() - startedAt).toBeLessThan(200);
 });
 
 test("stripeGet parses Retry-After seconds and HTTP-dates, caps at 1000ms, and falls back on invalid/zero/past values", async () => {
@@ -145,7 +346,7 @@ test("stripeGet parses Retry-After seconds and HTTP-dates, caps at 1000ms, and f
     const delays: number[] = [];
     let attempts = 0;
 
-    const response = await stripeGet({
+    const result = await stripeGet({
       transport: async () => {
         attempts += 1;
 
@@ -166,7 +367,7 @@ test("stripeGet parses Retry-After seconds and HTTP-dates, caps at 1000ms, and f
       },
     });
 
-    expect(response.status).toBe(200);
+    expect(result.status).toBe(200);
     expect(delays).toEqual([expectedDelay]);
   }
 
@@ -205,7 +406,7 @@ test("stripeGet never retries non-rate-limit 4xx errors and preserves final erro
     const delays: number[] = [];
     const tracked = makeTrackedResponse(`{"error":{"message":"client ${status}"}}`, status);
 
-    const response = await stripeGet({
+    const result = await stripeGet({
       transport: async () => {
         attempts += 1;
 
@@ -220,12 +421,12 @@ test("stripeGet never retries non-rate-limit 4xx errors and preserves final erro
 
     expect(attempts).toBe(1);
     expect(delays).toEqual([]);
-    expect(response.status).toBe(status);
+    expect(result.status).toBe(status);
     expect(tracked.cancelled()).toBe(false);
-    expect(await response.text()).toContain(`client ${status}`);
+    expect(result.text).toContain(`client ${status}`);
   }
 
-  // Exhausted transient HTTP failures return the final attempt's unread response and cancel prior bodies
+  // Exhausted transient HTTP failures return the final attempt's body text and cancel prior bodies
   const tracked: Array<{ readonly cancelled: () => boolean }> = [];
   const delays: number[] = [];
   let attempts = 0;
@@ -251,7 +452,7 @@ test("stripeGet never retries non-rate-limit 4xx errors and preserves final erro
   expect(tracked[0]?.cancelled()).toBe(true);
   expect(tracked[1]?.cancelled()).toBe(true);
   expect(tracked[2]?.cancelled()).toBe(false);
-  expect(await exhausted.text()).toContain("attempt 3");
+  expect(exhausted.text).toContain("attempt 3");
 
   // Exhausted transport throws rethrow the final error after 3 total attempts
   const netDelays: number[] = [];
@@ -313,16 +514,20 @@ test("stripeGet never retries pre-aborted, transport-aborted, or mid-backoff-abo
   ).rejects.toThrow("aborted by runtime");
   expect(abortErrCalls).toBe(1);
 
-  // 3. Aborting during backoff sleep rejects immediately with no second attempt
+  // 3. Aborting during 1000ms Retry-After backoff rejects immediately with no second attempt
   const midController = new AbortController();
   let midCalls = 0;
+  const startedAt = Date.now();
 
   const pending = stripeGet({
     transport: async () => {
       midCalls += 1;
       setTimeout(() => midController.abort(new Error("cancelled during backoff")), 10);
 
-      return new Response("unavailable", { status: 503 });
+      return new Response("unavailable", {
+        status: 503,
+        headers: { "retry-after": "1" },
+      });
     },
     token: Redacted.make("sk_test_secret"),
     path: "account",
@@ -331,6 +536,7 @@ test("stripeGet never retries pre-aborted, transport-aborted, or mid-backoff-abo
 
   await expect(pending).rejects.toThrow("cancelled during backoff");
   expect(midCalls).toBe(1);
+  expect(Date.now() - startedAt).toBeLessThan(250);
 });
 
 const billingWith = (transport: StripeTransport): StripeBilling => ({
@@ -357,7 +563,7 @@ const connectWith = (transport: StripeTransport): BountyStripeConnect => ({
   transport,
 });
 
-test("stripeRequest retries transient GETs and NEVER retries POST or DELETE mutations", async () => {
+test("stripeRequest retries transient GETs (including mid-body resets) and NEVER retries POST or DELETE mutations", async () => {
   // GET checkoutPrice recovers from 502 then 429
   let getAttempts = 0;
 
@@ -390,7 +596,26 @@ test("stripeRequest retries transient GETs and NEVER retries POST or DELETE muta
   expect(recoveredPrice).toBe("price_L1");
   expect(getAttempts).toBe(3);
 
-  // Exhausted GET preserves exact final httpStatus and cancels error body
+  // GET recovers from a 200 mid-body reset
+  let bodyResetAttempts = 0;
+
+  const bodyRecovered = await Effect.runPromise(
+    stripeRequest(
+      billingWith(async () => {
+        bodyResetAttempts += 1;
+
+        if (bodyResetAttempts === 1) return makeResettingBodyResponse(200);
+
+        return Response.json({ data: [], has_more: false });
+      }),
+      "subscriptions?customer=cus_1&limit=100",
+    ),
+  );
+
+  expect(bodyResetAttempts).toBe(2);
+  expect(bodyRecovered).toEqual({ data: [], has_more: false });
+
+  // Exhausted GET preserves exact final httpStatus and consumes/closes the final response body
   let exhaustedAttempts = 0;
   const finalTracked = makeTrackedResponse("still unavailable", 503);
 
@@ -408,7 +633,7 @@ test("stripeRequest retries transient GETs and NEVER retries POST or DELETE muta
   );
 
   expect(exhaustedAttempts).toBe(3);
-  expect(finalTracked.cancelled()).toBe(true);
+  expect(finalTracked.response.bodyUsed).toBe(true);
   expect(Result.isFailure(exhausted)).toBe(true);
 
   if (Result.isFailure(exhausted)) {
@@ -420,7 +645,7 @@ test("stripeRequest retries transient GETs and NEVER retries POST or DELETE muta
     }
   }
 
-  // POST and DELETE are NEVER retried on 500/502/503/504/429 or network reset
+  // POST and DELETE are NEVER retried on 500/502/503/504/429 or network reset, and cancel error bodies
   for (const methodInput of [new URLSearchParams({ customer: "cus_1" }), "DELETE"] as const) {
     for (const outcome of [
       () => Promise.resolve(new Response("down", { status: 503 })),
@@ -451,7 +676,7 @@ test("stripeRequest retries transient GETs and NEVER retries POST or DELETE muta
 });
 
 test("Stripe Connect retries transient GETs across status, lookup, handoff, and readiness while NEVER retrying POSTs", async () => {
-  // 1. GET fetchExpressAccountStatus recovers from 503 + connection reset
+  // 1. GET fetchExpressAccountStatus recovers from 503 + mid-body reset
   let statusCalls = 0;
 
   const payoutStatus = await Effect.runPromise(
@@ -461,7 +686,7 @@ test("Stripe Connect retries transient GETs across status, lookup, handoff, and 
 
         if (statusCalls === 1) return new Response("unavailable", { status: 503 });
 
-        if (statusCalls === 2) throw new Error("socket hang up");
+        if (statusCalls === 2) return makeResettingBodyResponse(200);
 
         return Response.json({
           id: "acct_1Recovered",

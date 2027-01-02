@@ -1,7 +1,12 @@
 import type { DeliveryMethod, PayoutStatus } from "@junkyard-index/hosted-cloud-web/bounties";
-import { Clock, Config, Effect, Option, Predicate, Redacted, Result, Schema } from "effect";
+import { Cause, Clock, Config, Effect, Option, Predicate, Redacted, Result, Schema } from "effect";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { STRIPE_API_BASE, STRIPE_API_VERSION, stripeGet } from "../infrastructure/stripe-get.ts";
+import {
+  STRIPE_API_BASE,
+  STRIPE_API_VERSION,
+  stripeGet,
+  StripeGetTimeoutError,
+} from "../infrastructure/stripe-get.ts";
 import { emitOpsWebhook } from "../telemetry/ops-webhook.ts";
 
 export const bountyStripeConnectKey = "JUNKYARD_BOUNTY_STRIPE_CONNECT";
@@ -163,50 +168,70 @@ const connectStripeRequest = (
 ) => {
   const operation = path.split("?")[0] ?? "request";
 
+  const parseConnectResponse = (ok: boolean, status: number, headers: Headers, text: string) => {
+    if (!ok) {
+      const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(StripeErrorBody))(text);
+      const error = Option.isSome(parsed) ? parsed.value.error : undefined;
+      const stripeType = error?.type ?? undefined;
+      const stripeCode = error?.code ?? undefined;
+      const stripeMessage = error?.message ?? undefined;
+
+      throw new BountyStripeError({
+        operation,
+        status,
+        detail: stripeMessage ? `HTTP ${status}: ${stripeMessage}` : `HTTP ${status}`,
+        ...(stripeType ? { type: stripeType } : undefined),
+        ...(stripeCode ? { code: stripeCode } : undefined),
+        replayed: headers.get("idempotent-replayed") === "true",
+      });
+    }
+
+    return JSON.parse(text);
+  };
+
+  if (fields === undefined) {
+    return Effect.tryPromise({
+      try: async (signal) => {
+        const result = await stripeGet({
+          transport: connect.transport,
+          token: connect.token,
+          path,
+          signal,
+          attemptTimeoutMs: 5_000,
+          maxTimeoutAttempts: 2,
+        });
+
+        return parseConnectResponse(result.ok, result.status, result.headers, result.text);
+      },
+      catch: (cause) =>
+        cause instanceof BountyStripeError
+          ? cause
+          : cause instanceof StripeGetTimeoutError
+            ? new Cause.TimeoutError(cause.message)
+            : new BountyStripeError({
+                operation,
+                ...(cause instanceof Error ? { detail: cause.message } : undefined),
+              }),
+    }).pipe(Effect.timeout("11 seconds"));
+  }
+
   return Effect.tryPromise({
     try: async (signal) => {
-      const response =
-        fields === undefined
-          ? await stripeGet({
-              transport: connect.transport,
-              token: connect.token,
-              path,
-              signal,
-            })
-          : await connect.transport(new URL(STRIPE_API_BASE + path), {
-              method: "POST",
-              headers: {
-                authorization: "Bearer " + Redacted.value(connect.token),
-                "stripe-version": STRIPE_API_VERSION,
-                ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : undefined),
-              },
-              body: fields,
-              redirect: "manual",
-              signal,
-            });
+      const response = await connect.transport(new URL(STRIPE_API_BASE + path), {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + Redacted.value(connect.token),
+          "stripe-version": STRIPE_API_VERSION,
+          ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : undefined),
+        },
+        body: fields,
+        redirect: "manual",
+        signal,
+      });
 
       const text = await response.text();
 
-      if (!response.ok) {
-        const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(StripeErrorBody))(text);
-        const error = Option.isSome(parsed) ? parsed.value.error : undefined;
-        const stripeType = error?.type ?? undefined;
-        const stripeCode = error?.code ?? undefined;
-        const stripeMessage = error?.message ?? undefined;
-
-        throw new BountyStripeError({
-          operation,
-          status: response.status,
-          detail: stripeMessage
-            ? `HTTP ${response.status}: ${stripeMessage}`
-            : `HTTP ${response.status}`,
-          ...(stripeType ? { type: stripeType } : undefined),
-          ...(stripeCode ? { code: stripeCode } : undefined),
-          replayed: response.headers.get("idempotent-replayed") === "true",
-        });
-      }
-
-      return JSON.parse(text);
+      return parseConnectResponse(response.ok, response.status, response.headers, text);
     },
     catch: (cause) =>
       cause instanceof BountyStripeError
