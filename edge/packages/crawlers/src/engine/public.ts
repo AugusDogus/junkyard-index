@@ -1,6 +1,7 @@
 import { Data, Schema } from "effect";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import type { AcceptedYard, KeptYard, YardOutcome } from "./brand.ts";
+import type { ContactObservation } from "./contacts.ts";
 
 export {
   matchCanonicalMakePrefix,
@@ -20,6 +21,8 @@ export {
   encryptBubbleObfuscatedBody,
   type BubbleObfuscatedBody,
 } from "./bubble-obfuscate.ts";
+
+export { pageContacts, type ContactField, type ContactObservation } from "./contacts.ts";
 
 export { normalizeCanonicalColor } from "../inventory-color.ts";
 
@@ -176,6 +179,8 @@ export const YardDefinition = Schema.Struct({
   websiteUrl: nullStr,
   phone: nullStr,
   email: nullStr,
+  /** Our map link or `lat,lng` pin for the yard. Only compared, never saved. */
+  mapUrl: Schema.optionalKey(nullStr),
   service: Schema.Union([
     Schema.Struct({ kind: Schema.Literal("self_service") }),
     Schema.Struct({ kind: Schema.Literal("full_service") }),
@@ -567,6 +572,8 @@ export interface ReadOutcome<TRow, TState extends JsonValue | undefined = undefi
   readonly bufferedCount?: number | undefined;
   readonly rejected?: readonly RejectedRowObservation[] | undefined;
   readonly discoveredYards?: readonly YardDefinition[] | undefined;
+  /** Contact details this page shows. A difference is reported and never stops the cars. */
+  readonly contacts?: readonly ContactObservation[] | undefined;
   readonly next?: readonly PageRequest[] | undefined;
   readonly nextPlacement?: "front" | "back" | undefined;
   readonly claimedTotal?: ClaimedTotal | undefined;

@@ -1,6 +1,7 @@
 import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { Data, Effect } from "effect";
 import { VerifiedYardOutcomes } from "./brand.ts";
+import { contactChecks, type ContactCheck } from "./contacts.ts";
 import { ENGINE_LIMITS, EngineLimits, type LimitOverrideError } from "./limits.ts";
 import type { EnginePhotoMirror } from "./photo-mirror.ts";
 import {
@@ -76,6 +77,7 @@ export type ChunkRunOutcome = Data.TaggedEnum<{
     readonly outcomes: readonly YardOutcome[];
     readonly vehicleParts: readonly VehiclePartRef[];
     readonly counts: EngineCounts;
+    readonly contactChecks: readonly ContactCheck[];
     readonly diagnostics: EngineDiagnostics;
   };
   readonly Failed: {
@@ -123,6 +125,7 @@ function toStepState<TState extends JsonValue | undefined>(
     badRows: [...b.badRows],
     enrichmentDiscrepancies: [...b.enrichmentDiscrepancies],
     heldYards: [...b.heldYards],
+    contactFindings: [...(b.contactFindings ?? [])],
     duplicateYardIds: Object.fromEntries(
       Object.entries(b.duplicateYardIds ?? {}).map(([k, v]) => [k, [...v]]),
     ),
@@ -452,6 +455,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         lastRequestFinishedAtByLane: _prevLastByLane,
         originRequestTimes: _prevOriginTimes,
         originConsecutiveRateLimits: _prevOriginLimits,
+        contactFindings: _prevContactFindings,
         ...baseProgress
       } = progress;
 
@@ -479,6 +483,10 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         vehicleParts,
         sourceState: state.sourceState,
       };
+
+      if (state.contactFindings.length > 0) {
+        next = { ...next, contactFindings: state.contactFindings };
+      }
 
       if (state.pendingPhotoMirrors.length > 0) {
         next = { ...next, pendingPhotoMirrors: state.pendingPhotoMirrors };
@@ -778,6 +786,10 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       outcomes: finalized.outcomes,
       vehicleParts: finalized.finalVehicleParts,
       counts: { ...state.counts },
+      contactChecks: contactChecks(
+        state.contactFindings,
+        accepted.map((outcome) => outcome.yard),
+      ),
       diagnostics: diag(),
     });
   });

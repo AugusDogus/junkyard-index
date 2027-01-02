@@ -56,9 +56,6 @@ export interface DocumentGuardOptions {
   readonly requireMatchingCanonical?: boolean | undefined;
   readonly requiredText?: readonly string[] | undefined;
   readonly requiredTextPatterns?: readonly RegExp[] | undefined;
-  readonly requiredPhoneDigits?: readonly string[] | undefined;
-  readonly phoneTelHrefOnly?: boolean | undefined;
-  readonly stripLeadingUsOneOnPhone?: boolean | undefined;
 }
 
 export interface ContinuationGuardOptions {
@@ -376,32 +373,6 @@ export function verifyCompleteHtml(
       return {
         ok: false,
         reason: `Document missing required owner pattern ${pattern.source}.`,
-        isOwnerFailure: true,
-      };
-    }
-  }
-
-  if (options.requiredPhoneDigits !== undefined && options.requiredPhoneDigits.length > 0) {
-    const phoneOk = [...html.matchAll(/<a\b[^>]*>/giu)].some(([tag]) => {
-      const href = readRawAttribute(tag, "href");
-
-      if (href === null) return false;
-
-      if (options.phoneTelHrefOnly === true && !/^tel:/iu.test(href)) return false;
-
-      let digits = href.replaceAll("%20", " ").replace(/[^\d]/gu, "");
-
-      if (options.stripLeadingUsOneOnPhone === true) {
-        digits = digits.replace(/^1(?=\d{10}$)/u, "");
-      }
-
-      return options.requiredPhoneDigits?.includes(digits) === true;
-    });
-
-    if (!phoneOk) {
-      return {
-        ok: false,
-        reason: "Document missing required yard contact phone link.",
         isOwnerFailure: true,
       };
     }

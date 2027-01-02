@@ -14,6 +14,8 @@ import {
   type RejectedRowObservation,
   type SourceDefinition,
   type YardDefinition,
+  pageContacts,
+  type ContactField,
 } from "../engine/public.ts";
 
 export const HTP_ORIGIN = "https://www.heavytruckparts.net";
@@ -85,7 +87,10 @@ export interface HtpSupplierConfig extends HtpStoreRef {
   readonly location: string;
   readonly attributes: "vin-only" | "vehicle-specs" | "marketplace";
   readonly maxStoreCount: number;
+  /** Text that proves the store belongs to this business. */
   readonly storeClaims: readonly string[];
+  /** Yard contact details the store page shows. */
+  readonly contactFields?: readonly ContactField[] | undefined;
   readonly ownerGuard?:
     | {
         readonly url: string;
@@ -399,7 +404,7 @@ export function parseHtpStorePage(
   if (missingClaims.length > 0) {
     return {
       ok: false,
-      detail: `${supplier.label} store identity or physical address changed (missing=${missingClaims.join("|")}, ${htpHtmlDiagnostics(html)}).`,
+      detail: `${supplier.label} store identity changed (missing=${missingClaims.join("|")}, ${htpHtmlDiagnostics(html)}).`,
     };
   }
 
@@ -1158,6 +1163,7 @@ export function createHeavyTruckPartsSource(
         };
 
         return {
+          contacts: pageContacts(supplier.code, body.body, supplier.contactFields),
           next: [makeListingPage(supplier, 1)],
           nextPlacement: "front",
           state: { active: freshActive },

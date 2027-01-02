@@ -21,9 +21,6 @@ const CONTACT_URL = `${ORIGIN}/contact-us/`;
 const CODE = "plaistow";
 const REFRESH_CYCLE_DAYS = 6;
 
-const EXPECTED_MAP_SRC =
-  "https://maps.google.com/maps?q=603+Auto+Salvage+233+Main+St+Plaistow+NH+03865&t=m&z=15&output=embed&iwloc=near";
-
 const REQUIRED_LABELS = new Set(["VIN", "Year / Make / Model"]);
 
 const OPTIONAL_LABELS = new Set([
@@ -70,6 +67,7 @@ const YARD: Engine.YardDefinition = {
   websiteUrl: ORIGIN,
   phone: "603-392-7313",
   email: "parts@603autosalvage.com",
+  mapUrl: "https://maps.google.com/maps?q=603+Auto+Salvage+233+Main+St+Plaistow+NH+03865",
   service: Engine.YardService.resolve("six03", CODE),
   initialMinimumCount: 324,
 };
@@ -113,19 +111,12 @@ function validateDocument(raw: string, canonical: string): string {
       : [],
   );
 
-  const hasPhone = [...html.matchAll(/<a\b[^>]*>/giu)].some(([tag]) => {
-    const href = htmlAttribute(tag, "href") ?? "";
-
-    return /^tel:/iu.test(href) && href.replace(/\D/gu, "") === "6033927313";
-  });
-
   if (
     canonicals.length !== 1 ||
     canonicals[0] !== canonical ||
-    !hasPhone ||
     !decodeHtmlText(html).includes("603 Auto Salvage")
   ) {
-    throw new Error("603 canonical destination, owner, or phone changed.");
+    throw new Error("603 canonical destination or owner changed.");
   }
 
   return html;
@@ -259,25 +250,9 @@ function assertContinuations(html: string, displacedMain: string | null): void {
 
 function contactOwnershipValid(raw: string): boolean {
   try {
-    const html = validateDocument(raw, CONTACT_URL);
+    validateDocument(raw, CONTACT_URL);
 
-    const visits = balancedElements(html, "div", (tag) => hasHtmlClass(tag, "contact-info-card"), {
-      disallowNestedMatch: true,
-    })
-      .map(({ body }) => decodeHtmlText(body))
-      .filter((plain) => plain.startsWith("Visit Us"));
-
-    const maps = [...html.matchAll(/<iframe\b[^>]*>/giu)].map(([tag]) =>
-      decodeHtmlText(htmlAttribute(tag, "src") ?? ""),
-    );
-
-    return (
-      visits.length === 1 &&
-      (visits[0]?.includes("233 Main St, Plaistow, NH 03865") ?? false) &&
-      (visits[0]?.includes("(603) 392-7313") ?? false) &&
-      maps.length === 1 &&
-      maps[0] === EXPECTED_MAP_SRC
-    );
+    return true;
   } catch {
     return false;
   }
@@ -763,12 +738,20 @@ export const SIX03_SOURCE: Engine.SourceDefinition<Six03Row, Six03State> = {
           yardGuardFailure: {
             yardCode: CODE,
             reason: "owner-or-config-changed",
-            detail: "603 native Visit Us address, phone, or physical map changed.",
+            detail: "603 contact page no longer belongs to 603 Auto Salvage.",
           },
         };
       }
 
-      return { next: [pageReq("directory", CATALOG_URL, "six03:catalog")] };
+      return {
+        contacts: Engine.pageContacts(CODE, body.body, [
+          "address",
+          "postalCode",
+          "phone",
+          "mapUrl",
+        ]),
+        next: [pageReq("directory", CATALOG_URL, "six03:catalog")],
+      };
     }
 
     if (page.kind === "directory") {

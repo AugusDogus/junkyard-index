@@ -105,46 +105,18 @@ function verifySellerProfile(raw: string): void {
       .trim();
 
   const headings = [...main.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/giu)];
-  const phones = [...main.matchAll(/<dt\b[^>]*>Phone<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/giu)];
-
-  const addresses = [...main.matchAll(/<dt\b[^>]*>Address<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/giu)];
-
-  const phoneLinks = [...(phones[0]?.[1] ?? "").matchAll(/(<a\b[^>]*>)([\s\S]*?)<\/a>/giu)];
-
-  const addressLinks = [
-    ...(addresses[0]?.[1] ?? "").matchAll(/(<a\b[^>]*>)([\s\S]*?)<\/a>/giu),
-  ].filter((m) => htmlAttribute(m[1] ?? "", "aria-label")?.startsWith("Open directions to "));
-
-  const mobileAddresses = [
-    ...(addresses[0]?.[1] ?? "").matchAll(/<span\b[^>]*class="text-white"[^>]*>([^<]*)<\/span>/giu),
-  ];
 
   const catalogLinks = [...main.matchAll(/(<a\b[^>]*>)([\s\S]*?)<\/a>/giu)].filter(
     (m) => htmlAttribute(m[1] ?? "", "href") === CATALOG_PATH,
   );
 
-  const phone = plain(phoneLinks[0]?.[2] ?? "").replace(/\D/gu, "");
-  const address = plain(addressLinks[0]?.[2] ?? "");
-
   if (
     mains.length !== 1 ||
     headings.length !== 1 ||
     plain(headings[0]?.[1] ?? "") !== YARD.name ||
-    phones.length !== 1 ||
-    addresses.length !== 1 ||
-    phoneLinks.length !== 1 ||
-    addressLinks.length !== 1 ||
-    mobileAddresses.length !== 1 ||
-    plain(mobileAddresses[0]?.[1] ?? "") !== address ||
-    catalogLinks.length === 0 ||
-    !/<p\b[^>]*>Strafford\s*,\s*MO<\/p>/u.test(main) ||
-    phone !== YARD.phone ||
-    address !== "101 E Monticello ST Strafford MO 65757" ||
-    htmlAttribute(phoneLinks[0]?.[1] ?? "", "href") !== `tel:+1${phone}` ||
-    htmlAttribute(addressLinks[0]?.[1] ?? "", "aria-label") !==
-      `Open directions to ${address} in Google Maps`
+    catalogLinks.length === 0
   ) {
-    throw new Error("BigTruckPage seller physical identity changed or is incomplete.");
+    throw new Error("BigTruckPage seller identity changed or is incomplete.");
   }
 }
 
@@ -398,6 +370,7 @@ export const BIGTRUCKPAGE_SOURCE: Engine.SourceDefinition<BigtruckpageRow, Bigtr
       verifySellerProfile(body.body);
 
       return {
+        contacts: Engine.pageContacts(CODE, body.body, ["address", "postalCode", "phone"]),
         next: [
           {
             key: "bigtruckpage:page:1",

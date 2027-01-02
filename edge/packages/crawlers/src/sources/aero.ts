@@ -34,6 +34,7 @@ const YARD = yardDefinition({
   websiteUrl: INVENTORY_URL,
   phone: "318-227-1010",
   email: null,
+  mapUrl: "https://maps.app.goo.gl/6znwuqWSmu21Fy1YA",
   initialMinimumCount: 43,
 });
 
@@ -218,8 +219,7 @@ export const AERO_SOURCE: Engine.SourceDefinition<AeroRow, AeroState | null> = {
 
       if (
         !plain.includes("Aero Auto Parts LLC is not affiliated with UAPI") ||
-        !plain.includes("standalone location") ||
-        !plain.includes("318-227-1010")
+        !plain.includes("standalone location")
       ) {
         return guardFailure(CODE, "Aero homepage ownership identity changed.");
       }
@@ -247,6 +247,7 @@ export const AERO_SOURCE: Engine.SourceDefinition<AeroRow, AeroState | null> = {
       );
 
       return {
+        contacts: Engine.pageContacts(CODE, html, ["phone"]),
         state: { controls },
         next: [
           htmlPageRequest({
@@ -261,16 +262,13 @@ export const AERO_SOURCE: Engine.SourceDefinition<AeroRow, AeroState | null> = {
 
     if (page.kind === "config-guard") {
       const clean = assertCompleteHtml(html, "Aero directions");
-      const plain = clean.replace(/<[^>]*>/gu, " ").replace(/\s+/gu, " ");
 
-      if (
-        !plain.includes("Aero Auto Salvage is located at 707 Aero Drive, Shreveport LA 71107") ||
-        !html.includes("https://maps.app.goo.gl/6znwuqWSmu21Fy1YA")
-      ) {
-        return guardFailure(CODE, "Aero directions address or business pin changed.");
+      if (!clean.includes("Aero Auto Salvage")) {
+        return guardFailure(CODE, "Aero directions page no longer names the yard.");
       }
 
       return {
+        contacts: Engine.pageContacts(CODE, html, ["address", "postalCode", "mapUrl"]),
         next: [
           htmlPageRequest({
             key: "aero:inventory",

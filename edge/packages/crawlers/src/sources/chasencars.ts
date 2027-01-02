@@ -1,5 +1,5 @@
 import * as Engine from "../engine/public.ts";
-import { documentedOverride } from "../engine/public.ts";
+import { documentedOverride, pageContacts } from "../engine/public.ts";
 import {
   STANDARD_VEHICLES_DATATABLE_INIT,
   acceptYardVehicle,
@@ -89,10 +89,7 @@ function verifyDocument(raw: string, canonicalUrl: string): string | null {
   const links = [...html.matchAll(/<a\b[^>]*>/giu)].map(([tag]) => readTagAttribute(tag, "href"));
 
   if (
-    !["chase n cars", "6471 state highway 66", "tulsa, ok 74131"].every((v) =>
-      visible.includes(v),
-    ) ||
-    !links.includes("tel:9185848483") ||
+    !visible.includes("chase n cars") ||
     !links.includes(CATALOG_URL) ||
     /(?:inventory|vehicle search)\s+(?:is\s+)?(?:disabled|archived|unavailable)/iu.test(visible)
   ) {
@@ -385,7 +382,7 @@ export const CHASENCARS_SOURCE: Engine.SourceDefinition<ChasencarsResolvedRow> =
       const html = verifyDocument(body.body, OWNER_URL);
 
       if (html === null) {
-        return guardFailure(CODE, "Chase N Cars owner contact or scope changed.");
+        return guardFailure(CODE, "Chase N Cars owner or scope changed.");
       }
 
       const visible = cleanText(html);
@@ -398,6 +395,7 @@ export const CHASENCARS_SOURCE: Engine.SourceDefinition<ChasencarsResolvedRow> =
       }
 
       return {
+        contacts: pageContacts(CODE, body.body, ["address", "postalCode", "phone"]),
         next: [
           htmlPageRequest({
             key: "chasencars:yard",
@@ -413,7 +411,7 @@ export const CHASENCARS_SOURCE: Engine.SourceDefinition<ChasencarsResolvedRow> =
       const html = verifyDocument(body.body, YARD_URL);
 
       if (html === null) {
-        return guardFailure(CODE, "Chase N Cars visit-our-yard contact changed.");
+        return guardFailure(CODE, "Chase N Cars visit-our-yard owner changed.");
       }
 
       const visible = cleanText(html);

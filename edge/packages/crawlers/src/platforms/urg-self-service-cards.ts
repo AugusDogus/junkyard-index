@@ -8,6 +8,8 @@ import {
   type RawRowObservation,
   type ReadOutcome,
   type SourceDefinition,
+  pageContacts,
+  type ContactField,
 } from "../engine/public.ts";
 import {
   assertCompleteUrgHtml,
@@ -135,6 +137,8 @@ export interface UrgPaginatedCardsConfig {
     id: string,
     make: string,
   ) => boolean;
+  /** Contact details the first catalog page shows for every yard. */
+  readonly contactFields?: readonly ContactField[] | undefined;
   readonly parseStock: (raw: string) => string | null;
   readonly parsePhoto: (
     rawUrl: string | null,
@@ -1091,7 +1095,16 @@ export function createUrgPaginatedCardsSource(
     }),
     read(page, body, { state }): ReadOutcome<UrgEmittedCardRow, UrgPaginatedCardsState> {
       try {
-        return readValidated(page, body, state);
+        const outcome = readValidated(page, body, state);
+
+        return page.key === `${config.source}:page:1`
+          ? {
+              ...outcome,
+              contacts: config.yards.flatMap((y) =>
+                pageContacts(y.code, PageBody.readText(body), config.contactFields),
+              ),
+            }
+          : outcome;
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause);
 

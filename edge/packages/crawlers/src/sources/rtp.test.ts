@@ -235,6 +235,15 @@ describe("rtp unified-engine source", () => {
       for (const acc of accepted) {
         expect(acc.yard.initialMinimumCount).toBe(MINIMUM_BY_YARD.get(acc.yard.code) ?? -1);
       }
+
+      // The site's address is reported and never replaces ours.
+      expect(accepted[0]?.yard.address).toBe("351 E 7th St.");
+      expect(res.finalOutcome.contactChecks[0]?.changes).toContainEqual({
+        field: "address",
+        ours: "351 E 7th St.",
+        theirs: "100 Yard Rd",
+      });
+      expect(res.finalOutcome.contactChecks.map((c) => c.yard)).not.toContain("298");
     }
 
     const lex = res.vehicles.find((v) => v.vehicle.locationCode === "595")?.vehicle;

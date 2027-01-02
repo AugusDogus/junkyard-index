@@ -34,6 +34,7 @@ export interface YardConfig {
   readonly websiteUrl: string | null;
   readonly phone: string | null;
   readonly email: string | null;
+  readonly mapUrl?: string | undefined;
   readonly initialMinimumCount: number;
 }
 
@@ -52,6 +53,7 @@ export function yardDefinition(config: YardConfig): Engine.YardDefinition {
     websiteUrl: config.websiteUrl,
     phone: config.phone,
     email: config.email,
+    mapUrl: config.mapUrl ?? null,
     service: Engine.YardService.resolve(config.source, config.code),
     initialMinimumCount: config.initialMinimumCount,
   };

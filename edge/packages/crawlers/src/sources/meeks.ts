@@ -1,5 +1,5 @@
 import * as Engine from "../engine/public.ts";
-import { documentedOverride } from "../engine/public.ts";
+import { documentedOverride, pageContacts } from "../engine/public.ts";
 import {
   acceptYardVehicle,
   assertCompleteHtml,
@@ -125,9 +125,7 @@ function parseView(raw: string, view: "full" | "yard"): readonly MeeksRawRecord[
 
   if (
     !plain.includes(view === "full" ? "PIC and PULL Full Inventory" : "PIC and PULL Inventory") ||
-    !plain.includes("Meeks Recycling and Salvage LLC") ||
-    !plain.includes("Martinsville, VA") ||
-    !plain.includes("276-656-1018")
+    !plain.includes("Meeks Recycling and Salvage LLC")
   ) {
     throw new Error(`Meeks ${view} inventory owner or scope changed.`);
   }
@@ -417,8 +415,7 @@ export const MEEKS_SOURCE: Engine.SourceDefinition<MeeksResolvedRow, MeeksState 
       );
 
       if (
-        !/Meeks Pic-N-Pull\s+1205 Virginia Ave Martinsville, VA/u.test(plain) ||
-        !plain.includes("(276) 638-0710") ||
+        !plain.includes("Meeks Pic-N-Pull") ||
         !plain.includes("Use your own tools") ||
         !plain.includes(
           "Independent, Locally-owned, And Operated PIC and PULL Parts yard and SALVAGE YARD",
@@ -431,6 +428,7 @@ export const MEEKS_SOURCE: Engine.SourceDefinition<MeeksResolvedRow, MeeksState 
       }
 
       return {
+        contacts: pageContacts(CODE, body.body, ["address", "phone"]),
         next: [
           htmlPageRequest({
             key: "meeks:full",

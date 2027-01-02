@@ -5,6 +5,7 @@ import {
   Schema,
   VehicleResult,
   YardService,
+  pageContacts,
   type PageRequest,
   type RawRowObservation,
   type RejectedRowObservation,
@@ -132,13 +133,7 @@ function checkIdentityHtml(
 
   const visible = htmlVisibleText(cleaned);
 
-  for (const phrase of [
-    SANDW_YARD.name,
-    SANDW_YARD.address ?? "",
-    "Lithonia, GA 30058",
-    "(770) 482-9500",
-    ...requiredPhrases,
-  ]) {
+  for (const phrase of [SANDW_YARD.name, ...requiredPhrases]) {
     if (!visible.includes(phrase)) {
       return `S&W page ${expectedCanonical} missing expected phrase "${phrase}".`;
     }
@@ -219,7 +214,10 @@ export const SANDW_SOURCE: SourceDefinition<SandwResolvedRow> = {
 
       return err !== null
         ? ownerGuardFailure(CODE, err)
-        : { next: [pageReq("sw:scope", "config-guard", CATALOG_URL, "text/html")] };
+        : {
+            contacts: pageContacts(CODE, body.body, ["address", "postalCode", "phone"]),
+            next: [pageReq("sw:scope", "config-guard", CATALOG_URL, "text/html")],
+          };
     }
 
     if (page.kind === "config-guard") {

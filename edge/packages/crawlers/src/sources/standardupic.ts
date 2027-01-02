@@ -87,10 +87,8 @@ function parseInventoryPage(raw: string): string {
     throw new Error("Standard Auto Wreckers UPIC inventory HTML is incomplete.");
   }
 
-  const text = plainHtmlText(html);
-
-  if (!text.includes("1216 Sewells Rd") || !text.includes("416-286-8686")) {
-    throw new Error("Standard Auto Wreckers Toronto UPIC physical yard ownership changed.");
+  if (!plainHtmlText(html).includes("Standard Auto Wreckers")) {
+    throw new Error("Standard Auto Wreckers Toronto UPIC yard ownership changed.");
   }
 
   const matches = [
@@ -170,7 +168,10 @@ export const STANDARDUPIC_SOURCE: Engine.SourceDefinition<StandardupicRow> = {
     if (page.key === "standardupic:page") {
       const csvUrl = parseInventoryPage(body.body);
 
-      return { next: [csvRequest(csvUrl)] };
+      return {
+        contacts: Engine.pageContacts(CODE, body.body, ["address", "phone"]),
+        next: [csvRequest(csvUrl)],
+      };
     }
 
     const finalParsed = URL.parse(body.finalUrl);

@@ -58,11 +58,9 @@ const YARDS = [
 ] as const;
 
 function parseBranch(label: string): BranchCode | null {
-  if (label === "Heyworth IL, Ph: 309-220-8410") return "heyworth";
+  if (/^Heyworth IL\b/u.test(label)) return "heyworth";
 
-  if (label === "Armington IL, Ph: 309-392-2000") return "armington";
-
-  return null;
+  return /^Armington IL\b/u.test(label) ? "armington" : null;
 }
 
 function ownedUrl(raw: string): URL | null {
@@ -673,6 +671,11 @@ export const CARS4PARTS_SOURCE: SourceDefinition<Cars4PartsDetailRow, Cars4Parts
       }
 
       return {
+        contacts: parsed.rows.map(({ branch, branchLabel }) => ({
+          kind: "values",
+          yardCode: branch,
+          values: { phone: /\bPh:\s*(.+)$/u.exec(branchLabel)?.[1] ?? null },
+        })),
         next,
         state: { makes: ctx.state.makes, totalPages, rowsByUrl },
       };

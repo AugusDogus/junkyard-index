@@ -24,6 +24,8 @@ import {
   type SourceDefinition,
   type YardDefinition,
   type YardGuardFailure,
+  pageContacts,
+  type ContactField,
 } from "../engine/public.ts";
 import {
   decodeUrgRouteLabel,
@@ -46,7 +48,9 @@ import {
 export interface UrgOwnerPageConfig {
   readonly key: string;
   readonly path: string;
-  readonly verify: (raw: string, html: string) => string | null;
+  readonly verify?: ((raw: string, html: string) => string | null) | undefined;
+  /** Yard contact details this page shows, compared with ours and never required. */
+  readonly contactFields?: readonly ContactField[] | undefined;
 }
 
 export interface UrgArrivalsPageConfig {
@@ -108,6 +112,8 @@ export interface UrgMakeModelSourceConfig {
   readonly minimumModelMenuBadgeCoverage?: number | undefined;
   readonly ownerPages?: readonly UrgOwnerPageConfig[] | undefined;
   readonly arrivalsPage?: UrgArrivalsPageConfig | undefined;
+  /** Yard contact details the makes directory shows, when no owner page does. */
+  readonly contactFields?: readonly ContactField[] | undefined;
   readonly documentGuard: Omit<DocumentGuardOptions, "origin" | "requestUrl" | "expectedUrgId">;
   readonly directory: UrgDirectoryConfig;
   readonly cards: UrgCardParseConfig;
@@ -1069,7 +1075,7 @@ export function createUrgMakeModelSource(
           throw new Error(`Unknown owner guard page "${page.key}".`);
         }
 
-        const err = ownerCfg.verify(body.body, html);
+        const err = ownerCfg.verify?.(body.body, html) ?? null;
 
         if (err !== null) {
           return {
@@ -1084,6 +1090,7 @@ export function createUrgMakeModelSource(
         const nextOwner = ownerPages[ownerIdx + 1];
 
         return {
+          contacts: pageContacts(config.yard.code, body.body, ownerCfg.contactFields),
           next:
             nextOwner !== undefined
               ? [ownerRequest(nextOwner, ownerIdx + 1)]
@@ -1135,7 +1142,11 @@ export function createUrgMakeModelSource(
           modelIndex: {},
         };
 
-        return { next: nextPages, state: nextState };
+        return {
+          contacts: pageContacts(config.yard.code, body.body, config.contactFields),
+          next: nextPages,
+          state: nextState,
+        };
       }
 
       if (page.key.startsWith("make:")) {

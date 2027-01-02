@@ -20,7 +20,6 @@ export const LITTLETON_SOURCE = createVinplusTwoListSource({
   baseUrl: ORIGIN,
   operatorId: "littleton_u_pull_it",
   stockPattern: STOCK_RE,
-  verifyNativePhone: false,
   yards: [
     {
       locationId: null,

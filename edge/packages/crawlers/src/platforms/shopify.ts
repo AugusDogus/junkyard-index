@@ -8,6 +8,8 @@ import {
   type SiteConfig,
   type SourceDefinition,
   type YardDefinition,
+  pageContacts,
+  type ContactField,
 } from "../engine/public.ts";
 import {
   defaultShopifyToVehicle,
@@ -182,6 +184,8 @@ export type ShopifySingleCatalogConfig = ShopifySiteSpec & {
   readonly catalogMime: "text/html" | "application/json";
   readonly validation: ShopifyValidationPolicy;
   readonly parseOwner: (raw: string) => ShopifyOwnerCheck;
+  /** Yard contact details the owner page shows. */
+  readonly contactFields?: readonly ContactField[] | undefined;
   readonly parseInventory: (raw: string) => ShopifyInventoryParseResult;
 };
 
@@ -224,7 +228,10 @@ export function createShopifySingleCatalogSource(
         const check = config.parseOwner(raw);
 
         return check.ok
-          ? { next: [catalogReq] }
+          ? {
+              contacts: pageContacts(yard.code, raw, config.contactFields),
+              next: [catalogReq],
+            }
           : {
               yardGuardFailure: {
                 yardCode: yard.code,
@@ -291,6 +298,8 @@ export type ShopifyCatalogDetailConfig = ShopifySiteSpec & {
   readonly catalogUrl: string;
   readonly validation: ShopifyValidationPolicy;
   readonly parseOwner: (raw: string) => ShopifyOwnerCheck;
+  /** Yard contact details the owner page shows. */
+  readonly contactFields?: readonly ContactField[] | undefined;
   readonly parseCatalogPage: (raw: string, url: string) => ShopifyCatalogDirectoryPage;
   readonly parseDetail: (raw: string, card: ShopifyCatalogCard) => ShopifyDonorRow;
 };
@@ -350,7 +359,10 @@ export function createShopifyCatalogDetailSource(
         const check = config.parseOwner(raw);
 
         return check.ok
-          ? { next: [catalogReq(config.catalogUrl, 1)] }
+          ? {
+              contacts: pageContacts(yard.code, raw, config.contactFields),
+              next: [catalogReq(config.catalogUrl, 1)],
+            }
           : {
               yardGuardFailure: {
                 yardCode: yard.code,

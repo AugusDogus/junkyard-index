@@ -1,6 +1,5 @@
 import { YardService, documentedOverride } from "../engine/public.ts";
 import { createUrgMakeModelSource } from "../platforms/urg-make-model.ts";
-import { decodeHtmlText, readHtmlAttribute } from "../platforms/urg-make-model-html.ts";
 
 const ORIGIN = "https://aviationauto.com";
 const MAKES_URL = `${ORIGIN}/used-parts/makes/`;
@@ -24,6 +23,8 @@ export const AVIATION_SOURCE = createUrgMakeModelSource({
     websiteUrl: `${ORIGIN}/`,
     phone: "520-574-1700",
     email: "doug@aviationauto.com",
+    mapUrl:
+      "https://maps.google.com/maps?q=Aviation+Auto+Salvage+Recycle+5231+E+Drexel+Rd,+Tucson,+AZ+85706",
     service: YardService.resolve("aviation", "tucson"),
     initialMinimumCount: 775,
   },
@@ -56,23 +57,7 @@ export const AVIATION_SOURCE = createUrgMakeModelSource({
     {
       key: "contact",
       path: "/contact/",
-      verify: (_raw, html) => {
-        const text = decodeHtmlText(html);
-
-        const hasMap = [...html.matchAll(/<iframe\b[^>]*>/giu)].some(([tag]) => {
-          const url = URL.parse(readHtmlAttribute(tag, "src") ?? "");
-
-          return (
-            url?.origin === "https://maps.google.com" &&
-            url.searchParams.get("q") ===
-              "Aviation Auto Salvage Recycle 5231 E Drexel Rd, Tucson, AZ 85706"
-          );
-        });
-
-        return text.includes("5231 East Drexel Tucson, AZ 85706") && hasMap
-          ? null
-          : "Official Tucson address or Google Maps embed changed.";
-      },
+      contactFields: ["address", "postalCode", "phone", "mapUrl"],
     },
   ],
   arrivalsPage: {
@@ -84,7 +69,6 @@ export const AVIATION_SOURCE = createUrgMakeModelSource({
   },
   documentGuard: {
     requiredTextPatterns: [/Aviation Auto/iu],
-    requiredPhoneDigits: ["5205741700"],
   },
   directory: {
     style: "premium-links",

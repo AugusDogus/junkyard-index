@@ -17,7 +17,7 @@ function makeHome(code: "mead" | "spokane") {
   const invUrl = `https://newautopart.net/includes/pullandsave/${code}/yard_locationslist.php`;
 
   return `<!doctype html><html><body>
-    <p>${addr} ${phone} Completely self-service vehicles to pull parts from new vehicles every week.</p>
+    <p>Pull &amp; Save ${addr} ${phone} Completely self-service vehicles to pull parts from new vehicles every week.</p>
     <a href="${invUrl}">Inventory</a>
   </body></html>`;
 }

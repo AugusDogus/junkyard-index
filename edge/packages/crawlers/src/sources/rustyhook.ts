@@ -107,7 +107,7 @@ function parseDocument(raw: string): string {
   const text = plainHtmlText(clean);
 
   if (
-    !/Rusty Hook Auto Salvage in Pittsburgh 3015 Mt\. Troy Rd\. Pittsburgh, PA 15212/u.test(text) ||
+    !text.includes("Rusty Hook Auto Salvage in Pittsburgh") ||
     !text.includes("Pittsburgh Yard Loose Parts") ||
     /727 Perry Hwy|access denied|request rejected|bot verification|checking your browser/iu.test(
       text,
@@ -397,6 +397,7 @@ export const RUSTYHOOK_SOURCE: Engine.SourceDefinition<RustyhookRow, RustyhookSt
       }
 
       return {
+        contacts: Engine.pageContacts(CODE, body.body, ["address", "postalCode"]),
         next,
         state: { expectedLastPage: parsed.lastPage, titlesByUrl },
       };

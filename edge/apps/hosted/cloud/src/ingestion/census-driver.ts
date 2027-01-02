@@ -38,6 +38,7 @@ import type {
 import { isUnifiedEngineHostCursor } from "./engine-runner.ts";
 import {
   type AutorecyclerOrgGeoRecord,
+  type ChunkContactCheck,
   type ChunkRequest,
   type ChunkResponse,
   IngestionDay,
@@ -186,6 +187,12 @@ export interface YardDropPreservedAlert {
   readonly confirmationDaysRequired: number;
   readonly remainingDaysToConfirm: number;
   readonly reason: string;
+}
+
+export interface YardContactNotice {
+  readonly source: IngestionSource;
+  readonly day: typeof IngestionDay.Type;
+  readonly checks: readonly ChunkContactCheck[];
 }
 
 export * from "../publication/yard-drop-guard.ts";
@@ -588,6 +595,9 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
   readonly yardDropGuardStore?: YardDropGuardStore;
   /** Emitted the first time a yard is preserved by the per-yard drop guard. */
   readonly onYardDropPreserved?: (alert: YardDropPreservedAlert) => Effect.Effect<void>;
+  /** Called once a crawl is complete with each compared yard's contact details,
+   * matching yards included. It never holds back a publish. */
+  readonly onYardContacts?: (notice: YardContactNotice) => Effect.Effect<unknown, unknown>;
   /** Optional retry backoff schedule (ms) and sleep override for R2 part and checkpoint I/O. */
   readonly partIoBackoffMs?: readonly number[];
   readonly sleep?: (delayMs: number) => Effect.Effect<void>;
@@ -3241,6 +3251,22 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
             "rejected",
             `Source ${source} returned complete status without terminal proof.`,
           );
+
+        if (params.onYardContacts !== undefined && chunk.contactChecks !== undefined) {
+          yield* params.onYardContacts({ source, day, checks: chunk.contactChecks }).pipe(
+            Effect.timeout("10 seconds"),
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.interrupt
+                : Effect.logWarning("Could not report changed yard contact details", {
+                    source,
+                    day,
+                    runId,
+                    cause: Cause.pretty(cause).slice(0, 500),
+                  }),
+            ),
+          );
+        }
 
         completed = true;
         break;

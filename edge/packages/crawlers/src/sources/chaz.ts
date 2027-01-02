@@ -1,10 +1,5 @@
 import { YardService, documentedOverride } from "../engine/public.ts";
 import { createUrgMakeModelSource } from "../platforms/urg-make-model.ts";
-import {
-  decodeHtmlText,
-  readHtmlAttribute,
-  readRawAttribute,
-} from "../platforms/urg-make-model-html.ts";
 
 const ORIGIN = "https://www.chazsauto.com";
 const CHAZ_DEFER_SCHEDULE_MS = [300_000, 600_000, 1_200_000, 600_000] as const;
@@ -28,6 +23,7 @@ export const CHAZ_SOURCE = createUrgMakeModelSource({
     websiteUrl: `${ORIGIN}/`,
     phone: "410-876-7815",
     email: null,
+    mapUrl: "39.67478600000002,-77.37132208490155",
     service: YardService.resolve("chaz", "taneytown"),
     initialMinimumCount: 354,
   },
@@ -61,35 +57,12 @@ export const CHAZ_SOURCE = createUrgMakeModelSource({
     {
       key: "contact",
       path: "/contact/",
-      verify: (_raw, html) => {
-        const text = decodeHtmlText(html);
-
-        const hasPhone = [...html.matchAll(/<a\b[^>]*>/giu)].some(
-          ([tag]) => (readRawAttribute(tag, "href") ?? "").replace(/[^\d]/gu, "") === "4108767815",
-        );
-
-        const hasMap = [...html.matchAll(/<iframe\b[^>]*>/giu)].some(([tag]) => {
-          const url = URL.parse(readHtmlAttribute(tag, "src") ?? "");
-
-          return (
-            url?.origin === "https://www.google.com" &&
-            url.pathname === "/maps/embed" &&
-            url.searchParams.get("pb")?.includes("Chaz's Used Auto Parts & Towing Inc") === true
-          );
-        });
-
-        return text.includes("Taneytown, MD 21787") && hasPhone && hasMap
-          ? null
-          : "Official Taneytown address, phone, or named-business map embed changed.";
-      },
+      contactFields: ["address", "postalCode", "phone", "mapUrl"],
     },
   ],
   arrivalsPage: { path: "/recent-arrivals/" },
   documentGuard: {
-    requiredText: ["6035 Taneytown Pike"],
     requiredTextPatterns: [/Chaz's Used Auto Parts/iu],
-    requiredPhoneDigits: ["4108767815", "8882128775"],
-    phoneTelHrefOnly: true,
   },
   directory: {
     style: "classic-menu",

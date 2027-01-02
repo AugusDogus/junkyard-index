@@ -46,17 +46,6 @@ const OwnerSchema = Engine.Schema.Struct({
   "@type": Engine.Schema.Literal("AutoPartsStore"),
   name: Engine.Schema.Literal("City Motors Parts"),
   url: Engine.Schema.Literal("https://citymotorsparts.com/"),
-  telephone: Engine.Schema.Literal("+1-708-395-5602"),
-  address: Engine.Schema.Struct({
-    streetAddress: Engine.Schema.Literal("2150 West St"),
-    addressLocality: Engine.Schema.Literal("River Grove"),
-    addressRegion: Engine.Schema.Literal("IL"),
-    postalCode: Engine.Schema.Literal("60171"),
-  }),
-  geo: Engine.Schema.Struct({
-    latitude: Engine.Schema.Literal("41.9274"),
-    longitude: Engine.Schema.Literal("-87.8398"),
-  }),
 });
 
 const isOwnerLd = Engine.Schema.is(OwnerSchema);
@@ -183,11 +172,8 @@ function verifyDocumentAndOwner(raw: string):
     }
   }
 
-  if (
-    owners !== 1 ||
-    !/City Motors Chicago\s+2150 West St\s+River Grove IL 60171/u.test(text(clean))
-  ) {
-    return { ok: false, detail: "City Motors native physical ownership or address changed." };
+  if (owners !== 1 || !text(clean).includes("City Motors Chicago")) {
+    return { ok: false, detail: "City Motors native physical ownership changed." };
   }
 
   return { ok: true, html: clean };
@@ -634,6 +620,10 @@ export const CITYMOTORS_SOURCE: Engine.SourceDefinition<CitymotorsRow, Citymotor
       }
 
       return {
+        contacts:
+          parsed.page === 1
+            ? Engine.pageContacts(CODE, body.body, ["address", "postalCode", "phone"])
+            : undefined,
         cars,
         next,
         state: {

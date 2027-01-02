@@ -129,20 +129,16 @@ function verifyPickapartvaOwnerAndScope(
 ): boolean {
   const plain = readUrgText(cleanHtml, { strict: false });
 
-  const ownerTextOk =
-    [
-      "Search Our Vehicles",
-      "U-Pull-It Inventory",
-      "Pick-A-Part Recycled Auto Parts",
-      "Vehicles listed in rows 700 - 799",
-      "rows 1-99 are not U-Pick vehicles",
-    ].every((v) => plain.includes(v)) &&
-    YARDS.every((y) =>
-      [y.address, y.city, y.postalCode, y.phone ?? ""].every((v) => plain.includes(v)),
-    );
+  const ownerTextOk = [
+    "Search Our Vehicles",
+    "U-Pull-It Inventory",
+    "Pick-A-Part Recycled Auto Parts",
+    "Vehicles listed in rows 700 - 799",
+    "rows 1-99 are not U-Pick vehicles",
+  ].every((v) => plain.includes(v));
 
   if (!ownerTextOk) {
-    throw new Error("Pick-A-Part VA active donor ownership or physical yard footer changed.");
+    throw new Error("Pick-A-Part VA active donor ownership changed.");
   }
 
   verifyUrgFacilityScope(rawHtml, COMBINED_URG_ID, "all-vars", "Pick-A-Part VA");
@@ -232,6 +228,7 @@ export const PICKAPARTVA_SOURCE = createUrgPaginatedCardsSource({
   searchUrl: (date, id, make) =>
     `${ORIGIN}/inventory/${encodeMakePath(make)}/ANY/?k=1&id=${id}&search=${encodeURIComponent(date)}`,
   verifyOwnerAndScope: verifyPickapartvaOwnerAndScope,
+  contactFields: ["address", "postalCode", "phone"],
   parseStock,
   parsePhoto,
   parseRow,

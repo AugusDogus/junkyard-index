@@ -7,6 +7,7 @@ import {
   YardService,
   documentedOverride,
   inventoryVinWithCheckDigit,
+  pageContacts,
   type IngestionDay as EngineIngestionDay,
   type SourceDefinition,
   type YardDefinition,
@@ -65,7 +66,11 @@ import { createYardPageContexts } from "../migrations/yard-page-context.ts";
 import { seedSourceCensusBaseline } from "../publication/baseline.ts";
 import type { CensusVehicle, CensusYard } from "../publication/contracts.ts";
 import { reconcileYardInventory } from "../publication/reconcile-yard.ts";
-import { runSourceDailyIngestion, type ProgressCheckpointStore } from "./census-driver.ts";
+import {
+  runSourceDailyIngestion,
+  type ProgressCheckpointStore,
+  type YardContactNotice,
+} from "./census-driver.ts";
 import { IngestionDay, UNPLACED_LOCATION, type SourceRunOutcome } from "./contracts.ts";
 import { listSourceDays } from "./day-store.ts";
 import {
@@ -1572,6 +1577,178 @@ describe("Unified engine host wiring PGlite integration", () => {
     expect(failCheck.dayRow?.failedAttempts).toBe(1);
     expect(failCheck.liveCount).toBe(21);
     expect(failCheck.r2Keys.filter((k) => k.startsWith("engine-parts/"))).toEqual([]);
+  });
+
+  test("changed contact details publish the cars with one notice, and another business publishes nothing and sends none", async () => {
+    const yard = makeTestYard("rustyhook", "rustyhook", "Rusty Hook");
+
+    const rows: DemoRow[] = [1, 2, 3].map((i) => ({
+      vin: makeValidVin("1SMALL", i),
+      year: 2016,
+      make: "Ford",
+      model: "Focus",
+      stock: `STK${String(i).padStart(6, "0")}`,
+      color: "Blue",
+      availableDate: DAY,
+    }));
+
+    const definition: SourceDefinition<DemoRow> = {
+      source: "rustyhook",
+      yards: { kind: "static", yards: [yard.def] },
+      site: {
+        baseUrl: "https://rusty.test",
+        platform: "test-contacts",
+        transport: "http",
+        // One page per chunk, so the owner page's finding must survive a resume.
+        limits: {
+          spacingMs: documentedOverride(0, "Test fixture spacing."),
+          maxPagesPerChunk: documentedOverride(1, "Test fixture chunking."),
+        },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "owner",
+            kind: "owner-guard",
+            url: "https://rusty.test/contact",
+            expectedMime: "text/html",
+            yardCode: yard.def.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: (page, body) => {
+        if (page.key === "owner") {
+          const contacts = pageContacts(yard.def.code, body.body, ["postalCode", "phone"]);
+
+          return body.body.includes("Rusty Hook")
+            ? {
+                contacts,
+                next: [
+                  {
+                    key: "list",
+                    kind: "listing",
+                    url: "https://rusty.test/list",
+                    expectedMime: "application/json",
+                    yardCode: yard.def.code,
+                  },
+                ],
+              }
+            : {
+                contacts,
+                yardGuardFailure: {
+                  yardCode: yard.def.code,
+                  reason: "owner-or-config-changed",
+                  detail: "Another business.",
+                },
+              };
+        }
+
+        return {
+          cars: Schema.decodeUnknownSync(DemoRowsJson)(body.body).map((row) => ({
+            yardCode: yard.def.code,
+            identityKey: row.vin,
+            row,
+          })),
+        };
+      },
+      toVehicle: (row) =>
+        VehicleResult.accepted(
+          makeTestVehicle("rustyhook", yard.census, row.vin, 1, { stockNumber: row.stock }),
+        ),
+    };
+
+    const changedHtml = (name: string) =>
+      `<html><body>${name} 100 Main St, Joliet, IL 60499 <a href="tel:815-555-0100">Call</a></body></html>`;
+
+    const botCheck =
+      "<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>";
+
+    const notices: YardContactNotice[] = [];
+
+    const crawl = Effect.fnUntraced(function* (runId: string, ownerHtml: string) {
+      const r2 = createMemoryR2Bucket();
+      const sql = yield* SqlClient.SqlClient;
+      const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+      // Each crawl starts the day again, without waiting out the last one's retry delay.
+      yield* sql`DELETE FROM inventory.ingestion_source_day`;
+
+      return yield* runSourceDailyIngestion({
+        source: "rustyhook",
+        day: DAY,
+        runId,
+        progressStore: createProgressStore(r2.bucket),
+        // It crashes after every notice, which must never hold back the cars.
+        onYardContacts: (notice) =>
+          Effect.sync(() => void notices.push(notice)).pipe(
+            Effect.andThen(Effect.die("storage is down")),
+          ),
+        runner: createUnifiedEngineChunkRunner({
+          registered: registerEngineSource(definition),
+          bucket: r2.bucket,
+          transports: createEngineTransportRegistry({
+            httpAdapter: {
+              kind: "http",
+              name: "rusty-http",
+              send: (req) => {
+                const isOwner = req.url.endsWith("/contact");
+                const body = isOwner ? ownerHtml : JSON.stringify(rows);
+
+                return Effect.succeed({
+                  status: 200,
+                  finalUrl: req.url,
+                  headers: { "content-type": isOwner ? "text/html" : "application/json" },
+                  body,
+                  bytes: Buffer.byteLength(body),
+                });
+              },
+            },
+          }),
+          loadPriorRun: () => loadEnginePriorRunSnapshot("rustyhook").pipe(Effect.provide(dbLayer)),
+          sleep: () => Effect.void,
+        }),
+      });
+    });
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedSourceCensusBaseline({
+          source: "rustyhook",
+          runId: "seed-contacts",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: 3,
+          sha256: "d".repeat(64),
+          yards: [{ code: yard.def.code, accepted: 3 }],
+        });
+
+        expect((yield* crawl("run-bot-check", botCheck)).status).toBe("held");
+        expect((yield* crawl("run-other", changedHtml("Other Salvage"))).status).toBe("held");
+        expect(notices).toEqual([]);
+
+        expect(yield* crawl("run-changed", changedHtml("Rusty Hook"))).toMatchObject({
+          status: "published",
+          accepted: 3,
+        });
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+
+    expect(notices).toEqual([
+      {
+        source: "rustyhook",
+        day: DAY,
+        checks: [
+          {
+            yard: "rustyhook",
+            name: "Rusty Hook",
+            changes: [
+              { field: "postalCode", ours: "60433", theirs: "60499" },
+              { field: "phone", ours: "815-723-3011", theirs: "815-555-0100" },
+            ],
+          },
+        ],
+      },
+    ]);
   });
 
   test("20% publication drop guard (prior >= 50) remains active for engine-validated large-yard drops", async () => {

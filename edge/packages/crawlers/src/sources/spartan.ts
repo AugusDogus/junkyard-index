@@ -1,4 +1,10 @@
-import { PageBody, Schema, type PageRequest, type SourceDefinition } from "../engine/public.ts";
+import {
+  PageBody,
+  Schema,
+  pageContacts,
+  type PageRequest,
+  type SourceDefinition,
+} from "../engine/public.ts";
 import {
   defaultShopifyToVehicle,
   resolveShopifyDonors,
@@ -109,15 +115,8 @@ function parsePartitionPageKey(
 export function parseSpartanOwner(raw: string) {
   const text = shopifyHtmlText(validateShopifyDocument(raw));
 
-  if (
-    !text.includes("Spartan Auto") ||
-    !text.includes("1555 Bishop Rd, Inman, SC 29349") ||
-    !text.includes("529-9400")
-  ) {
-    return {
-      ok: false as const,
-      detail: "Spartan catalog no longer establishes the Inman yard.",
-    };
+  if (!text.includes("Spartan Auto")) {
+    return { ok: false as const, detail: "Spartan catalog no longer names the yard." };
   }
 
   return { ok: true as const };
@@ -225,7 +224,10 @@ export const SPARTAN_SOURCE: SourceDefinition<ShopifyEmittedRow, SpartanPaginati
       const check = parseSpartanOwner(raw);
 
       return check.ok
-        ? { next: [pageReq("auto", 1)] }
+        ? {
+            contacts: pageContacts(SPARTAN_YARD.code, raw, ["address", "postalCode", "phone"]),
+            next: [pageReq("auto", 1)],
+          }
         : {
             yardGuardFailure: {
               yardCode: SPARTAN_YARD.code,

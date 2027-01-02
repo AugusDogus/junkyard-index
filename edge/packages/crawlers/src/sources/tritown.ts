@@ -4,6 +4,7 @@ import {
   documentedOverride,
   inventoryVin,
   normalizeCanonicalMake,
+  pageContacts,
   type PageRequest,
   type SourceDefinition,
 } from "../engine/public.ts";
@@ -125,14 +126,12 @@ function parseContext(raw: string): TritownContext {
   const body = tText(html);
 
   if (
-    !body.includes("865 Milton Grove Rd") ||
-    !body.includes("Mount Joy, PA 17552") ||
-    !body.replace(/\D/gu, "").includes("7174095279") ||
+    !body.includes("Tri Town Auto Salvage") ||
     !body.includes(
       "The list below represents the most up to date inventory at our location in Mount Joy.",
     )
   ) {
-    throw new Error("TriTown physical ownership or current active inventory statement changed.");
+    throw new Error("TriTown ownership or current active inventory statement changed.");
   }
 
   const configMatches = [...raw.matchAll(/\bvar\s+wpcm\s*=\s*(\{[^;\n]*\})\s*;/gu)];
@@ -323,6 +322,7 @@ export const TRITOWN_SOURCE: SourceDefinition<TritownRow, TritownState> = {
       const { nonce, makes } = parseContext(body.body);
 
       return {
+        contacts: pageContacts(YARD.code, body.body, ["address", "postalCode", "phone"]),
         next: [pageRequest(1, nonce)],
         state: { nonce, makes, lastPage: null, seenSlugs: [], seenVins: [] },
       };

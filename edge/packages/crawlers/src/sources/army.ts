@@ -4,6 +4,7 @@ import {
   inventoryVin,
   normalizeCanonicalColor,
   normalizeCanonicalMake,
+  pageContacts,
   type SourceDefinition,
 } from "../engine/public.ts";
 import {
@@ -80,10 +81,7 @@ function verifyScope(clean: string): void {
     !plain.includes(
       "Army's is the largest and most up to date self service parts yard in the area.",
     ) ||
-    !plain.includes("Army's Auto Wrecking") ||
-    !/1510 St\.? John's Rd\.?/u.test(plain) ||
-    !/Lima,? OH 45804/u.test(plain) ||
-    !plain.includes("567.371.1244")
+    !plain.includes("Army's Auto Wrecking")
   ) {
     throw new Error("Army active self-service scope or physical yard identity changed.");
   }
@@ -429,6 +427,7 @@ export const ARMY_SOURCE: SourceDefinition<ArmyRow> = {
     const rows = parseCatalog(body.body);
 
     return {
+      contacts: pageContacts(YARD.code, body.body, ["address", "postalCode", "phone"]),
       cars: rows.map((row) => ({
         yardCode: YARD.code,
         identityKey: row.vin || `donor-${row.id}`,

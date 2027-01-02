@@ -65,12 +65,12 @@ function ownerHtml(code: "1064" | "1065", broken = false): string {
   if (code === "1064") {
     return broken
       ? "<html><body>Moved somewhere else</body></html>"
-      : `<html><body>555 W. 17th Street Ogden, UT 84404 801-612-6446 <a href="${ORIGIN}/ogden-inventory/">Inv</a> <a href="${ORIGIN}/search-inventory_ogden.php">Search</a></body></html>`;
+      : `<html><body>Utah Pic-A-Part 555 W. 17th Street Ogden, UT 84404 801-612-6446 <a href="${ORIGIN}/ogden-inventory/">Inv</a> <a href="${ORIGIN}/search-inventory_ogden.php">Search</a></body></html>`;
   }
 
   return broken
     ? "<html><body>Moved somewhere else</body></html>"
-    : `<html><body>255 S. Geneva Road Orem, UT 84058 801-756-5878 <a href="${ORIGIN}/orem-inventory/">Inv</a> <a href="${ORIGIN}/search-inventory_orem.php">Search</a></body></html>`;
+    : `<html><body>Utah Pic-A-Part 255 S. Geneva Road Orem, UT 84058 801-756-5878 <a href="${ORIGIN}/orem-inventory/">Inv</a> <a href="${ORIGIN}/search-inventory_orem.php">Search</a></body></html>`;
 }
 
 function premiumHtml(code: "1064" | "1065"): string {

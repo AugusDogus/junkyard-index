@@ -130,17 +130,8 @@ function verifyDocument(raw: string): string {
   const html = assertCompleteHtmlDocument(raw, "Coutu");
   const footer = plainHtmlText(regionById(html, "footer"));
 
-  const hasPhone = [...html.matchAll(/<a\b[^>]*>/giu)].some(
-    ([tag]) => htmlAttribute(tag, "href")?.replace(/[^\d]/gu, "") === "8604236004",
-  );
-
-  if (
-    !footer.includes("Truck Country") ||
-    !footer.includes("1535 W Main St") ||
-    !footer.includes("Willimantic, CT 06226") ||
-    !hasPhone
-  ) {
-    throw new Error("Coutu native yard identity, address, or phone changed.");
+  if (!footer.includes("Truck Country")) {
+    throw new Error("Coutu native yard identity changed.");
   }
 
   return html;
@@ -421,6 +412,7 @@ export const COUTU_SOURCE: Engine.SourceDefinition<CoutuRow, CoutuState> = {
       }
 
       return {
+        contacts: Engine.pageContacts(CODE, body.body, ["address", "postalCode", "phone"]),
         next: [
           {
             key: "coutu:makes",

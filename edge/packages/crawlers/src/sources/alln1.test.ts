@@ -34,7 +34,7 @@ function makePage(
   };
 }
 
-const VALID_OWNER = `<html><head><meta name="description" content="All-N-1 self-service junkyard in Kansas City, MO"></head><body>2408 Blue Ridge Blvd, Kansas City, MO 64129 (816) 252-3930</body></html>`;
+const VALID_OWNER = `<html><head><meta name="description" content="All-N-1 self-service junkyard in Kansas City, MO"></head><body>All-N-1 Auto Parts 2408 Blue Ridge Blvd, Kansas City, MO 64129 (816) 252-3930</body></html>`;
 
 const makeSinglePage = (cb: string, rowHtml: string) => {
   const nav = `<nav class="iis-upull-pagination-wrapper"><ul><li class="active"><a href="${ORIGIN}/inventory/ANY/ANY/?k=1&view=table&cb=${cb}">1</a></li></ul></nav>`;

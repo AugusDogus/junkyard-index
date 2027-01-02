@@ -62,6 +62,7 @@ export const SCOTTS_SOURCE = createUrgMakeModelSource({
     {
       key: "root",
       path: "/",
+      contactFields: ["address", "postalCode", "phone"],
       verify: (raw, html) => {
         const text = decodeHtmlText(html);
         const declarations = [...raw.matchAll(/\bvar\s+apsFrontend\s*=\s*(\{[^\n]*\});/gu)];
@@ -94,9 +95,7 @@ export const SCOTTS_SOURCE = createUrgMakeModelSource({
     },
   ],
   documentGuard: {
-    requiredText: ["938 West Willox Lane", "Fort Collins", "80524"],
     requiredTextPatterns: [/Scott['’]s Used Parts/iu],
-    requiredPhoneDigits: ["9704980662"],
   },
   directory: {
     style: "premium-links",

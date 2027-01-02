@@ -28,7 +28,7 @@ export const UWRENCH_SOURCE = createVinplusTwoListSource({
   baseUrl: ORIGIN,
   operatorId: "tri_state_u_wrench_and_save",
   stockPattern: STOCK_RE,
-  verifyNativePhone: true,
+  contactFields: ["phone"],
   yards: [
     {
       locationId: null,

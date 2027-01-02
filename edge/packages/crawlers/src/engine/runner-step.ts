@@ -3,6 +3,7 @@ import { VehicleKey } from "@junkyard-index/inventory/vehicle-key";
 import { VehicleName } from "@junkyard-index/inventory/vehicle-name";
 import { Effect, Result, Schema } from "effect";
 import { inventoryVin } from "../inventory-vin.ts";
+import { compareContacts, recordContactFindings, type ContactFinding } from "./contacts.ts";
 import { EngineLimits, type ResolvedEngineLimits } from "./limits.ts";
 import {
   classifyMirroredPhotoReuse,
@@ -77,6 +78,7 @@ export interface ChunkStepState<TState extends JsonValue | undefined> {
   readonly badRows: BadRowRecord[];
   readonly enrichmentDiscrepancies: RosterEnrichmentDiscrepancy[];
   readonly heldYards: HeldYardRecord[];
+  readonly contactFindings: ContactFinding[];
   readonly duplicateYardIds: Record<string, SyntheticFacts[]>;
   readonly duplicatesByYard: Record<string, number>;
   readonly discoveredYards: YardDefinition[];
@@ -1201,6 +1203,13 @@ export function executeSinglePageStep<TRow, TState extends JsonValue | undefined
 
     const allYards = resolveAllYards(definition, state.discoveredYards);
     const yardByCode = new Map(allYards.map((y) => [y.code, y] as const));
+
+    for (const observation of outcome.contacts ?? []) {
+      const yard = yardByCode.get(observation.yardCode);
+
+      if (yard !== undefined)
+        recordContactFindings(state.contactFindings, compareContacts(observation, yard));
+    }
 
     const guardFailures = [
       ...(outcome.yardGuardFailure !== undefined ? [outcome.yardGuardFailure] : []),

@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import type { ContactField } from "@junkyard-index/crawlers/engine/public";
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 
 export type OpsWebhookInput =
@@ -54,6 +55,25 @@ export type OpsWebhookInput =
           readonly missed: number;
         }>;
         readonly back: readonly string[];
+      };
+    }
+  | {
+      readonly event: "ingestion.yard_contact_changed";
+      readonly key: string;
+      readonly data: {
+        readonly source: string;
+        readonly day: string;
+        /** The whole message, with our values and theirs. */
+        readonly summary: string;
+        readonly yards: ReadonlyArray<{
+          readonly yard: string;
+          readonly name: string;
+          readonly changes: ReadonlyArray<{
+            readonly field: ContactField;
+            readonly ours: string;
+            readonly theirs: string;
+          }>;
+        }>;
       };
     }
   | {

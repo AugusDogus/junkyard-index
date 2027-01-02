@@ -53,7 +53,7 @@ export const PIPES_SOURCE = createVinplusTwoListSource({
   baseUrl: ORIGIN,
   operatorId: "tri_state_iron_metal",
   stockPattern: /^STK\d{6}$/u,
-  verifyNativePhone: true,
+  contactFields: ["phone"],
   yards: [
     {
       locationId: "pipes_shreveport",

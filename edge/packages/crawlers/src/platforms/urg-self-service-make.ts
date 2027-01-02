@@ -6,6 +6,8 @@ import {
   type IngestionSource,
   type RawRowObservation,
   type SourceDefinition,
+  pageContacts,
+  type ContactField,
 } from "../engine/public.ts";
 import {
   URG_NO_RESULTS_NOTICE,
@@ -57,6 +59,7 @@ export interface UrgMultiYardMakeConfig {
     readonly url: string;
     readonly verify: (rawHtml: string, cleanHtml: string) => boolean;
     readonly failureDetail: string;
+    readonly contactFields?: readonly ContactField[] | undefined;
   };
   readonly parsePhoto: (cellHtml: string) => string | null;
   readonly parseStock: (raw: string) => string | null;
@@ -187,6 +190,9 @@ export function createUrgMultiYardMakeSource(
         }
 
         return {
+          contacts: config.yards.flatMap((y) =>
+            pageContacts(y.code, raw, config.ownerGuard.contactFields),
+          ),
           next: config.yards.map((y) =>
             buildUrgPageRequest({
               key: `${config.source}:yard:${y.code}:directory`,

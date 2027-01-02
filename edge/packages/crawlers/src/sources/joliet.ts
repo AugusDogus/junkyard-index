@@ -19,7 +19,7 @@ export const JOLIET_SOURCE = createVinplusTwoListSource({
   baseUrl: ORIGIN,
   operatorId: "joliet_u_pull_it",
   stockPattern: STOCK_RE,
-  verifyNativePhone: true,
+  contactFields: ["phone"],
   yards: [
     {
       locationId: null,

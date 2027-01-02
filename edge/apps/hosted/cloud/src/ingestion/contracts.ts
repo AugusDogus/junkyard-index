@@ -135,6 +135,29 @@ export const YardRead = Schema.Struct({
 
 export type YardRead = typeof YardRead.Type;
 
+/** An accepted yard whose contact details were compared; no changes means they match ours. */
+const ChunkContactCheck = Schema.Struct({
+  yard: Schema.NonEmptyString,
+  name: Schema.NonEmptyString,
+  changes: Schema.Array(
+    Schema.Struct({
+      field: Schema.Literals([
+        "address",
+        "city",
+        "state",
+        "postalCode",
+        "phone",
+        "email",
+        "mapUrl",
+      ]),
+      ours: Schema.String,
+      theirs: Schema.String,
+    }),
+  ),
+});
+
+export type ChunkContactCheck = typeof ChunkContactCheck.Type;
+
 export const ChunkResponse = Schema.Struct({
   source: IngestionSource,
   status: Schema.Literals(["paused", "complete", "failed"]),
@@ -158,6 +181,7 @@ export const ChunkResponse = Schema.Struct({
   yardIssues: Schema.optionalKey(Schema.Array(ChunkYardIssue)),
   yardReads: Schema.optionalKey(Schema.Array(YardRead)),
   keptYards: Schema.optionalKey(Schema.Array(CensusKeptYard)),
+  contactChecks: Schema.optionalKey(Schema.Array(ChunkContactCheck)),
   preservedModels: Schema.optionalKey(Schema.Array(UrgiisPreservedModels)),
   deferral: Schema.optionalKey(ChunkDeferralDiagnostic),
   checkpointState: Schema.optionalKey(Schema.Unknown),

@@ -20,9 +20,6 @@ import {
 const ORIGIN = "https://ifipull.com";
 const INVENTORY_URL = `${ORIGIN}/inventory/`;
 
-const MAP_URL =
-  "https://www.google.com/maps/place/3015+N+15th+E,+Idaho+Falls,+ID+83401/@43.5230819,-112.0083947,17z/data=!3m1!4b1!4m5!3m4!1s0x53545c3122d97643:0xc45fa1630189e98c!8m2!3d43.523078!4d-112.006206";
-
 const CODE = "idaho-falls";
 
 const YARD = yardDefinition({
@@ -40,6 +37,7 @@ const YARD = yardDefinition({
   websiteUrl: INVENTORY_URL,
   phone: "208-524-4461",
   email: "info@ifipull.com",
+  mapUrl: "43.523078,-112.006206",
   initialMinimumCount: 178,
 });
 
@@ -83,18 +81,8 @@ function cleanText(raw: string): string {
 
 function verifyOwnerDocument(raw: string): string | null {
   const html = assertCompleteHtml(raw, "Idaho Falls");
-  const plain = cleanText(html);
-  const links = [...html.matchAll(/<a\b[^>]*>/giu)].map(([tag]) => readTagAttribute(tag, "href"));
 
-  if (
-    !links.includes(MAP_URL) ||
-    !links.includes("tel:2085244461") ||
-    !plain.includes("3015 N 15th E Idaho Falls, ID 83401")
-  ) {
-    return null;
-  }
-
-  return html;
+  return cleanText(html).includes("iPull by Intermountain Auto") ? html : null;
 }
 
 function parseInventoryRows(raw: string, html: string): readonly Omit<IdipullRow, "updated">[] {
@@ -224,7 +212,7 @@ export const IDIPULL_SOURCE: Engine.SourceDefinition<IdipullRow> = {
     const html = verifyOwnerDocument(body.body);
 
     if (html === null) {
-      return guardFailure(CODE, "Idaho Falls physical address, map pin, or phone changed.");
+      return guardFailure(CODE, "Idaho Falls yard is no longer named iPull by Intermountain Auto.");
     }
 
     if (page.kind === "owner-guard") {
@@ -245,6 +233,12 @@ export const IDIPULL_SOURCE: Engine.SourceDefinition<IdipullRow> = {
       }
 
       return {
+        contacts: Engine.pageContacts(CODE, body.body, [
+          "address",
+          "postalCode",
+          "phone",
+          "mapUrl",
+        ]),
         next: [
           htmlPageRequest({
             key: "idipull:inventory",

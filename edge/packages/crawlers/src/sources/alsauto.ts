@@ -4,6 +4,7 @@ import {
   normalizeCanonicalMake,
   VehicleResult,
   YardService,
+  pageContacts,
   type PageRequest,
   type SourceDefinition,
   type YardDefinition,
@@ -315,10 +316,9 @@ export function parseAlsautoListing(html: string, page: number): AlsautoListingP
 
   const owner =
     html.includes(`<link rel="canonical" href="${CATALOG_URL}">`) &&
-    html.includes('href="tel:+14144251890"') &&
-    stripTags(html).includes("10942 S 124th Street Franklin, WI 53132");
+    /\bAl(?:['’]|&#0*39;|&#8217;|&rsquo;|&apos;)s Auto Salvage\b/u.test(html);
 
-  if (owner === false) throw new Error("Al's Franklin yard contact or catalog changed.");
+  if (owner === false) throw new Error("Al's Franklin yard name or catalog changed.");
 
   const total = Number(
     />(\d{1,4}|1,\d{3}) records listed · Newest records first</u
@@ -410,6 +410,10 @@ export const ALSAUTO_SOURCE: SourceDefinition<AlsautoListingCard, AlsautoState> 
       });
 
       return {
+        contacts:
+          state.page === 1
+            ? pageContacts(YARD_CODE, body.body, ["address", "postalCode", "phone"])
+            : undefined,
         cars,
         next: parsed.hasNext ? [listingPageRequest(state.page + 1)] : [],
         state: { page: state.page + 1, total: parsed.total, seenLots },

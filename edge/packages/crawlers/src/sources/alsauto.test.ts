@@ -68,7 +68,7 @@ function listingPageHtml(cards: readonly SyntheticCard[], page: number, hasNext:
 
   return `<html lang="en">
 <link rel="canonical" href="${ALSAUTO_CATALOG_URL}">
-<a href="tel:+14144251890">Call</a><address>10942 S 124th Street<br>Franklin, WI 53132</address>
+<p>Al's Auto Salvage</p><a href="tel:+14144251890">Call</a><address>10942 S 124th Street<br>Franklin, WI 53132</address>
 <p>${total} records listed · Newest records first</p>
 <body>
 <section>
@@ -358,9 +358,8 @@ test("rejects malformed lots, foreign yard evidence, missing cards and broken pa
   }
 
   for (const bad of [
-    opening.replace("Franklin", "Madison"),
+    opening.replace("Al's Auto Salvage", "Madison Auto Salvage"),
     opening.replace("</article>", '<div class="inventory-card-meta">Lot #12345678</div></article>'),
-    opening.replace("14144251890", "14140000000"),
     opening.replace('rel="canonical"', 'rel="external"'),
     opening.replace(`${ALSAUTO_CATALOG_URL}/vehicle/`, "https://example.org/vehicle/"),
     opening.replace("Dec 21, 2026", "Feb 31, 2026"),

@@ -4,6 +4,7 @@ import {
   documentedOverride,
   inventoryVin,
   normalizeCanonicalMake,
+  type ContactObservation,
   type PageRequest,
   type RawRowObservation,
   type SourceDefinition,
@@ -14,6 +15,7 @@ import {
   buildWpYard,
   wpHasClass,
   wpHtmlAttribute,
+  type WpYardConfig,
 } from "../platforms/wp-html.ts";
 import {
   normalizeYardSmartKnownColor,
@@ -27,61 +29,105 @@ const MAX_YARD_RECORDS = 10_000;
 
 type RtpYardCode = "595" | "1189" | "232" | "265" | "298";
 
-const YARD_SPECS: Readonly<
-  Record<
-    RtpYardCode,
-    { readonly home: string; readonly state: string; readonly initialMinimumCount: number }
-  >
-> = {
-  "595": {
-    home: `${ORIGIN}/lexington-ky/rtp-pick-a-part/`,
+const yard = (
+  config: Omit<WpYardConfig, "source" | "email"> & { readonly code: RtpYardCode },
+): YardDefinition => ({
+  ...buildWpYard({ ...config, source: "rtp", email: null }),
+  mapUrl: `${config.lat},${config.lng}`,
+});
+
+/** Fixed here. The site's own details are compared with these and never replace them. */
+const YARDS: Readonly<Record<RtpYardCode, YardDefinition>> = {
+  "595": yard({
+    code: "595",
+    name: "RTP Pick-A-Part - Lexington, KY",
+    operator: "RTP Pick-A-Part",
+    address: "351 E 7th St.",
+    city: "Lexington",
     state: "KY",
+    postalCode: "40508",
+    lat: 38.05179,
+    lng: -84.47859,
+    websiteUrl: `${ORIGIN}/lexington-ky/rtp-pick-a-part/`,
+    phone: "(859) 586-3505",
     initialMinimumCount: 124,
-  },
-  "1189": {
-    home: `${ORIGIN}/maiden-nc/rtp-pick-a-part/`,
+  }),
+  "1189": yard({
+    code: "1189",
+    name: "RTP Pick-A-Part - Maiden, NC",
+    operator: "RTP Pick-A-Part",
+    address: "3978 NC-16",
+    city: "Maiden",
     state: "NC",
+    postalCode: "28650",
+    lat: 35.611256,
+    lng: -81.1192475,
+    websiteUrl: `${ORIGIN}/maiden-nc/rtp-pick-a-part/`,
+    phone: "(828) 673-8433",
     initialMinimumCount: 267,
-  },
-  "232": {
-    home: `${ORIGIN}/hebron-ky/rtp-pick-a-part/`,
+  }),
+  "232": yard({
+    code: "232",
+    name: "RTP Pick-A-Part - Hebron, KY",
+    operator: "RTP Pick-A-Part",
+    address: "2412 Petersburg Rd.",
+    city: "Hebron",
     state: "KY",
+    postalCode: "41048",
+    lat: 39.06823,
+    lng: -84.72011,
+    websiteUrl: `${ORIGIN}/hebron-ky/rtp-pick-a-part/`,
+    phone: "(859) 586-6877",
     initialMinimumCount: 372,
-  },
-  "265": {
-    home: `${ORIGIN}/louisville-ky/rtp-pick-a-part/`,
+  }),
+  "265": yard({
+    code: "265",
+    name: "RTP Pick-A-Part - Louisville, KY",
+    operator: "RTP Pick-A-Part",
+    address: "4700 Strawberry Ln.",
+    city: "Louisville",
     state: "KY",
+    postalCode: "40209",
+    lat: 38.17967,
+    lng: -85.75486,
+    websiteUrl: `${ORIGIN}/louisville-ky/rtp-pick-a-part/`,
+    phone: "(502) 912-8399",
     initialMinimumCount: 89,
-  },
-  "298": {
-    home: `${ORIGIN}/savannah-tn/raceway-pik-a-part/`,
+  }),
+  "298": yard({
+    code: "298",
+    name: "Raceway Pik-A-Part - Savannah, TN",
+    operator: "Raceway Pik-A-Part",
+    address: "410 County Home Rd.",
+    city: "Savannah",
     state: "TN",
+    postalCode: "38372",
+    lat: 35.205261,
+    lng: -88.197906,
+    websiteUrl: `${ORIGIN}/savannah-tn/raceway-pik-a-part/`,
+    phone: "(731) 727-8178",
     initialMinimumCount: 148,
-  },
+  }),
 };
 
 const YARD_CODES: readonly RtpYardCode[] = ["595", "1189", "232", "265", "298"];
 
 const TextField = Schema.NonEmptyString;
 
+/** Optional, so a detail the site drops is reported instead of stopping the yard. */
+const ContactText = Schema.optionalKey(Schema.NullOr(Schema.String));
+
 const LocationSchema = Schema.Struct({
   options: Schema.Struct({ active: Schema.Boolean }),
-  label: Schema.Struct({
-    long_label: TextField,
-    short_label: Schema.optionalKey(Schema.UndefinedOr(Schema.NullOr(Schema.String))),
-  }),
   address: Schema.Struct({
-    street_address: TextField,
-    city: TextField,
+    street_address: ContactText,
+    city: ContactText,
     state: TextField,
-    zip: TextField,
-    latitude: Schema.String.check(Schema.isPattern(/^-?\d+(?:\.\d+)?$/u)),
-    longitude: Schema.String.check(Schema.isPattern(/^-?\d+(?:\.\d+)?$/u)),
+    zip: ContactText,
+    latitude: ContactText,
+    longitude: ContactText,
   }),
-  contact: Schema.Struct({
-    phone: TextField,
-    email: Schema.String,
-  }),
+  contact: Schema.optionalKey(Schema.Struct({ phone: ContactText, email: ContactText })),
   links: Schema.Struct({
     home: TextField,
     inventory: TextField,
@@ -174,13 +220,14 @@ function isRtpYardCode(code: string | undefined): code is RtpYardCode {
 }
 
 interface RtpYardContext {
-  readonly yard: YardDefinition;
+  readonly contact: ContactObservation;
   readonly nonce: string;
 }
 
 function parseYardContext(raw: string, yardCode: RtpYardCode): RtpYardContext {
   assertCompleteWpHtml(raw, `RTP yard ${yardCode} inventory`, { allowTrailingComments: true });
-  const expected = YARD_SPECS[yardCode];
+  const expected = YARDS[yardCode];
+  const home = expected.websiteUrl ?? "";
   const assignments = [...raw.matchAll(/\$rtp\.o\.theme_options\s*=\s*(\{[\s\S]*?\});/gu)];
   const encoded = assignments[0]?.[1];
 
@@ -205,8 +252,8 @@ function parseYardContext(raw: string, yardCode: RtpYardCode): RtpYardContext {
     !loc.options.active ||
     !loc.integrations.yardsmart.use_yardsmart ||
     loc.address.state !== expected.state ||
-    loc.links.home !== expected.home ||
-    loc.links.inventory !== `${expected.home}inventory/`
+    loc.links.home !== home ||
+    loc.links.inventory !== `${home}inventory/`
   ) {
     throw new Error(`RTP yard ${yardCode} is missing, inactive, or changed identity.`);
   }
@@ -233,33 +280,23 @@ function parseYardContext(raw: string, yardCode: RtpYardCode): RtpYardContext {
     throw new Error(`RTP yard ${yardCode} AJAX configuration missing or changed.`);
   }
 
-  const lat = Number(loc.address.latitude);
-  const lng = Number(loc.address.longitude);
+  const { address, contact } = loc;
 
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
-    throw new Error(`RTP yard ${yardCode} coordinates are invalid.`);
-  }
-
-  const shortLabel = loc.label.short_label?.trim() ?? "";
-
-  const yard = buildWpYard({
-    source: "rtp",
-    code: yardCode,
-    name: loc.label.long_label.trim(),
-    operator: shortLabel.length > 0 ? shortLabel : null,
-    address: loc.address.street_address.trim(),
-    city: loc.address.city.trim(),
-    state: loc.address.state.trim(),
-    postalCode: loc.address.zip.trim(),
-    lat,
-    lng,
-    websiteUrl: loc.links.home,
-    phone: loc.contact.phone.trim(),
-    email: loc.contact.email.trim().length > 0 ? loc.contact.email.trim() : null,
-    initialMinimumCount: expected.initialMinimumCount,
-  });
-
-  return { yard, nonce };
+  return {
+    contact: {
+      kind: "values",
+      yardCode,
+      values: {
+        address: address.street_address ?? null,
+        city: address.city ?? null,
+        postalCode: address.zip ?? null,
+        phone: contact?.phone ?? null,
+        email: contact?.email ?? null,
+        mapUrl: `${address.latitude ?? ""},${address.longitude ?? ""}`,
+      },
+    },
+    nonce,
+  };
 }
 
 function ajaxPageRequest(yardCode: RtpYardCode, offset: number, nonce: string): PageRequest {
@@ -306,7 +343,7 @@ function encodeFilterSegment(value: string): string {
 
 export const RTP_SOURCE: SourceDefinition<RtpRow, RtpState> = {
   source: "rtp",
-  yards: { kind: "discovered" },
+  yards: { kind: "static", yards: YARD_CODES.map((code) => YARDS[code]) },
   site: {
     baseUrl: ORIGIN,
     platform: "wp-yardsmart",
@@ -320,7 +357,7 @@ export const RTP_SOURCE: SourceDefinition<RtpRow, RtpState> = {
     pages: YARD_CODES.map((code) => ({
       key: `rtp:${code}:context`,
       kind: "directory",
-      url: `${YARD_SPECS[code].home}inventory/`,
+      url: `${YARDS[code].websiteUrl ?? ""}inventory/`,
       expectedMime: "text/html",
       followRedirects: false,
       yardCode: code,
@@ -335,10 +372,10 @@ export const RTP_SOURCE: SourceDefinition<RtpRow, RtpState> = {
     const yardCode = page.yardCode;
 
     if (page.kind === "directory") {
-      const { yard, nonce } = parseYardContext(body.body, yardCode);
+      const { contact, nonce } = parseYardContext(body.body, yardCode);
 
       return {
-        discoveredYards: [yard],
+        contacts: [contact],
         next: [ajaxPageRequest(yardCode, 0, nonce)],
         state: {
           ...ctx.state,
@@ -536,7 +573,7 @@ export const RTP_SOURCE: SourceDefinition<RtpRow, RtpState> = {
       section: null,
       row: yardRowTrimmed.length > 0 ? yardRowTrimmed : null,
       space: null,
-      detailsUrl: `${YARD_SPECS[row.yardCode].home}inventory/${yearStr}/${encodeFilterSegment(rawMake)}/${encodeFilterSegment(model)}/`,
+      detailsUrl: `${YARDS[row.yardCode].websiteUrl ?? ""}inventory/${yearStr}/${encodeFilterSegment(rawMake)}/${encodeFilterSegment(model)}/`,
       partsUrl: null,
       pricesUrl: null,
       engine: null,

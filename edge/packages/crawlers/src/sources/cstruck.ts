@@ -18,7 +18,8 @@ export const CSTRUCK_SOURCE = createHeavyTruckPartsSource({
       maxStoreCount: 375,
       requireVinCheckDigit: true,
       maxYearMode: "2100",
-      storeClaims: ["C&S Truck Sales", "605-894-4100", "24988 350th Ave", "Pukwana, SD 57370 USA"],
+      storeClaims: ["C&S Truck Sales"],
+      contactFields: ["address", "postalCode", "phone"],
       validateCard(record) {
         if (
           record.description !== "CAB & CHASSIS" &&

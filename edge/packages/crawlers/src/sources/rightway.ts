@@ -4,6 +4,7 @@ import {
   inventoryVin,
   normalizeCanonicalColor,
   normalizeCanonicalMake,
+  pageContacts,
   type PageRequest,
   type SourceDefinition,
 } from "../engine/public.ts";
@@ -91,8 +92,6 @@ function verifyOwnerPage(raw: string): RightwayOwnerInfo {
   if (
     !plain.includes("Rightway Auto Recycling is a you-pull-it yard") ||
     !plain.includes("Vehicle List Inventory changes daily") ||
-    !plain.includes("We are located at 7945 TN 100 W. Decaturville, TN 38329") ||
-    !plain.includes("731-549-3179") ||
     !links.includes(INVENTORY_URL)
   ) {
     throw new Error("Official Rightway active yard identity changed.");
@@ -170,11 +169,7 @@ function parseCatalog(raw: string, pricesUrl: string | null): ParsedCatalog {
   const html = assertCompleteWpHtml(raw, "Rightway catalog");
   const plain = wpText(html, strictOpts);
 
-  if (
-    !plain.includes("check which parts are still available on each vehicle") ||
-    !plain.includes("7945 TN-100 Decaturville, TN 38329") ||
-    !plain.includes("731-549-3179")
-  ) {
+  if (!plain.includes("check which parts are still available on each vehicle")) {
     throw new Error("Rightway inventory no longer confirms verified active yard.");
   }
 
@@ -304,6 +299,7 @@ export const RIGHTWAY_SOURCE: SourceDefinition<RightwayRow, RightwayState> = {
       const { pricesUrl } = verifyOwnerPage(body.body);
 
       return {
+        contacts: pageContacts(YARD.code, body.body, ["address", "postalCode", "phone"]),
         next: [catalogRequest()],
         state: { pricesUrl },
       };

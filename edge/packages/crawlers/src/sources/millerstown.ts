@@ -98,16 +98,9 @@ function elementById(clean: string, id: string): string {
 
 function verifyOwnerPage(raw: string, expectedCanonical: string): string {
   const clean = assertCompleteHtmlDocument(raw, "Millerstown");
-  const name = elementById(clean, "site_title");
-  const address = elementById(clean, "text-4");
-  const contact = elementById(clean, "text-5");
 
-  if (
-    name !== "Millerstown Pic-A-Part Yard" ||
-    address !== "Location: 3148 Lardintown Road Tarentum, PA 15084" ||
-    contact !== "Contact Us: Tel: 724-224-4777 Fax: 724-224-4154"
-  ) {
-    throw new Error("Millerstown operator, address, or phone changed.");
+  if (elementById(clean, "site_title") !== "Millerstown Pic-A-Part Yard") {
+    throw new Error("Millerstown operator changed.");
   }
 
   const canonicals = [...clean.matchAll(/<link\b[^>]*>/giu)].filter(
@@ -793,6 +786,7 @@ export const MILLERSTOWN_SOURCE: Engine.SourceDefinition<MillerstownRow> = {
       }
 
       return {
+        contacts: Engine.pageContacts(CODE, body.body, ["address", "postalCode", "phone"]),
         next: [
           {
             key: "millerstown:inventory",

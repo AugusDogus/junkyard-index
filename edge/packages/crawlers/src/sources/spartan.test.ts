@@ -86,7 +86,8 @@ function makePartitionPages(
 describe("spartan unified-engine source", () => {
   test("validates Inman owner and strict Laravel pagination metadata + partition transitions", () => {
     expect(parseSpartanOwner(OWNER_HTML).ok).toBe(true);
-    expect(parseSpartanOwner(OWNER_HTML.replace("Inman", "Greenville")).ok).toBe(false);
+    expect(parseSpartanOwner(OWNER_HTML.replace("Inman", "Greenville")).ok).toBe(true);
+    expect(parseSpartanOwner(OWNER_HTML.replace("Spartan", "Trojan")).ok).toBe(false);
 
     const autoPages = makePartitionPages("auto", 14, 0);
     const firstPage = autoPages[0];

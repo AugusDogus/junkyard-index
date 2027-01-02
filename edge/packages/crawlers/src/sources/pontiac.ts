@@ -6,6 +6,7 @@ import {
   Schema,
   VehicleResult,
   YardService,
+  type ContactObservation,
   type PageRequest,
   type SourceDefinition,
   type YardDefinition,
@@ -241,7 +242,7 @@ function apiPage(
   };
 }
 
-function verifyContactHtml(html: string): string | null {
+function readContactHtml(html: string): ContactObservation | null {
   if (!/<\/html>\s*$/iu.test(html)) {
     throw new Error("Official Pontiac contact page is truncated.");
   }
@@ -260,8 +261,12 @@ function verifyContactHtml(html: string): string | null {
 
   const store = stores[0];
 
-  if (stores.length !== 1 || store === undefined) {
-    return "Official Pontiac yard contact identity is missing or ambiguous.";
+  if (
+    stores.length !== 1 ||
+    store === undefined ||
+    !store.includes("Vehicle Purchasing &amp; Part Sales")
+  ) {
+    return null;
   }
 
   const props = new Map<string, string>();
@@ -272,18 +277,17 @@ function verifyContactHtml(html: string): string | null {
     if (m[1] !== undefined && m[2] !== undefined) props.set(m[1], m[2].trim());
   }
 
-  if (
-    props.get("streetAddress") !== PONTIAC_YARD.address ||
-    props.get("addressLocality") !== PONTIAC_YARD.city ||
-    props.get("addressRegion") !== PONTIAC_YARD.state ||
-    props.get("postalCode") !== PONTIAC_YARD.postalCode ||
-    !/itemprop="telephone"[^>]*content="\+12486185000"/u.test(store) ||
-    !store.includes("Vehicle Purchasing &amp; Part Sales")
-  ) {
-    return "Official Pontiac yard contact metadata changed.";
-  }
-
-  return null;
+  return {
+    kind: "values",
+    yardCode: CODE,
+    values: {
+      address: props.get("streetAddress") ?? null,
+      city: props.get("addressLocality") ?? null,
+      state: props.get("addressRegion") ?? null,
+      postalCode: props.get("postalCode") ?? null,
+      phone: /itemprop="telephone"[^>]*content="([^"]*)"/u.exec(store)?.[1] ?? null,
+    },
+  };
 }
 
 function assertDistinctBounded<T>(
@@ -344,11 +348,12 @@ export const PONTIAC_SOURCE: SourceDefinition<PontiacCombinedRow, PontiacState> 
     const st = ctx.state;
 
     if (page.key === "p:owner") {
-      const err = verifyContactHtml(body.body);
+      const contact = readContactHtml(body.body);
 
-      return err !== null
-        ? ownerGuardFailure(CODE, err)
+      return contact === null
+        ? ownerGuardFailure(CODE, "Official Pontiac yard contact identity is missing or ambiguous.")
         : {
+            contacts: [contact],
             next: [apiPage("p:controls", "directory", `/api/vehicles/recent/${CODE}`)],
             state: { phase: "controls" },
           };

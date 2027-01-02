@@ -203,13 +203,8 @@ function parseDetail(raw: string, post: SpeedysPost): SpeedysRow {
     (htmlAttribute(`<p${m[1] ?? ""}>`, "class") ?? "").split(/\s+/u).includes("text-seconday"),
   );
 
-  if (
-    headings.length !== 1 ||
-    makes.length !== 1 ||
-    ymm.length !== 2 ||
-    !/5300 Midlothian Turnpike\s+Richmond, VA 23225/u.test(plainHtmlText(header))
-  ) {
-    throw new Error("Speedys primary donor heading or native yard address changed.");
+  if (headings.length !== 1 || makes.length !== 1 || ymm.length !== 2) {
+    throw new Error("Speedys primary donor heading changed.");
   }
 
   const years = [post.year, plainHtmlText(ymm[1]?.[2] ?? "")];
@@ -394,6 +389,7 @@ export const SPEEDYS_SOURCE: Engine.SourceDefinition<SpeedysRow, SpeedysState> =
     const row = parseDetail(body.body, post);
 
     return {
+      contacts: Engine.pageContacts(CODE, body.body, ["address", "postalCode"]),
       cars: [{ yardCode: CODE, identityKey: post.id, row }],
     };
   },

@@ -56,6 +56,7 @@ export const CENTRAL_SOURCE = createUrgMakeModelSource({
     {
       key: "root",
       path: "/",
+      contactFields: ["address", "postalCode", "phone"],
       verify: (_raw, html) => {
         const text = decodeHtmlText(html);
 
@@ -63,14 +64,8 @@ export const CENTRAL_SOURCE = createUrgMakeModelSource({
           ([tag]) => URL.parse(readHtmlAttribute(tag, "href") ?? "", ORIGIN)?.href === MAKES_URL,
         );
 
-        if (
-          !text.includes("245 Davis Road") ||
-          !text.includes("Franklin") ||
-          !text.includes("07416") ||
-          !text.includes("On-Site") ||
-          !hasDirectoryLink
-        ) {
-          return "Official physical address, on-site scope, or /used-parts/ directory link changed.";
+        if (!text.includes("On-Site") || !hasDirectoryLink) {
+          return "Official on-site scope or /used-parts/ directory link changed.";
         }
 
         if (
@@ -86,7 +81,6 @@ export const CENTRAL_SOURCE = createUrgMakeModelSource({
   ],
   documentGuard: {
     requiredTextPatterns: [/Central Auto Liquidators/iu],
-    requiredPhoneDigits: ["9738273696", "9738276457"],
   },
   directory: {
     style: "premium-links",

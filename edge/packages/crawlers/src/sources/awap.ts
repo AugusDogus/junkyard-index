@@ -431,21 +431,18 @@ export const AWAP_SOURCE: Engine.SourceDefinition<AwapRow, AwapState> = {
     if (page.key === "awap:about") {
       const text = strictText(verifyDocument(body.body, ABOUT_URL));
 
-      if (
-        !text.includes("Based in Birmingham, Alabama") ||
-        !text.includes("Birmingham, AL 35211") ||
-        !text.includes("205-538-2538")
-      ) {
+      if (!text.includes("Alabama Wholesale Auto Parts")) {
         return {
           yardGuardFailure: {
             yardCode: CODE,
             reason: "owner-or-config-changed",
-            detail: "AWAP native physical owner city, postal code, or phone changed.",
+            detail: "AWAP native physical owner changed.",
           },
         };
       }
 
       return {
+        contacts: Engine.pageContacts(CODE, body.body, ["city", "postalCode", "phone"]),
         next: [
           {
             key: "awap:page:1",

@@ -10,7 +10,7 @@ const DAY: IngestionDay = "2026-12-29";
 const ORIGIN = "https://rivervalleytruckparts.com";
 
 const FOOTER =
-  '<p>288 W South Tec Drive, Kankakee, IL 60901</p><a href="tel:815-936-0406">815-936-0406</a>';
+  '<p>River Valley Truck Parts</p><p>288 W South Tec Drive, Kankakee, IL 60901</p><a href="tel:815-936-0406">815-936-0406</a>';
 
 function rec(url: string, bodyText: string): RecordedPageEntry {
   return {

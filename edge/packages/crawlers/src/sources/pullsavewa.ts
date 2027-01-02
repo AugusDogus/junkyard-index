@@ -61,7 +61,7 @@ const YARD_SPECS = [
       email: null,
       initialMinimumCount: 344,
     }),
-    addressToken: "11125nmarketstmead99021",
+    contactFields: ["address", "postalCode", "phone"],
     inventoryUrl: "https://newautopart.net/includes/pullandsave/mead/yard_locationslist.php",
   },
   {
@@ -82,7 +82,8 @@ const YARD_SPECS = [
       email: null,
       initialMinimumCount: 344,
     }),
-    addressToken: "10414eknoxspokane99206",
+    // The page shortens this yard's street and city, so those would always differ.
+    contactFields: ["postalCode", "phone"],
     inventoryUrl: "https://newautopart.net/includes/pullandsave/spokane/yard_locationslist.php",
   },
 ] as const;
@@ -488,8 +489,7 @@ export const PULLSAVEWA_SOURCE: Engine.SourceDefinition<PullsavewaRow, Pullsavew
       );
 
       if (
-        !text.includes(spec.addressToken) ||
-        (spec.yard.phone !== null && !text.includes(spec.yard.phone.replaceAll("-", ""))) ||
+        !text.includes("pullsave") ||
         !text.includes("completelyselfservice") ||
         !text.includes("vehiclestopullpartsfrom") ||
         !text.includes("newvehicleseveryweek") ||
@@ -497,11 +497,12 @@ export const PULLSAVEWA_SOURCE: Engine.SourceDefinition<PullsavewaRow, Pullsavew
       ) {
         return guardFailure(
           yardCode,
-          `Pull & Save ${yardCode} physical ownership or inventory link changed.`,
+          `Pull & Save ${yardCode} ownership or inventory link changed.`,
         );
       }
 
       return {
+        contacts: Engine.pageContacts(yardCode, body.body, spec.contactFields),
         next: [
           htmlPageRequest({
             key: `pullsavewa:${yardCode}:first`,

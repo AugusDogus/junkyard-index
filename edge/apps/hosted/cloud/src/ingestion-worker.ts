@@ -73,6 +73,7 @@ import {
   type TerminalSourceFailure,
   type WeberbrothersDetailCacheStore,
   type YardDropGuardStore,
+  type YardContactNotice,
   type YardDropPreservedAlert,
 } from "./ingestion/census-driver.ts";
 import { handleIngestionSmokeRequest } from "./ingestion/smoke-check.ts";
@@ -176,6 +177,7 @@ import { createPassPublishLock } from "./ingestion/publish-lock.ts";
 import { runCronStagingCleanup } from "./ingestion/staging-cleanup.ts";
 import type { RunDiagnostics } from "./ingestion/run-diagnostics.ts";
 import { reportUnreadYards } from "./ingestion/unread-yards.ts";
+import { reportYardContacts } from "./ingestion/yard-contacts.ts";
 import {
   canRetryUrgiisTenantFromDiagnostics,
   mergeUrgiisSingleTenantTerminalCursor,
@@ -962,6 +964,9 @@ const emitYardDropPreservedWebhook = (alert: YardDropPreservedAlert) =>
     },
   });
 
+const emitYardContactsWebhook = (bucket: HandoffBucket) => (notice: YardContactNotice) =>
+  reportYardContacts({ ...notice, bucket, send: sendOpsWebhook });
+
 const emitTerminalSourceFailureWebhook = (failure: TerminalSourceFailure) =>
   emitOpsWebhook({
     event: "ingestion.source_exhausted",
@@ -1521,6 +1526,9 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                       }
                     : undefined),
                   onYardDropPreserved: emitYardDropPreservedWebhook,
+                  ...(engineBucket !== undefined
+                    ? { onYardContacts: emitYardContactsWebhook(engineBucket) }
+                    : undefined),
                 };
 
                 const outcome = yield* runSource(
@@ -2242,6 +2250,7 @@ export default DailyIngestion.make(
                 onDiagnostics: saveDiagnostics,
                 onTerminalCursor: saveTerminalCursor,
                 onYardDropPreserved: emitYardDropPreservedWebhook,
+                onYardContacts: emitYardContactsWebhook(handoffBucket),
                 onAttemptFailure: reportAttemptFailure,
                 onTerminalFailure: emitTerminalSourceFailureWebhook,
               },

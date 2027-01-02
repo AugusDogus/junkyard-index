@@ -56,14 +56,11 @@ export const PRATT_SOURCE = createUrgMakeModelSource({
     {
       key: "home",
       path: "/",
-      verify: (_raw, html) => {
-        const text = decodeHtmlText(html).replaceAll("’", "'");
-        const required = ["Pratt's Auto Salvage", "170 Industrial Dr", "Hoxie", "72433"];
-
-        return required.every((claim) => text.includes(claim))
+      contactFields: ["address", "postalCode"],
+      verify: (_raw, html) =>
+        decodeHtmlText(html).replaceAll("’", "'").includes("Pratt's Auto Salvage")
           ? null
-          : "Official Hoxie yard identity or address changed on homepage.";
-      },
+          : "Official Hoxie yard identity changed on homepage.",
     },
   ],
   arrivalsPage: {

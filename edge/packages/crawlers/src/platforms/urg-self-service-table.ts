@@ -11,6 +11,8 @@ import {
   type RejectedRowObservation,
   type SourceDefinition,
   type UserAgentProfile,
+  pageContacts,
+  type ContactField,
 } from "../engine/public.ts";
 import {
   assertCompleteUrgHtml,
@@ -99,6 +101,7 @@ export interface UrgPaginatedTableConfig {
         readonly url: string;
         readonly verify: (rawHtml: string, cleanHtml: string) => boolean;
         readonly failureDetail: string;
+        readonly contactFields?: readonly ContactField[] | undefined;
       }
     | undefined;
   readonly cacheBust?: boolean | undefined;
@@ -387,7 +390,11 @@ export function createUrgPaginatedTableSource(
           return { state };
         }
 
-        return { next: [makePageReq(1)], state };
+        return {
+          contacts: pageContacts(yard.code, raw, config.ownerGuard.contactFields),
+          next: [makePageReq(1)],
+          state,
+        };
       }
 
       const nonce = config.cacheBust === true ? verifyCacheBustResponse(body, label) : null;

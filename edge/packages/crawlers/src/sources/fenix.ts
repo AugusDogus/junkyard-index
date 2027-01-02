@@ -25,13 +25,6 @@ const LOCATION_COOKIE: Readonly<Record<FenixYardCode, string>> = {
   moultrie: "4",
 };
 
-const NATIVE_PINS: Readonly<Record<FenixYardCode, string>> = {
-  elmira: "ll=42.15589,-76.86269",
-  binghamton: "ll=42.108492,-75.820253",
-  "east-syracuse": "!3d43.094055!4d-76.037907",
-  moultrie: "ll=31.18786,-83.735001",
-};
-
 const YARDS_BY_CODE: Readonly<Record<FenixYardCode, Engine.YardDefinition>> = {
   elmira: {
     code: "elmira",
@@ -47,6 +40,7 @@ const YARDS_BY_CODE: Readonly<Record<FenixYardCode, Engine.YardDefinition>> = {
     websiteUrl: `${ORIGIN}/elmira-ny?setLocation=elmira-ny`,
     phone: "+16077393851",
     email: "info@fenixupull.com",
+    mapUrl: "42.15589,-76.86269",
     service: Engine.YardService.resolve("fenix", "elmira"),
     initialMinimumCount: 1,
   },
@@ -64,6 +58,7 @@ const YARDS_BY_CODE: Readonly<Record<FenixYardCode, Engine.YardDefinition>> = {
     websiteUrl: `${ORIGIN}/binghamton-ny?setLocation=binghamton-ny`,
     phone: "+16077751900",
     email: "info@fenixupull.com",
+    mapUrl: "42.108492,-75.820253",
     service: Engine.YardService.resolve("fenix", "binghamton"),
     initialMinimumCount: 1,
   },
@@ -81,6 +76,7 @@ const YARDS_BY_CODE: Readonly<Record<FenixYardCode, Engine.YardDefinition>> = {
     websiteUrl: `${ORIGIN}/east-syracuse-ny?setLocation=east-syracuse-ny`,
     phone: "+13156567533",
     email: "info@fenixupull.com",
+    mapUrl: "43.094055,-76.037907",
     service: Engine.YardService.resolve("fenix", "east-syracuse"),
     initialMinimumCount: 1,
   },
@@ -98,6 +94,7 @@ const YARDS_BY_CODE: Readonly<Record<FenixYardCode, Engine.YardDefinition>> = {
     websiteUrl: `${ORIGIN}/moultrie-ga?setLocation=moultrie-ga`,
     phone: "+12299851052",
     email: "info@fenixupull.com",
+    mapUrl: "31.18786,-83.735001",
     service: Engine.YardService.resolve("fenix", "moultrie"),
     initialMinimumCount: 1,
   },
@@ -221,29 +218,46 @@ function parsePublishedPageLink(raw: string, order: FenixOrder, sortCol: FenixSo
   return Number(pg);
 }
 
-function validateYardCards(cards: readonly string[]): void {
-  for (const code of YARD_CODES) {
+function textOfClass(card: string, name: string): string | null {
+  const raw = new RegExp(`<div\\b[^>]*class="${name}"[^>]*>([^<]*)</div>`, "iu").exec(card)?.[1];
+
+  return raw === undefined ? null : plainHtmlText(raw);
+}
+
+const provenanceError = (code: FenixYardCode) =>
+  new Error(`Fenix yard identity or page link changed for ${code}.`);
+
+function readYardCards(cards: readonly string[]): readonly Engine.ContactObservation[] {
+  return YARD_CODES.map((code) => {
     const yard = YARDS_BY_CODE[code];
-    const matched = cards.filter((c) => c.includes(`>${yard.city}</div>`));
-    const value = matched[0];
-    const phone = value?.match(/href="tel:([^"]+)"/iu)?.[1]?.replace(/\D/gu, "");
-    const pathSuffix = (yard.websiteUrl ?? "").slice(ORIGIN.length);
+    const matched = cards.filter((c) => textOfClass(c, "fnx-ls-location-name") === yard.city);
+    const card = matched[0];
 
     if (
       matched.length !== 1 ||
-      value === undefined ||
-      !value.includes(`>${yard.address ?? ""}</div>`) ||
-      !value.includes(`>${yard.city}, ${yard.state} ${yard.postalCode ?? ""}</div>`) ||
-      !value.includes(NATIVE_PINS[code]) ||
-      phone !== (yard.phone ?? "").slice(2) ||
-      !value.includes(pathSuffix)
+      card === undefined ||
+      !card.includes((yard.websiteUrl ?? "").slice(ORIGIN.length))
     ) {
-      throw new Error(`Fenix physical contact or coordinate provenance changed for ${yard.code}.`);
+      throw provenanceError(code);
     }
-  }
+
+    const href = (pattern: RegExp) => decodeHtmlEntities(pattern.exec(card)?.[1] ?? "");
+
+    return {
+      kind: "values",
+      yardCode: code,
+      values: {
+        address: textOfClass(card, "fnx-ls-location-address"),
+        postalCode: textOfClass(card, "fnx-ls-location-address2")?.split(" ").at(-1) ?? null,
+        phone: href(/href="tel:([^"]+)"/iu),
+        email: href(/href="mailto:([^"]+)"/iu),
+        mapUrl: href(/href="(https:\/\/www\.google\.com\/maps[^"]+)"/iu),
+      },
+    };
+  });
 }
 
-function validateYardFooter(html: string, code: FenixYardCode): void {
+function readYardFooter(html: string, code: FenixYardCode): readonly Engine.ContactObservation[] {
   const yard = YARDS_BY_CODE[code];
 
   const footers = [...html.matchAll(/<footer\b([^>]*)>([\s\S]*?)<\/footer\s*>/giu)].filter((m) =>
@@ -252,42 +266,50 @@ function validateYardFooter(html: string, code: FenixYardCode): void {
 
   const footer = footers[0]?.[2];
 
-  if (footers.length !== 1 || footer === undefined) {
-    throw new Error(`Fenix physical contact or coordinate provenance changed for ${yard.code}.`);
-  }
+  if (footers.length !== 1 || footer === undefined) throw provenanceError(code);
 
   const anchors = [...footer.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/giu)].map((m) => {
     const hrefRaw = htmlAttribute(`<a${m[1] ?? ""}>`, "href");
 
     return {
-      href: hrefRaw === null ? "" : decodeHtmlEntities(hrefRaw, { strict: true }),
-      text: plainHtmlText(m[2] ?? "", { strict: true }),
+      href: hrefRaw === null ? "" : decodeHtmlEntities(hrefRaw),
+      body: m[2] ?? "",
     };
   });
 
-  const expectedAddressText = `${yard.address ?? ""} ${yard.city}, ${yard.state} ${yard.postalCode ?? ""}`;
-  const expectedPhoneDigits = (yard.phone ?? "").slice(2);
-  const expectedEmailHref = `mailto:${yard.email ?? ""}`;
-  const expectedYardPrefix = `/${code}-${yard.state.toLowerCase()}/`;
-
-  const hasAddressAndPin = anchors.some(
-    (a) => a.href.includes(NATIVE_PINS[code]) && a.text === expectedAddressText,
-  );
-
-  const phones = anchors.flatMap((a) =>
-    a.href.toLowerCase().startsWith("tel:") ? [a.href.slice(4).replace(/\D/gu, "")] : [],
-  );
-
-  const hasPhone = phones.length > 0 && phones.every((digits) => digits === expectedPhoneDigits);
-  const hasEmail = anchors.some((a) => a.href.toLowerCase() === expectedEmailHref.toLowerCase());
-  const hasYardLink = anchors.some((a) => a.href.startsWith(expectedYardPrefix));
-
-  if (!hasAddressAndPin || !hasPhone || !hasEmail || !hasYardLink) {
-    throw new Error(`Fenix physical contact or coordinate provenance changed for ${yard.code}.`);
+  // The footer names its yard only through this link, so it must be our yard's.
+  if (!anchors.some((a) => a.href.startsWith(`/${code}-${yard.state.toLowerCase()}/`))) {
+    throw provenanceError(code);
   }
+
+  const linked = (prefix: string) =>
+    anchors.find((a) => a.href.toLowerCase().startsWith(prefix)) ?? null;
+
+  const map = linked("https://www.google.com/maps");
+
+  const [address = "", cityLine = ""] = (map?.body ?? "")
+    .split(/<br\s*\/?>/iu)
+    .map((line) => plainHtmlText(line));
+
+  return [
+    {
+      kind: "values",
+      yardCode: code,
+      values: {
+        address,
+        postalCode: cityLine.split(" ").at(-1) ?? null,
+        phone: linked("tel:")?.href.slice(4) ?? null,
+        email: linked("mailto:")?.href.slice(7) ?? null,
+        mapUrl: map?.href ?? null,
+      },
+    },
+  ];
 }
 
-function validateYardProvenance(html: string, activeYard: FenixYardCode): void {
+function readYardProvenance(
+  html: string,
+  activeYard: FenixYardCode,
+): readonly Engine.ContactObservation[] {
   const cards = html.split(/<div\b[^>]*class="fnx-ls-location-card"[^>]*>/iu).slice(1);
 
   const hasSplashSelector =
@@ -301,11 +323,7 @@ function validateYardProvenance(html: string, activeYard: FenixYardCode): void {
   // the splash overlay on subsequent requests in the same chunk. Validate all
   // four splash cards whenever the overlay is rendered, and validate the active
   // yard's persistent <footer class="fnx-footer"> when `fnx_splash=1` omits it.
-  if (hasSplashSelector) {
-    validateYardCards(cards);
-  } else {
-    validateYardFooter(html, activeYard);
-  }
+  return hasSplashSelector ? readYardCards(cards) : readYardFooter(html, activeYard);
 }
 
 function extractTableSections(tableHtml: string) {
@@ -333,7 +351,7 @@ function parseFenixPage(
   fetchedAt: number,
 ) {
   const html = assertCompleteHtmlDocument(raw, `Fenix ${yard} ${sortCol} ${order} page ${page}`);
-  validateYardProvenance(html, yard);
+  const contacts = readYardProvenance(html, yard);
 
   const yardDef = YARDS_BY_CODE[yard];
 
@@ -499,7 +517,7 @@ function parseFenixPage(
     throw new Error("Fenix page capacity or terminal boundary changed.");
   }
 
-  return { records, lastPage };
+  return { records, lastPage, contacts };
 }
 
 function parseFenixDate(raw: string, nowMs: number): string | null {
@@ -581,8 +599,11 @@ export const FENIX_SOURCE: Engine.SourceDefinition<FenixRow, FenixState> = {
     const descTotal =
       sortCol === "date_placed" && order === "DESC" ? passRowTotal : yardState.descTotal;
 
-    const emptySignal: Engine.EmptyPageSignal | undefined =
-      cars.length === 0 ? { kind: "confirmed-empty" } : undefined;
+    const observed: Engine.ReadOutcome<FenixRow, FenixState> = {
+      contacts: parsed.contacts,
+      cars,
+      empty: cars.length === 0 ? { kind: "confirmed-empty" } : undefined,
+    };
 
     const withYardState = (nextYardState: FenixYardState): FenixState => ({
       byYard: { ...state.byYard, [yard]: nextYardState },
@@ -590,8 +611,7 @@ export const FENIX_SOURCE: Engine.SourceDefinition<FenixRow, FenixState> = {
 
     if (pageNum < parsed.lastPage) {
       return {
-        cars,
-        empty: emptySignal,
+        ...observed,
         next: [fenixPageReq(yard, sortCol, order, pageNum + 1)],
         nextPlacement: "front",
         state: withYardState({
@@ -606,8 +626,7 @@ export const FENIX_SOURCE: Engine.SourceDefinition<FenixRow, FenixState> = {
     // Completed a full sort pass for this yard.
     if (sortCol === "date_placed" && order === "DESC") {
       return {
-        cars,
-        empty: emptySignal,
+        ...observed,
         next: [fenixPageReq(yard, "date_placed", "ASC", 1)],
         nextPlacement: "front",
         state: withYardState({
@@ -628,8 +647,7 @@ export const FENIX_SOURCE: Engine.SourceDefinition<FenixRow, FenixState> = {
     // Native model-sort fallback when date_placed tie boundaries leave any car unseen.
     if (sortCol === "date_placed" && order === "ASC" && seenIds.length < descTotal) {
       return {
-        cars,
-        empty: emptySignal,
+        ...observed,
         next: [fenixPageReq(yard, "model", "ASC", 1)],
         nextPlacement: "front",
         state: withYardState({
@@ -643,8 +661,7 @@ export const FENIX_SOURCE: Engine.SourceDefinition<FenixRow, FenixState> = {
 
     if (sortCol === "model" && order === "ASC" && seenIds.length < descTotal) {
       return {
-        cars,
-        empty: emptySignal,
+        ...observed,
         next: [fenixPageReq(yard, "model", "DESC", 1)],
         nextPlacement: "front",
         state: withYardState({
@@ -665,8 +682,7 @@ export const FENIX_SOURCE: Engine.SourceDefinition<FenixRow, FenixState> = {
     // Clear seenIds for the finished yard so cursor state stays compact while
     // remaining independently queued yards proceed in order.
     return {
-      cars,
-      empty: emptySignal,
+      ...observed,
       claimedTotal: { scope: "yard", count: descTotal },
       state: withYardState(emptyYardState()),
     };
