@@ -29,7 +29,7 @@ export const checkoutReturnTo = (
 ) => params.get("returnTo") ?? cookies[returnCookie];
 
 export function resolveBillingReturnLocation(
-  paid: boolean | null,
+  paid: boolean | "prepaid-refused" | null,
   rawReturnTo: string | null | undefined,
 ): string {
   const validatedReturn = AuthPage.safeCheckoutReturn(rawReturnTo);
@@ -39,6 +39,12 @@ export function resolveBillingReturnLocation(
     : returnPath;
 
   if (paid === null) return AuthPage.href("sign-in", returnCallback);
+
+  if (paid === "prepaid-refused")
+    return (
+      AuthPage.subscribeHref({ tier: "full", interval: "monthly", returnTo: validatedReturn }) +
+      "&declined=prepaid"
+    );
 
   return paid ? AuthPage.postCheckoutDestination(validatedReturn) : "/settings/searches";
 }

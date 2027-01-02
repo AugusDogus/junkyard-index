@@ -40,6 +40,16 @@ const prices = {
 let stripe = { status: "active", price: prices.fullMonthly };
 
 const transport: StripeBilling["transport"] = async (url) => {
+  if (url.pathname === "/v1/subscriptions/sub_1")
+    return Response.json({
+      status: stripe.status,
+      metadata: {},
+      default_payment_method: "pm_1",
+    });
+
+  if (url.pathname === "/v1/payment_methods/pm_1")
+    return Response.json({ card: { funding: "credit" } });
+
   expect(url.pathname).toBe("/v1/subscriptions");
 
   return Response.json({

@@ -282,6 +282,8 @@ test("stripe Connect API helpers construct valid Express, Checkout, Transfer, Re
 
   expect(checkoutFields.get("allowed_payment_method_types[0]")).toBe("card");
   expect(checkoutFields.has("allowed_payment_method_types[1]")).toBe(false);
+  // Blocking prepaid cards is for subscriptions only.
+  expect([...checkoutFields.keys()].some((name) => name.includes("restrictions"))).toBe(false);
   // Link adds its own bank and pay-later options to a card-only page.
   expect(checkoutFields.get("wallet_options[link][display]")).toBe("never");
   expect(calls.find((c) => c.path === "checkout/sessions")?.body).toContain(

@@ -21,6 +21,9 @@ import {
 const checkoutFailure =
   "Could not start checkout. Refresh to check your plan. If you opened another plan, finish that checkout or wait up to an hour for it to expire.";
 
+const prepaidDeclined =
+  "Prepaid cards do not work for subscriptions. You were not charged. Use a debit or credit card.";
+
 const decode = Schema.decodeUnknownResult(Overview);
 
 interface SubscribeBillingState {
@@ -81,6 +84,8 @@ export const Route = createFileRoute("/subscribe")({
     const from = input.from === "lite" ? ("lite" as const) : undefined;
     const interval = input.interval === "annual" ? ("annual" as const) : ("monthly" as const);
 
+    const declined = input.declined === "prepaid" ? ("prepaid" as const) : undefined;
+
     const returnTo = Schema.is(Schema.String)(input.returnTo)
       ? AuthPage.safeCheckoutReturn(input.returnTo)
       : null;
@@ -90,6 +95,7 @@ export const Route = createFileRoute("/subscribe")({
       interval,
       ...(plan ? { plan } : undefined),
       ...(from ? { from } : undefined),
+      ...(declined ? { declined } : undefined),
       ...(returnTo ? { returnTo } : undefined),
     };
   },
@@ -122,7 +128,14 @@ export const Route = createFileRoute("/subscribe")({
 });
 
 function Subscribe() {
-  const { tier: rawTier, plan: rawPlan, interval, from, returnTo: urlReturnTo } = Route.useSearch();
+  const {
+    tier: rawTier,
+    plan: rawPlan,
+    interval,
+    from,
+    declined,
+    returnTo: urlReturnTo,
+  } = Route.useSearch();
 
   const tier = "full" as const;
   const legacyLite = rawTier === "lite" || rawPlan === "lite" || from === "lite";
@@ -191,7 +204,9 @@ function Subscribe() {
     AuthPage.site,
   );
 
-  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [checkoutError, setCheckoutError] = useState<string | null>(
+    declined === "prepaid" ? prepaidDeclined : null,
+  );
 
   async function startCheckout() {
     if (!accepted) {

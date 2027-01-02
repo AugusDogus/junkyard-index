@@ -64,6 +64,8 @@ const subscription = (status: string, price = "price_F1") => ({
   id: "sub_1",
   status,
   customer: "cus_1",
+  created: 1790000000,
+  metadata: {},
   cancel_at_period_end: true,
   items: { has_more: false, data: [{ price: { id: price }, current_period_end: 2100000000 }] },
 });
