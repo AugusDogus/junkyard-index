@@ -718,7 +718,7 @@ test("/subscribe explains a refused prepaid card and still offers the trial", as
   };
 
   const declined = await render("&declined=prepaid");
-  expect(declined).toContain(message);
+  expect(declined).toMatch(new RegExp('<p role="alert"[^>]*>' + RegExp.escape(message)));
   expect(declined).toContain("Start 7\u2011day free trial");
   expect(await render("")).not.toContain(message);
   expect(await render("&declined=other")).not.toContain(message);
