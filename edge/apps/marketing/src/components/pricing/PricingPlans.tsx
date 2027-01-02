@@ -21,7 +21,7 @@ import { configurePricingAnalytics } from "./pricing-telemetry.ts";
 import { IntentDrafts } from "../../drafts/intent-drafts.ts";
 import { recordBuyerEvent } from "../../telemetry/record-buyer-event.ts";
 import { Badge } from "../ui/badge.tsx";
-import { Button, buttonVariants } from "../ui/button.tsx";
+import { buttonVariants } from "../ui/button.tsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../ui/card.tsx";
 import { Separator } from "../ui/separator.tsx";
 import { Tabs, TabsList, TabsTrigger } from "../ui/tabs.tsx";
@@ -32,21 +32,23 @@ const viewerUrl = "/api/dashboard/viewer?kind=pricing";
 const billingUrl = "/api/dashboard/billing-overview";
 const decodeInitialViewer = Schema.decodeUnknownOption(Schema.fromJsonString(Viewer));
 
+const guest: PricingViewer = { kind: "guest" };
+
 interface InitialPricingViewer {
   readonly viewer: PricingViewer;
   readonly fromEdge: boolean;
 }
 
 function readInitialPricingViewer(): InitialPricingViewer {
-  if (!("document" in globalThis)) return { viewer: { kind: "guest" }, fromEdge: false };
+  if (!("document" in globalThis)) return { viewer: guest, fromEdge: false };
   const raw = document.getElementById("jyi-pricing-viewer")?.textContent;
 
-  if (!raw) return { viewer: { kind: "guest" }, fromEdge: false };
+  if (!raw) return { viewer: guest, fromEdge: false };
   const parsed = decodeInitialViewer(raw);
 
   return Option.isSome(parsed)
     ? { viewer: parsed.value, fromEdge: true }
-    : { viewer: { kind: "guest" }, fromEdge: false };
+    : { viewer: guest, fromEdge: false };
 }
 
 interface BillingOverviewResult {
@@ -208,6 +210,7 @@ function PlanCard({
   tier,
   interval,
   viewer,
+  buttonViewer,
   eligibility,
   sourcePage,
   returnTo,
@@ -215,6 +218,7 @@ function PlanCard({
   tier: Tier;
   interval: Interval;
   viewer: PricingViewer;
+  buttonViewer: PricingViewer;
   eligibility: TrialEligibility;
   sourcePage: SourcePage;
   returnTo: string | null;
@@ -223,7 +227,7 @@ function PlanCard({
   const plan = plans[tier];
   const amount = price(tier, interval);
   const savings = interval === "annual" ? annualSavingsPercent(tier) : 0;
-  const rawAction = planAction(viewer, tier, interval);
+  const rawAction = planAction(buttonViewer, tier, interval);
   const features = FullTrial.featuresFor(tier, eligibility);
   const showTrialBadge = featured && FullTrial.pricingCardOffersTrial(viewer, eligibility);
   const ctaSubline = featured ? FullTrial.pricingCardSubline(viewer, eligibility) : null;
@@ -278,16 +282,17 @@ function PlanCard({
               {action.label}
             </a>
           ) : (
-            <Button
+            <button
               type="button"
-              variant={featured ? "default" : "outline"}
-              size="lg"
-              className="w-full"
+              className={cn(
+                buttonVariants({ variant: featured ? "default" : "outline", size: "lg" }),
+                "w-full",
+              )}
               data-pricing-tier={tier}
               disabled
             >
               {action.label}
-            </Button>
+            </button>
           )}
           {ctaSubline && (
             <p className="text-muted-foreground text-center text-xs text-pretty">{ctaSubline}</p>
@@ -318,7 +323,11 @@ export default function PricingPlans({
 }) {
   const [interval, setInterval] = useState<Interval>("annual");
   const initialRef = useRef(readInitialPricingViewer());
-  const [viewer, setViewer] = useState<PricingViewer>(() => initialRef.current.viewer);
+  // The first render has to match the page's HTML: the shared guest page, where
+  // the Worker patched only the plan buttons for this visitor (edge-viewer.ts).
+  const [mountedViewer, setViewer] = useState<PricingViewer | null>(null);
+  const viewer = mountedViewer ?? guest;
+  const buttonViewer = mountedViewer ?? initialRef.current.viewer;
   const [returnTo, setReturnTo] = useState<string | null>(null);
   const [fromFilters, setFromFilters] = useState(false);
 
@@ -359,6 +368,8 @@ export default function PricingPlans({
   }, [sourcePage]);
 
   useEffect(() => {
+    setViewer(initialRef.current.viewer);
+
     if (initialRef.current.fromEdge && initialRef.current.viewer.kind === "account") return;
 
     const controller = new AbortController();
@@ -379,19 +390,19 @@ export default function PricingPlans({
 
   // The home page records this event itself (landing/pricing-viewed.ts).
   useEffect(() => {
-    if (sourcePage === "home" || viewedRef.current) return;
+    if (sourcePage === "home" || viewedRef.current || mountedViewer === null) return;
 
-    if (viewer.kind === "pending" || viewer.kind === "unavailable") return;
+    if (mountedViewer.kind === "pending" || mountedViewer.kind === "unavailable") return;
 
     viewedRef.current = true;
     recordBuyerEvent({
       event: "pricing_viewed",
       properties: {
         source_page: sourcePage,
-        viewer: viewer.kind === "account" ? "account" : "guest",
+        viewer: mountedViewer.kind === "account" ? "account" : "guest",
       },
     });
-  }, [sourcePage, viewer.kind]);
+  }, [sourcePage, mountedViewer]);
 
   useEffect(() => {
     if (sourcePage === "pricing" && analytics) configurePricingAnalytics(analytics);
@@ -449,6 +460,7 @@ export default function PricingPlans({
             tier={tier}
             interval={interval}
             viewer={viewer}
+            buttonViewer={buttonViewer}
             eligibility={eligibility}
             sourcePage={sourcePage}
             returnTo={returnTo}
