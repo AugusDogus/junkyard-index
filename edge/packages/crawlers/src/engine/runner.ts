@@ -99,11 +99,21 @@ export interface RunEngineChunkInput<TRow, TState extends JsonValue | undefined>
   readonly transports: TransportRegistry;
   readonly priorState?: PriorRunSnapshot | undefined;
   readonly photoMirror?: EnginePhotoMirror | undefined;
+  readonly maxCarryoverDays?: number | undefined;
   readonly now?: (() => number) | undefined;
   readonly sleep?: ((ms: number) => Effect.Effect<void>) | undefined;
   readonly onWarning?: ((warning: string) => void) | undefined;
   readonly cursorWarnBytes?: number | undefined;
   readonly cursorSoftLimitBytes?: number | undefined;
+}
+
+const UTC_DAY_MS = 86_400_000;
+
+function utcCalendarDayDiff(earlierDay: IngestionDay, laterDay: IngestionDay): number {
+  return Math.round(
+    (Date.parse(`${laterDay}T00:00:00.000Z`) - Date.parse(`${earlierDay}T00:00:00.000Z`)) /
+      UTC_DAY_MS,
+  );
 }
 
 const TRANSIENT_KEPT = new Set<KeptYardReason>(["transport-blocked"]);
@@ -285,7 +295,13 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
         runId: input.runId,
       });
 
-      if (unpacked.day !== input.day || input.cursor.day !== input.day) {
+      const maxCarryoverDays = Math.max(0, Math.floor(input.maxCarryoverDays ?? 0));
+      const dayDiff = utcCalendarDayDiff(unpacked.day, input.day);
+
+      const dayMatches =
+        input.cursor.day === unpacked.day && dayDiff >= 0 && dayDiff <= maxCarryoverDays;
+
+      if (!dayMatches) {
         emitWarning(
           `Cursor from day ${unpacked.day} discarded on day ${input.day}; restarting fresh.`,
         );
@@ -410,13 +426,19 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       }
     }
 
+    const activeScope = (): RunKeyScope => ({
+      source: progress.source,
+      day: progress.day,
+      runId: progress.runId,
+    });
+
     const flushStaged = () =>
       Effect.gen(function* () {
         for (let i = 0; i < state.stagedVehicles.length; i += ENGINE_LIMITS.maxVehiclesPerPart) {
           state.vehicleParts.push(
             yield* EngineProgress.writeVehiclePart(
               input.partStore,
-              scope,
+              activeScope(),
               state.vehicleParts.length,
               state.stagedVehicles.slice(i, i + ENGINE_LIMITS.maxVehiclesPerPart),
             ),
@@ -724,7 +746,7 @@ export function runEngineChunk<TRow, TState extends JsonValue | undefined>(
       stepState: state,
       priorState: input.priorState,
       partStore: input.partStore,
-      scope,
+      scope: activeScope(),
       notReadMaxRatio: limits.notReadMaxRatio,
       realVinConflictPolicy: input.definition.realVinConflictPolicy,
       emitWarning,

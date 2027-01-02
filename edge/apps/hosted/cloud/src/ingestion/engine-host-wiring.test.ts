@@ -25,7 +25,7 @@ import { VINPLUS_API } from "@junkyard-index/crawlers/platforms/vinplus";
 import { JACKSUSED_SOURCE } from "@junkyard-index/crawlers/sources/jacksused";
 import { JOLIET_SOURCE } from "@junkyard-index/crawlers/sources/joliet";
 import { addPackedSearchCards } from "@junkyard-index/search/packed-card";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { Effect, Layer, Result, Schema } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -7741,5 +7741,496 @@ describe("EnginePhotoMirror R2 host wiring", () => {
         ).toEqual([]);
       }).pipe(Effect.provide(db)),
     );
+  }, 30_000);
+});
+
+describe("unified engine UTC midnight 1-day checkpoint carryover", () => {
+  test("previously non-allowlisted unified-engine source (rustyhook) resumes yesterday's R2 engine checkpoint across UTC midnight without re-fetching page 1 and cleans up all carried-over engine-parts keys on publish", async () => {
+    const dayStartMs = Date.parse(`${DAY}T00:00:00.000Z`);
+    const yesterday = DAY;
+
+    const today = Schema.decodeUnknownSync(IngestionDay)(
+      new Date(dayStartMs + 86_400_000).toISOString().slice(0, 10),
+    );
+
+    const tomorrow = Schema.decodeUnknownSync(IngestionDay)(
+      new Date(dayStartMs + 2 * 86_400_000).toISOString().slice(0, 10),
+    );
+
+    const yesterdayMs = dayStartMs + 23 * 3_600_000 + 50 * 60_000;
+    const todayMs = dayStartMs + 86_400_000 + 5 * 60_000;
+    const tomorrowMs = dayStartMs + 2 * 86_400_000 + 5 * 60_000;
+    const yard = makeTestYard("rustyhook", "rh-midnight", "Rusty Hook Midnight Yard");
+
+    interface MidnightRow {
+      readonly vin: string;
+      readonly year: number;
+      readonly make: string;
+      readonly model: string;
+      readonly stock: string;
+    }
+
+    const MidnightPageJson = Schema.fromJsonString(
+      Schema.Struct({
+        rows: Schema.Array(
+          Schema.Struct({
+            vin: Schema.String,
+            year: Schema.Int,
+            make: Schema.String,
+            model: Schema.String,
+            stock: Schema.String,
+          }),
+        ),
+      }),
+    );
+
+    const row1: MidnightRow = {
+      vin: makeValidVin("1RHMID", 1),
+      year: 2018,
+      make: "Honda",
+      model: "Accord",
+      stock: "MID-001",
+    };
+
+    const row2: MidnightRow = {
+      vin: makeValidVin("1RHMID", 2),
+      year: 2019,
+      make: "Toyota",
+      model: "Camry",
+      stock: "MID-002",
+    };
+
+    const pagesByUrl = new Map<string, string>([
+      ["https://rustyhook.example/page-1", JSON.stringify({ rows: [row1] })],
+      ["https://rustyhook.example/page-2", JSON.stringify({ rows: [row2] })],
+    ]);
+
+    const definition: SourceDefinition<MidnightRow> = {
+      source: "rustyhook",
+      yards: { kind: "static", yards: [yard.def] },
+      site: {
+        baseUrl: "https://rustyhook.example",
+        platform: "test-midnight",
+        transport: "http",
+        limits: {
+          spacingMs: documentedOverride(0, "Offline UTC midnight carryover test."),
+          maxPagesPerChunk: documentedOverride(1, "Force 2-chunk crawl across UTC midnight."),
+        },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "page-1",
+            kind: "listing",
+            url: "https://rustyhook.example/page-1",
+            expectedMime: "application/json",
+            yardCode: yard.def.code,
+          },
+          {
+            key: "page-2",
+            kind: "listing",
+            url: "https://rustyhook.example/page-2",
+            expectedMime: "application/json",
+            yardCode: yard.def.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: (_page, body) => ({
+        cars: Schema.decodeUnknownSync(MidnightPageJson)(body.body).rows.map((row) => ({
+          yardCode: yard.def.code,
+          identityKey: row.vin,
+          row,
+        })),
+      }),
+      toVehicle: (row, y) =>
+        VehicleResult.accepted({
+          source: "rustyhook",
+          vin: row.vin,
+          year: row.year,
+          make: row.make,
+          model: row.model,
+          color: "Blue",
+          stockNumber: row.stock,
+          imageUrl: null,
+          availableDate: yesterday,
+          locationCode: y.code,
+          locationName: y.name,
+          locationCity: y.city,
+          state: y.stateName,
+          stateAbbr: y.state,
+          lat: y.lat ?? 41.52,
+          lng: y.lng ?? -88.05,
+          section: null,
+          row: "A1",
+          space: null,
+          detailsUrl: y.websiteUrl,
+          partsUrl: null,
+          pricesUrl: null,
+          engine: null,
+          trim: null,
+          transmission: null,
+        }),
+    };
+
+    const fetchedUrls: string[] = [];
+
+    const adapter: TransportAdapter = {
+      kind: "http",
+      name: "midnight-http",
+      send: (req) => {
+        fetchedUrls.push(req.url);
+        const body = pagesByUrl.get(req.url) ?? "";
+
+        return Effect.succeed({
+          status: 200,
+          finalUrl: req.url,
+          headers: { "content-type": "application/json" },
+          body,
+          bytes: Buffer.byteLength(body),
+        });
+      },
+    };
+
+    const db = PgliteClient.layer({});
+    const r2 = createMemoryR2Bucket();
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* setupSchema;
+        yield* seedYardWithVehicles({
+          yard: yard.census,
+          vehicles: [
+            makeTestVehicle("rustyhook", yard.census, row1.vin, 1, {
+              year: row1.year,
+              make: row1.make,
+              model: row1.model,
+            }),
+            makeTestVehicle("rustyhook", yard.census, row2.vin, 2, {
+              year: row2.year,
+              make: row2.make,
+              model: row2.model,
+            }),
+          ],
+        });
+        yield* seedSourceCensusBaseline({
+          source: "rustyhook",
+          runId: "seed-rustyhook-midnight",
+          publishedAt: PRIOR_PUBLISHED_AT,
+          accepted: 2,
+          sha256: "a".repeat(64),
+          yards: [{ code: yard.def.code, accepted: 2 }],
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const dbLayer = Layer.succeed(SqlClient.SqlClient, sql);
+        const progressStore = createProgressStore(r2.bucket);
+        const registered = registerEngineSource(definition);
+
+        const makeRunner = (nowMs: number) =>
+          createUnifiedEngineChunkRunner({
+            registered,
+            bucket: r2.bucket,
+            transports: createEngineTransportRegistry({ httpAdapter: adapter }),
+            maxCarryoverDays: 1,
+            loadPriorRun: () =>
+              loadEnginePriorRunSnapshot("rustyhook").pipe(Effect.provide(dbLayer)),
+            now: () => nowMs,
+            sleep: () => Effect.void,
+          });
+
+        // Tick 1 on yesterday (23:50Z): crawls page 1, saves checkpoint + engine-parts under yesterday.
+        const clock1 = spyOn(Date, "now").mockReturnValue(yesterdayMs);
+
+        let tick1: SourceRunOutcome;
+
+        try {
+          tick1 = yield* runSourceDailyIngestion({
+            source: "rustyhook",
+            day: yesterday,
+            runId: "rh-midnight-y1",
+            resumeDays: 1,
+            deadlineMs: yesterdayMs,
+            runner: makeRunner(yesterdayMs),
+            progressStore,
+          });
+        } finally {
+          clock1.mockRestore();
+        }
+
+        const keysAfterYesterday = r2.keys();
+
+        // Tick 2 on today (00:05Z): carries over yesterday's engine checkpoint, fetches ONLY page 2, publishes both cars!
+        const clock2 = spyOn(Date, "now").mockReturnValue(todayMs);
+
+        let tick2: SourceRunOutcome;
+
+        try {
+          tick2 = yield* runSourceDailyIngestion({
+            source: "rustyhook",
+            day: today,
+            runId: "rh-midnight-t1",
+            resumeDays: 1,
+            runner: makeRunner(todayMs),
+            progressStore,
+          });
+        } finally {
+          clock2.mockRestore();
+        }
+
+        const keysAfterPublish = r2.keys();
+
+        // Tick 3 on tomorrow (00:05Z): starts completely fresh (no carried-over checkpoint left to reload).
+        const urlsBeforeTomorrow = fetchedUrls.length;
+        const clock3 = spyOn(Date, "now").mockReturnValue(tomorrowMs);
+
+        let tick3: SourceRunOutcome;
+
+        try {
+          tick3 = yield* runSourceDailyIngestion({
+            source: "rustyhook",
+            day: tomorrow,
+            runId: "rh-midnight-tm1",
+            resumeDays: 1,
+            runner: makeRunner(tomorrowMs),
+            progressStore,
+          });
+        } finally {
+          clock3.mockRestore();
+        }
+
+        return {
+          tick1,
+          keysAfterYesterday,
+          tick2,
+          keysAfterPublish,
+          tick3,
+          urlsBeforeTomorrow,
+        };
+      }).pipe(Effect.provide(db)),
+    );
+
+    expect(result.tick1).toMatchObject({ status: "held", error: CHECKPOINT_RESUME_ERROR });
+    expect(
+      result.keysAfterYesterday.some((k) =>
+        k.startsWith(`engine-parts/${yesterday}/rustyhook/rh-midnight-y1/`),
+      ),
+    ).toBe(true);
+    expect(result.keysAfterYesterday).toContain(`progress/v2/${yesterday}/rustyhook.json`);
+
+    expect(result.tick2).toMatchObject({ status: "published", accepted: 2 });
+    // Page 1 was NOT re-fetched on today! Only page 1 (yesterday) + page 2 (today).
+    expect(fetchedUrls.slice(0, result.urlsBeforeTomorrow)).toEqual([
+      "https://rustyhook.example/page-1",
+      "https://rustyhook.example/page-2",
+    ]);
+
+    // Every single yesterday AND today progress/ and engine-parts/ key is cleaned up after publish!
+    expect(result.keysAfterPublish).toEqual([]);
+
+    // Tomorrow ran a clean fresh 2-page crawl without reloading any prior checkpoint.
+    expect(result.tick3).toMatchObject({ status: "published", accepted: 2 });
+    expect(fetchedUrls.slice(result.urlsBeforeTomorrow)).toEqual([
+      "https://rustyhook.example/page-1",
+      "https://rustyhook.example/page-2",
+    ]);
+  }, 30_000);
+
+  test("corrupt carried-over unified-engine part cleans up yesterday's engine-parts scope before restarting cleanly on today", async () => {
+    const dayStartMs = Date.parse(`${DAY}T00:00:00.000Z`);
+    const yesterday = DAY;
+
+    const today = Schema.decodeUnknownSync(IngestionDay)(
+      new Date(dayStartMs + 86_400_000).toISOString().slice(0, 10),
+    );
+
+    const yesterdayMs = dayStartMs + 23 * 3_600_000 + 50 * 60_000;
+    const todayMs = dayStartMs + 86_400_000 + 5 * 60_000;
+    const yard = makeTestYard("rustyhook", "rh-corrupt-mid", "Rusty Hook Corrupt Midnight");
+
+    interface CorruptRow {
+      readonly vin: string;
+      readonly year: number;
+      readonly make: string;
+      readonly model: string;
+      readonly stock: string;
+    }
+
+    const CorruptPageJson = Schema.fromJsonString(
+      Schema.Struct({
+        rows: Schema.Array(
+          Schema.Struct({
+            vin: Schema.String,
+            year: Schema.Int,
+            make: Schema.String,
+            model: Schema.String,
+            stock: Schema.String,
+          }),
+        ),
+      }),
+    );
+
+    const row1: CorruptRow = {
+      vin: makeValidVin("1RHCOR", 1),
+      year: 2018,
+      make: "Honda",
+      model: "Accord",
+      stock: "COR-001",
+    };
+
+    const row2: CorruptRow = {
+      vin: makeValidVin("1RHCOR", 2),
+      year: 2019,
+      make: "Toyota",
+      model: "Camry",
+      stock: "COR-002",
+    };
+
+    const pagesByUrl = new Map<string, string>([
+      ["https://rustyhook.example/c-page-1", JSON.stringify({ rows: [row1] })],
+      ["https://rustyhook.example/c-page-2", JSON.stringify({ rows: [row2] })],
+    ]);
+
+    const definition: SourceDefinition<CorruptRow> = {
+      source: "rustyhook",
+      yards: { kind: "static", yards: [yard.def] },
+      site: {
+        baseUrl: "https://rustyhook.example",
+        platform: "test-corrupt-midnight",
+        transport: "http",
+        limits: {
+          spacingMs: documentedOverride(0, "Offline corrupt carryover cleanup test."),
+          maxPagesPerChunk: documentedOverride(1, "Force 2-chunk crawl."),
+        },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "c-page-1",
+            kind: "listing",
+            url: "https://rustyhook.example/c-page-1",
+            expectedMime: "application/json",
+            yardCode: yard.def.code,
+          },
+          {
+            key: "c-page-2",
+            kind: "listing",
+            url: "https://rustyhook.example/c-page-2",
+            expectedMime: "application/json",
+            yardCode: yard.def.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+      read: (_page, body) => ({
+        cars: Schema.decodeUnknownSync(CorruptPageJson)(body.body).rows.map((row) => ({
+          yardCode: yard.def.code,
+          identityKey: row.vin,
+          row,
+        })),
+      }),
+      toVehicle: (row, y) =>
+        VehicleResult.accepted({
+          source: "rustyhook",
+          vin: row.vin,
+          year: row.year,
+          make: row.make,
+          model: row.model,
+          color: "Blue",
+          stockNumber: row.stock,
+          imageUrl: null,
+          availableDate: yesterday,
+          locationCode: y.code,
+          locationName: y.name,
+          locationCity: y.city,
+          state: y.stateName,
+          stateAbbr: y.state,
+          lat: y.lat ?? 41.52,
+          lng: y.lng ?? -88.05,
+          section: null,
+          row: "A1",
+          space: null,
+          detailsUrl: y.websiteUrl,
+          partsUrl: null,
+          pricesUrl: null,
+          engine: null,
+          trim: null,
+          transmission: null,
+        }),
+    };
+
+    const adapter: TransportAdapter = {
+      kind: "http",
+      name: "corrupt-midnight-http",
+      send: (req) => {
+        const body = pagesByUrl.get(req.url) ?? "";
+
+        return Effect.succeed({
+          status: 200,
+          finalUrl: req.url,
+          headers: { "content-type": "application/json" },
+          body,
+          bytes: Buffer.byteLength(body),
+        });
+      },
+    };
+
+    const r2 = createMemoryR2Bucket();
+    const registered = registerEngineSource(definition);
+
+    const makeRunner = (nowMs: number) =>
+      createUnifiedEngineChunkRunner({
+        registered,
+        bucket: r2.bucket,
+        transports: createEngineTransportRegistry({ httpAdapter: adapter }),
+        maxCarryoverDays: 1,
+        loadPriorRun: () =>
+          Effect.succeed({
+            priorCountsByYard: new Map(),
+            priorVehiclesByYard: new Map(),
+          }),
+        now: () => nowMs,
+        sleep: () => Effect.void,
+      });
+
+    // Chunk 1 on yesterday writes cursor + vehicle part under engine-parts/{yesterday}/rustyhook/rh-corrupt-y1/.
+    const chunk1 = await Effect.runPromise(
+      makeRunner(yesterdayMs).runChunk({
+        source: "rustyhook",
+        day: yesterday,
+        runId: "rh-corrupt-y1",
+      }),
+    );
+
+    expect(chunk1.status).toBe("paused");
+
+    const yesterdayPrefix = `engine-parts/${yesterday}/rustyhook/rh-corrupt-y1/`;
+
+    const yesterdayVehicleKey = r2
+      .keys()
+      .find((k) => k.startsWith(yesterdayPrefix) && k.includes("vehicles-"));
+
+    expect(yesterdayVehicleKey).toBeDefined();
+
+    if (yesterdayVehicleKey !== undefined) {
+      r2.store.set(yesterdayVehicleKey, new Uint8Array([1, 2, 3]));
+    }
+
+    // Resuming on today hits the corrupt part, cleans up yesterday's engine-parts prefix via scope.day=priorEnvelope.day, and restarts on today!
+    const chunk2 = await Effect.runPromise(
+      makeRunner(todayMs).runChunk({
+        source: "rustyhook",
+        day: today,
+        runId: "rh-corrupt-t1",
+        cursor: chunk1.cursor,
+      }),
+    );
+
+    expect(chunk2.status).toBe("paused");
+    expect(chunk2.restart).toBe(true);
+    expect(r2.keys().filter((k) => k.startsWith(yesterdayPrefix))).toEqual([]);
+    expect(
+      r2.keys().some((k) => k.startsWith(`engine-parts/${today}/rustyhook/rh-corrupt-t1/`)),
+    ).toBe(true);
   }, 30_000);
 });

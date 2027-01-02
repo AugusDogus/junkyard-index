@@ -116,7 +116,9 @@ import { deleteBucketKeys, type HandoffBucket } from "./handoff-store.ts";
 import {
   decodeEngineHostCursor,
   enginePartsPrefixForRun,
+  extractEngineHostCursorPartsPrefix,
   isCorruptOrMissingPartStoreError,
+  isResumableEngineEnvelope,
   isUnifiedEngineHostCursor,
   registerEngineSource,
   toEngineCursorEnvelope,
@@ -141,6 +143,7 @@ import {
 export {
   DEFAULT_PHOTO_APP_ORIGIN,
   createHostEnginePhotoMirror,
+  extractEngineHostCursorPartsPrefix,
   isUnifiedEngineHostCursor,
   registerEngineSource,
   resolveHostEnginePhotoMirror,
@@ -809,6 +812,7 @@ export interface ContainerUnifiedEngineChunkRunnerOptions {
   >;
   readonly sendEngineChunk: (body: string) => Effect.Effect<ChunkRunnerSendResult>;
   readonly workerUrl?: string | undefined;
+  readonly maxCarryoverDays?: number | undefined;
 }
 
 /**
@@ -822,6 +826,7 @@ export function createContainerUnifiedEngineChunkRunner(
   options: ContainerUnifiedEngineChunkRunnerOptions,
 ): ChunkRunner {
   let exportedPriorSnapshotKey: string | null = null;
+  const maxCarryoverDays = Math.max(0, Math.floor(options.maxCarryoverDays ?? 0));
 
   return {
     runChunk: (request) =>
@@ -845,8 +850,12 @@ export function createContainerUnifiedEngineChunkRunner(
 
             const engineRunId =
               Option.isSome(decodedCursor) &&
-              decodedCursor.value.envelope.source === request.source &&
-              decodedCursor.value.envelope.day === request.day
+              isResumableEngineEnvelope(
+                toEngineCursorEnvelope(decodedCursor.value.envelope),
+                request.source,
+                request.day,
+                maxCarryoverDays,
+              )
                 ? decodedCursor.value.envelope.runId
                 : request.runId;
 
@@ -878,6 +887,7 @@ export function createContainerUnifiedEngineChunkRunner(
         const wirePayload = JSON.stringify({
           ...request,
           engineMode: "unified" as const,
+          ...(maxCarryoverDays > 0 ? { maxCarryoverDays } : undefined),
           ...(priorSnapshotKey !== undefined ? { priorSnapshotKey } : undefined),
           ...(options.workerUrl !== undefined ? { workerUrl: options.workerUrl } : undefined),
         });
@@ -900,6 +910,7 @@ export interface UnifiedEngineChunkRunnerOptions {
   readonly photoMirror?: EnginePhotoMirror | undefined;
   readonly warmContainer?: (() => Effect.Effect<RemoteEngineFetchSendResult>) | undefined;
   readonly containerWarmupTimeoutMs?: number | undefined;
+  readonly maxCarryoverDays?: number | undefined;
   readonly now?: (() => number) | undefined;
   readonly sleep?: ((ms: number) => Effect.Effect<void>) | undefined;
   readonly recording?: EngineChunkRecordingOptions | undefined;
@@ -996,11 +1007,16 @@ export function createUnifiedEngineChunkRunner(
 
         const hasExistingCursor = request.cursor !== undefined && request.cursor !== null;
         const decodedCursor = decodeEngineHostCursor(request.cursor);
+        const maxCarryoverDays = Math.max(0, Math.floor(options.maxCarryoverDays ?? 0));
 
         const priorEnvelope =
           Option.isSome(decodedCursor) &&
-          decodedCursor.value.envelope.source === request.source &&
-          decodedCursor.value.envelope.day === request.day
+          isResumableEngineEnvelope(
+            toEngineCursorEnvelope(decodedCursor.value.envelope),
+            request.source,
+            request.day,
+            maxCarryoverDays,
+          )
             ? toEngineCursorEnvelope(decodedCursor.value.envelope)
             : null;
 
@@ -1017,7 +1033,7 @@ export function createUnifiedEngineChunkRunner(
 
         let scope: RunKeyScope = {
           source: request.source,
-          day: engineDay,
+          day: priorEnvelope?.day ?? engineDay,
           runId: engineRunId,
         };
 
@@ -1066,6 +1082,7 @@ export function createUnifiedEngineChunkRunner(
             partStore: storeToUse,
             transports: effectiveTransports,
             priorState: priorRun,
+            ...(maxCarryoverDays > 0 ? { maxCarryoverDays } : undefined),
             ...(options.photoMirror !== undefined
               ? { photoMirror: options.photoMirror }
               : undefined),

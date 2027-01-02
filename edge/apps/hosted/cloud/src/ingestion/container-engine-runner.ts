@@ -35,6 +35,7 @@ import { IngestionDay, type ChunkResponse } from "./contracts.ts";
 import {
   decodeEngineHostCursor,
   isCorruptOrMissingPartStoreError,
+  isResumableEngineEnvelope,
   registerEngineSource,
   toEngineCursorEnvelope,
   toEnginePartR2Key,
@@ -105,6 +106,7 @@ const ContainerEngineRequestSchema = Schema.Struct({
   priorSnapshotKey: Schema.optionalKey(Schema.NonEmptyString),
   workerUrl: Schema.optionalKey(Schema.NonEmptyString),
   cursor: Schema.optionalKey(Schema.Unknown),
+  maxCarryoverDays: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   smoke: Schema.optionalKey(Schema.Boolean),
   recording: Schema.optionalKey(
     Schema.Struct({
@@ -674,11 +676,16 @@ export async function executeContainerEngineChunk(
 
     const hasExistingCursor = request.cursor !== undefined && request.cursor !== null;
     const decodedCursor = decodeEngineHostCursor(request.cursor);
+    const maxCarryoverDays = Math.max(0, Math.floor(request.maxCarryoverDays ?? 0));
 
     const priorEnvelope =
       Option.isSome(decodedCursor) &&
-      decodedCursor.value.envelope.source === registered.source &&
-      decodedCursor.value.envelope.day === request.day
+      isResumableEngineEnvelope(
+        toEngineCursorEnvelope(decodedCursor.value.envelope),
+        registered.source,
+        request.day,
+        maxCarryoverDays,
+      )
         ? toEngineCursorEnvelope(decodedCursor.value.envelope)
         : null;
 
@@ -746,7 +753,7 @@ export async function executeContainerEngineChunk(
 
     let scope: RunKeyScope = {
       source: registered.source,
-      day: engineDay,
+      day: priorEnvelope?.day ?? engineDay,
       runId: engineRunId,
     };
 
@@ -811,6 +818,7 @@ export async function executeContainerEngineChunk(
         partStore: storeToUse,
         transports: effectiveTransports,
         priorState: priorRun,
+        ...(maxCarryoverDays > 0 ? { maxCarryoverDays } : undefined),
         ...(resolvedPhotoMirror !== undefined ? { photoMirror: resolvedPhotoMirror } : undefined),
         now: options?.now,
         sleep: options?.sleep,

@@ -25,7 +25,7 @@ import {
   type RunEngineChunkInput,
 } from "@junkyard-index/crawlers/engine/runner";
 import { IngestionSource } from "@junkyard-index/inventory/source";
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import type {
   CensusKeptVehicle,
   CensusKeptYard,
@@ -116,6 +116,46 @@ type EngineHostCursor = typeof EngineHostCursorSchema.Type;
 
 export const decodeEngineHostCursor = Schema.decodeUnknownOption(EngineHostCursorSchema);
 export const isUnifiedEngineHostCursor = Schema.is(EngineHostCursorSchema);
+
+const UTC_DAY_MS = 86_400_000;
+
+function utcCalendarDayDiff(earlierDay: string, laterDay: string): number {
+  return Math.round(
+    (Date.parse(`${laterDay}T00:00:00.000Z`) - Date.parse(`${earlierDay}T00:00:00.000Z`)) /
+      UTC_DAY_MS,
+  );
+}
+
+export function isResumableEngineEnvelope(
+  envelope: Pick<EngineCursorEnvelope, "source" | "day">,
+  source: IngestionSource,
+  requestDay: string,
+  maxCarryoverDays: number,
+): boolean {
+  if (envelope.source !== source) return false;
+
+  const dayDiff = utcCalendarDayDiff(envelope.day, requestDay);
+  const maxDays = Math.max(0, Math.floor(maxCarryoverDays));
+
+  return dayDiff >= 0 && dayDiff <= maxDays;
+}
+
+export function extractEngineHostCursorPartsPrefix(
+  cursor: ChunkResponse["cursor"],
+  source: IngestionSource,
+): { readonly day: string; readonly runId: string; readonly prefix: string } | null {
+  const decoded = decodeEngineHostCursor(cursor);
+
+  if (Option.isNone(decoded) || decoded.value.envelope.source !== source) return null;
+
+  const { day, runId } = decoded.value.envelope;
+
+  return {
+    day,
+    runId,
+    prefix: `${ENGINE_PARTS_R2_PREFIX}/${day}/${source}/${runId}/`,
+  };
+}
 
 function encodeEngineHostCursor(envelope: EngineCursorEnvelope): EngineHostCursor {
   return {

@@ -35,7 +35,7 @@ import type {
   CensusVehicle,
   CensusYard,
 } from "../publication/contracts.ts";
-import { isUnifiedEngineHostCursor } from "./engine-runner.ts";
+import { extractEngineHostCursorPartsPrefix, isUnifiedEngineHostCursor } from "./engine-runner.ts";
 import {
   type AutorecyclerOrgGeoRecord,
   type ChunkContactCheck,
@@ -277,7 +277,7 @@ const MAX_BATCH_CONTINUATION_SLICES = 100;
 const MID_CRAWL_HTTP_403_RE = /\b(?:HTTP\s*403|received\s+(?:HTTP\s*)?403)\b/iu;
 
 const EXPIRED_CENSUS_LIFETIME_RE =
-  /(?:census(?:\s+lifetime)?\s+expired|run\s+deadline\s+expired|one-day\s+deadline\s+expired|one-hour\s+census\s+deadline|48-hour\s+deadline\s+exceeded|census\s+exceeded\s+(?:one\s+hour|its\s+one-hour\s+bound)|24-hour\s+crawl\s+limit\s+exceeded|18-hour\s+limit(?:\s+exceeded|\s+for\s+evidence)|run\s+start\s+timestamp\s+is\s+more\s+than\s+5\s+minutes\s+in\s+the\s+future|less\s+than\s+one\s+chunk\s+left\s+before\s+its\s+(?:one-day|three-day\s+\w+\s+census)\s+deadline|set-date\s+searches\s+no\s+longer\s+answer\s+for\s+the\s+catalog:.*older\s+than)/iu;
+  /(?:census(?:\s+lifetime)?\s+expired|run\s+deadline\s+expired|one-day\s+deadline\s+expired|one-hour\s+census\s+deadline|hour\/body\s+bound\s+is\s+exhausted|48-hour\s+deadline\s+exceeded|census\s+exceeded\s+(?:one\s+hour|its\s+one-hour\s+bound)|24-hour\s+crawl\s+limit\s+exceeded|18-hour\s+limit(?:\s+exceeded|\s+for\s+evidence)|run\s+start\s+timestamp\s+is\s+more\s+than\s+5\s+minutes\s+in\s+the\s+future|less\s+than\s+one\s+chunk\s+left\s+before\s+its\s+(?:one-day|three-day\s+\w+\s+census)\s+deadline|set-date\s+searches\s+no\s+longer\s+answer\s+for\s+the\s+catalog:.*older\s+than)/iu;
 
 const MAX_CONSECUTIVE_ZERO_PROGRESS_COOLDOWNS = 4;
 const DEFAULT_PART_IO_RETRY_DELAYS_MS: readonly number[] = [100, 250, 500];
@@ -475,11 +475,17 @@ const adoptEarlierProgress = Effect.fnUntraced(function* (
   days: number,
   nowMs: number,
   maxCrawlAgeMs: number | undefined,
-): Effect.fn.Return<ProgressCheckpointReadResult> {
+) {
   for (let back = 1; back <= days; back += 1) {
     const earlierDay = IngestionDay.make(
       new Date(Date.parse(day) - back * 86_400_000).toISOString().slice(0, 10),
     );
+
+    // Never carry over a checkpoint from a day that already published, and never
+    // reach back past an already-published day to an even older checkpoint.
+    const earlierPublishedRunId = yield* publishedRunForDay(source, earlierDay);
+
+    if (earlierPublishedRunId !== null) break;
 
     const earlierRead = yield* loadCheckpoint(earlierDay, source);
 
@@ -1059,6 +1065,19 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       );
     });
 
+    const trackedEnginePrefixes = new Set<string>();
+
+    const trackEarlierEngineCursor = (candidateCursor: ProgressCheckpoint["cursor"]): void => {
+      const extracted = extractEngineHostCursorPartsPrefix(candidateCursor, source);
+
+      if (extracted !== null && extracted.day !== day) {
+        trackedEnginePrefixes.add(extracted.prefix);
+      }
+    };
+
+    const collectTrackedEnginePrefixes = (): readonly string[] | undefined =>
+      trackedEnginePrefixes.size > 0 ? [...trackedEnginePrefixes] : undefined;
+
     // External failures mark last_completed_at so the spaced retry policy (>=2h,
     // longer after 403/429) retries until published or the UTC day ends. Our own
     // internal errors resume within minutes without counting toward failed_attempts.
@@ -1094,9 +1113,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
 
         const staleStates = collectTrackedCheckpointStateKeys(keepAutonomousStatePath);
         obsoleteCheckpointStatePaths.clear();
+        const extraCleanupPrefixes = collectTrackedEnginePrefixes();
 
         yield* progressStore.clear(day, source, {
           extraPartKeys: collectTrackedPartKeys(),
+          ...(extraCleanupPrefixes !== undefined ? { extraCleanupPrefixes } : undefined),
           ...(initialTerminalStatePath !== undefined
             ? { preserveCheckpointStatePaths: [initialTerminalStatePath] }
             : undefined),
@@ -1328,8 +1349,11 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
 
       if (progressStore) {
+        const extraCleanupPrefixes = collectTrackedEnginePrefixes();
+
         yield* progressStore.clear(day, source, {
           ...(opts.extraPartKeys !== undefined ? { extraPartKeys: opts.extraPartKeys } : undefined),
+          ...(extraCleanupPrefixes !== undefined ? { extraCleanupPrefixes } : undefined),
           ...(preservePaths.length > 0
             ? { preserveCheckpointStatePaths: preservePaths }
             : undefined),
@@ -1712,6 +1736,10 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       if (adopted.status === "found") resumed = adopted.checkpoint;
     }
 
+    if (resumed && resumed.source === source && resumed.day === day) {
+      trackEarlierEngineCursor(resumed.cursor);
+    }
+
     if (
       resumed &&
       resumed.source === source &&
@@ -1733,7 +1761,15 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           maxCrawlAgeMs,
         });
 
-        if (progressStore) yield* progressStore.clear(day, source);
+        if (progressStore) {
+          const extraCleanupPrefixes = collectTrackedEnginePrefixes();
+
+          yield* progressStore.clear(
+            day,
+            source,
+            extraCleanupPrefixes !== undefined ? { extraCleanupPrefixes } : undefined,
+          );
+        }
 
         resumed = null;
       }
@@ -2483,6 +2519,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       rejected += chunk.rejected;
       reportedDuplicates += chunk.duplicateVehicles;
       cursor = chunk.cursor;
+      trackEarlierEngineCursor(chunk.cursor);
 
       if (
         chunk.checkpointStatePath !== undefined &&
