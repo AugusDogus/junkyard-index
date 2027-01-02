@@ -26,6 +26,7 @@ const CONTAINER_ONLY_SOURCES: ReadonlySet<IngestionSource> = new Set<IngestionSo
   "six03",
   "citymotors",
   "bigd",
+  "ddauto",
   "michigantruck",
   "aviation",
   "calton",

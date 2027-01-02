@@ -47,6 +47,7 @@ describe("worker-http-sources", () => {
       "northwest",
       "six03",
       "citymotors",
+      "ddauto",
       "aviation",
       "calton",
       "central",
@@ -68,6 +69,6 @@ describe("worker-http-sources", () => {
     const containerCount = activeIngestionSources.filter((s) => !isWorkerHttpSource(s)).length;
 
     expect(workerCount).toBeGreaterThanOrEqual(63);
-    expect(containerCount).toBeLessThanOrEqual(30);
+    expect(containerCount).toBeLessThanOrEqual(31);
   });
 });

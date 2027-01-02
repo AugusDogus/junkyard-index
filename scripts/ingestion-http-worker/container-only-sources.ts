@@ -26,6 +26,7 @@ export const CONTAINER_ONLY_SOURCES: ReadonlySet<IngestionSource> = new Set<Inge
   "six03",
   "citymotors",
   "bigd",
+  "ddauto",
   "michigantruck",
   "aviation",
   "calton",

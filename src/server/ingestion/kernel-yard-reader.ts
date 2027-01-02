@@ -111,7 +111,7 @@ const OPEN_SECONDS = 35;
 const OPEN_GOTO_SECONDS = 25;
 /** The backup's check clears only once its box is clicked, which took 17 to 28
  * seconds (January 1, 2027). */
-const BACKUP_OPEN_SECONDS = 40;
+export const BACKUP_OPEN_SECONDS = 40;
 /** When the box is clicked, in seconds after the landing page loaded. */
 const BACKUP_CLICK_SECONDS = [8, 16, 26];
 /** Times one browser may meet the check again on a yard's pages. Its pass
@@ -144,7 +144,10 @@ const BACKUP_MAX_AGE_MS = (BACKUP_BROWSER_MINUTES - 3) * 60_000;
 /** Unused for longer, the service may already have ended it. */
 const BACKUP_REUSE_WITHIN_MS = (BACKUP_BROWSER_IDLE_SECONDS - 30) * 1_000;
 const NULL_BODY_STATUS = new Set([204, 205, 304]);
-const OpenedSchema = z.object({ status: z.number(), challenged: z.boolean() });
+export const OpenedSchema = z.object({
+  status: z.number(),
+  challenged: z.boolean(),
+});
 const PageSchema = z.object({
   status: z.number().int().min(200).max(599),
   url: z.string(),
@@ -193,6 +196,10 @@ const openCode = (
     page.off("response", seen);
   }
   return last;`;
+
+/** Opens a page in a backup browser, whose check clears only with a click. */
+export const backupOpenCode = (landing: string) =>
+  openCode(landing, BACKUP_OPEN_SECONDS, CLICK_CHECK);
 
 /** Some sites reload themselves just after opening (Ace Iowa), which ends a
  * read. Those reads are repeated on the same page. */
@@ -729,10 +736,7 @@ export function kernelYardReader(
         if (!backup.opened) {
           if (yard) yard.opens++;
           const opened = OpenedSchema.parse(
-            await run(
-              openCode(landing, BACKUP_OPEN_SECONDS, CLICK_CHECK),
-              BACKUP_OPEN_SECONDS + 10,
-            ),
+            await run(backupOpenCode(landing), BACKUP_OPEN_SECONDS + 10),
           );
           if (opened.challenged)
             throw await stop("the Cloudflare check did not clear");

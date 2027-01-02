@@ -30,25 +30,61 @@ missing statuses on nonblank donor rows block the snapshot.
 
 The public Glide app is `Ws6yVYonyVyaoiyrIvyP`. Its native donor table is
 `native-table-hCt5Yx92WXW37h62Gc99`, named `Parts List hotmail`.
-The public browser consumes a native GCS baseline plus newer Firestore rows.
-The saved GCS baseline contains older inventory and must not be used alone.
+Since December 2026 the table lives in Glide Big Tables, which the public browser
+reads with `executeQuery`. The GCS baseline and the old Firestore copy miss later
+updates and must not be used.
 
-The connector performs five gated requests for one atomic catalog checkpoint:
+### Transport
 
-1. Read the official physical-owner page.
+Cloudflare answers HTTP 403 to Glide requests made outside a browser, also
+through the residential proxy (January 1, 2027). So each crawl opens one
+[TinyFish](https://tinyfish.ai) browser (`tinyfishBackup` in
+`backup-yard-browser.ts`), loads the Glide app in it, and sends the Glide
+requests from inside that page with `fetch`.
+
+- If the Cloudflare check appears, the open script clicks its box 8, 16 and 26
+  seconds after the page loaded and waits up to 40 seconds in all. The script is
+  the one the [URG backup](kernel-yard-reader.md#the-backup-browser) uses. The
+  check did not appear in the tests on January 1, 2027.
+- The browser is stopped (`DELETE /<session_id>`) as soon as the read ends, also
+  when it fails or is cancelled. If TinyFish does not confirm the stop, the crawl
+  logs a warning, and the browser ends by itself after 300 seconds without use.
+- The key is `TINYFISH_API_KEY`. Without it, or when TinyFish gives no browser
+  (HTTP 402 means that the account has no credit), the crawl fails with that
+  reason and the previous inventory stays. The URG backup uses the same account;
+  the [Kernel runbook](kernel-yard-reader.md#the-backup-browser) says how to read
+  its balance.
+- It costs $0.002 a minute, its traffic included: about $0.02 a month at one
+  crawl of 21 seconds a day. The rehearsal below used 12 seconds.
+- The yard's own page is read with a plain request through `INGESTION_PROXY_URL`,
+  and the published app snapshot with a plain request to Google's file store.
+- `ddauto` runs only in the crawler container, since the HTTP Worker cannot drive
+  a browser. It is in `CONTAINER_ONLY_SOURCES` in both
+  `edge/apps/hosted/cloud/src/ingestion/worker-http-sources.ts` and
+  `scripts/ingestion-http-worker/container-only-sources.ts`, and the Worker build
+  leaves its connector out.
+
+A live rehearsal on January 1, 2027, which published nothing, read 177 donor
+rows in 12.5 seconds: 87 admitted, 88 excluded, 2 rejected (2.25% of the 89 main
+yard rows) and no duplicate VINs. TinyFish confirmed the stop (HTTP 204).
+
+### Requests
+
+The connector performs five gated requests for one atomic catalog checkpoint,
+after the gated opening of the Glide app:
+
+1. Read the official physical-owner page, before any browser is opened.
 2. Read Glide's public `getAppSnapshot` metadata and validate the exact native
    table, public access and required field/count-column bindings.
 3. Read its source-published app snapshot and validate disabled authentication,
    the all-vehicle view/table binding and explicit availability legend.
-4. Query current public Firestore documents from the exact browser-observed
-   donor table using `runQuery`, ordered by native document name.
+4. Query the live Glide Big Table with `executeQuery`, unfiltered and unsorted,
+   as the Glide player does.
 5. Recheck the public schema/publication signature to block contract drift.
 
-The Firestore query requests 501 documents and accepts at most 500. Reaching
-the extra row fails closed. Every result must have the same native `readTime`,
-valid source document and row identities, strictly increasing document names
-and unique row IDs/indexes. Deleted-state markers, partial responses, unknown
-envelopes or missing native versions block the snapshot.
+The query requests 501 rows and accepts at most 500. Reaching the extra row
+fails closed. A continuation, or a row count other than the table's own, blocks
+the snapshot.
 
 The native make directory independently publishes total, main-yard, Premium
 Lot, combined-parts and unavailable/killed counts for every make and for
@@ -57,7 +93,7 @@ table. Wholly blank presentation rows are ignored. A partial donor row is
 never treated as a blank presentation row. The currently inspected public view
 has a 300-row limit, so more than 300 nonblank donors requires requalification.
 
-The fresh native query at `2026-11-12T05:19:49.515828Z` returned 304 native
+The fresh native Firestore query at `2026-11-12T05:19:49.515828Z` returned 304 native
 documents: 264 donor rows and 40 blank presentation documents. Every one of
 the 2,376 displayed cells matches the separately saved 264-row browser table.
 The browser shows 36 blank rows because its view limit omits four additional
@@ -107,13 +143,13 @@ A complete cursor performs no requests. Callback failure returns no advanced
 checkpoint. A complete catalog reports one processed page.
 
 Requests are gated at 1.6 seconds, with 20-second request/body limits and no
-automatic retries. Only complete HTTP 200 responses from the verified endpoints
+automatic retries of an answered request. Only complete HTTP 200 responses from the verified endpoints
 with the expected MIME are accepted. Redirects, partial ranges, invalid UTF-8,
 body-length mismatches and bodies over 4 MiB fail closed. The catalog deadline
 is three minutes. On failure, retain prior accepted inventory and inspect the
 native source before restarting at `start`.
 
-  Local qualification must
+Local qualification must
 not write inventory to production.
 
 Focused tests cover required identity, legacy serials, optional nulls, physical

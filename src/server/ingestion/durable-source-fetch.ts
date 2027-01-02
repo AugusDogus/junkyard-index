@@ -46,7 +46,6 @@ import { streamTritownInventory } from "./tritown-connector";
 import { streamWhitebradstreetInventory } from "./whitebradstreet-connector";
 import { streamMidwayInventory } from "./midway-connector";
 import { streamRightwayInventory } from "./rightway-connector";
-import { streamDdautoInventory } from "./ddauto-connector";
 import { streamRivervalleyInventory } from "./rivervalley-connector";
 import { streamFenixInventory } from "./fenix-connector";
 import { streamImportapartInventory } from "./importapart-connector";
@@ -1887,8 +1886,9 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       context.vehiclesByVin,
       context.yardsByCode,
     ),
-  ddauto: async (cursor, context) =>
-    toFetchedChunk(
+  ddauto: async (cursor, context) => {
+    const { streamDdautoInventory } = await import("./ddauto-connector");
+    return toFetchedChunk(
       await runIngestionEffect(
         streamDdautoInventory({
           startCursor: cursor,
@@ -1900,7 +1900,8 @@ const DURABLE_SOURCE_FETCHERS: DurableSourceFetcherRegistry = {
       (next) => next,
       context.vehiclesByVin,
       context.yardsByCode,
-    ),
+    );
+  },
   rivervalley: async (cursor, context) =>
     toFetchedChunk(
       await runIngestionEffect(
