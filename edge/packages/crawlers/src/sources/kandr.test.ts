@@ -178,4 +178,78 @@ describe("kandr unified-engine source", () => {
       ),
     ).toThrow(/stated total changed mid-crawl/iu);
   });
+
+  test("a new street in Holland still reads, and a card or detail page in another town stops the yard", () => {
+    const id = "6483483/1/90001";
+
+    const url =
+      "https://kandrtruckparts.com/results-page/?page_number=1&keywords=&part_type=99994&manufacturer=&model=&category=&year_start=0&year_end=0&sortby=price&sortorder=DESC&zip=&distance=&result_size=25";
+
+    const detailUrl = `${url}&more=${encodeURIComponent(id)}`;
+    const title = "2018 FREIGHTLINER CASCADIA Vehicles For Parts";
+
+    const page = (body: string) =>
+      `<html><head><title>Search - K&amp;R Truck Parts</title></head><body>${body}</body></html>`;
+
+    const listHtml = (place: string) => {
+      const link = `<a href="${detailUrl.replaceAll("&", "&amp;")}">More</a>`;
+      const pager = '<p class="heavysearch-results-pagination"></p>';
+
+      return page(
+        `<section class="heavysearch-results"><h1 class="heavysearch-results-heading">Vehicles For Parts</h1><p class="heavysearch-results-summary">Your search has 1 matches. Now showing results 1 through 1.</p>${pager}<table class="heavysearch-results-table"><tr class="header" id="${encodeURIComponent(id)}"><td><h2>${title}</h2>${link}</td></tr><tr class="bodyTop"><td>${place} <h2>${title}</h2>${link}${link}</td></tr><tr class="bodyBottom"><td></td></tr></table>${pager}</section>`,
+      );
+    };
+
+    const detailHtml = (place: string) =>
+      page(
+        `<h1 class="heavysearch-results-heading">${title}</h1><div class="heavysearch-results-moredetails-cnt"><p>Good donor truck.</p>${place}</div>`,
+      );
+
+    const read = (pageUrl: string, key: string, body: string) => {
+      const out = KANDR_SOURCE.read(
+        { key, kind: "directory", url: pageUrl, expectedMime: "text/html", yardCode: "holland" },
+        {
+          finalUrl: pageUrl,
+          status: 200,
+          fetchedAt: Date.parse("2026-12-29T06:00:00.000Z"),
+          cache: { cfCacheStatus: null, ageSeconds: null },
+          contentType: "text/html",
+          bytes: body.length,
+          body,
+        },
+        {
+          state: {
+            cardsByUrl: {
+              [detailUrl]: {
+                id,
+                category: "99994",
+                titles: [title, title],
+                year: ["2018"],
+                make: ["FREIGHTLINER"],
+                model: ["CASCADIA"],
+                tags: [],
+              },
+            },
+            totalsByCategory: {},
+          },
+        },
+      );
+
+      if (out instanceof Promise) throw new Error("unexpected async");
+
+      return out;
+    };
+
+    const moved = "12 New Road, Holland, MI 49499";
+
+    expect(read(url, "kandr:list:0:1", listHtml(moved)).next).toHaveLength(1);
+    expect(read(detailUrl, "kandr:detail", detailHtml(moved)).cars).toHaveLength(1);
+
+    for (const foreign of ["12 Other Road, Lansing, MI 48901", "12 Foreign Rd"]) {
+      expect(() => read(url, "kandr:list:0:1", listHtml(foreign))).toThrow(/Holland, MI yard/u);
+      expect(() => read(detailUrl, "kandr:detail", detailHtml(foreign))).toThrow(
+        /Holland, MI yard/u,
+      );
+    }
+  });
 });

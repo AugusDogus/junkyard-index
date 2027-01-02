@@ -110,7 +110,7 @@ function buildFenixHtml(opts: {
   const splash = opts.includeSplash === false ? "" : buildYardCards();
   const footer = opts.footerHtml ?? "";
 
-  return `<html><body class="${opts.bodyClass}">${splash}<p>View the full inventory of cars placed in our yard. Our inventory is always being updated.</p>
+  return `<html><head><title>Inventory - Fenix U-Pull</title></head><body class="${opts.bodyClass}">${splash}<p>View the full inventory of cars placed in our yard. Our inventory is always being updated.</p>
 <table id="inv-table"><thead><tr>${thDate}<th>Make</th>${thModel}<th>Year</th><th>Row</th><th>VIN</th><th>Stock Number</th><th>Location</th><th>Image</th><th></th></tr></thead><tbody>${trs}</tbody></table>
 <div class="fnx-pagination"><span>${opts.page} of ${opts.lastPage}</span><a href="${base}&amp;pg=${opts.page + 1}">&gt;</a><a href="${base}&amp;pg=${opts.lastPage}">&gt;&gt;</a></div>${footer}</body></html>`;
 }
@@ -488,6 +488,20 @@ describe("fenix unified-engine source", () => {
         },
       },
     ]);
+
+    // Another business on the same page stops the yard, even with Elmira's own footer
+    expect(() =>
+      FENIX_SOURCE.read(
+        page1,
+        mkBody(
+          buildFenixHtml({ ...baseOpts, footerHtml: buildYardFooter("elmira") }).replaceAll(
+            "Fenix U-Pull",
+            "Corning Auto Parts",
+          ),
+        ),
+        { state: start.initialState },
+      ),
+    ).toThrow("Fenix active inventory ownership or public scope changed for elmira.");
 
     // Broken #fullScreenLocationSelector still fails even if footer is intact
     const brokenSplash = buildFenixHtml({

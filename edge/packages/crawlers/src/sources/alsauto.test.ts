@@ -350,6 +350,15 @@ test("does not reuse prior VINs and the engine holds a real VIN loss above 30%",
   expect(held.vehicles).toHaveLength(0);
 });
 
+test.each(["'", "\u2019", "&#39;", "&#039;", "&#x27;", "&apos;"])(
+  "accepts the yard name written with %s",
+  (apostrophe) => {
+    const html = opening.replace("Al's Auto Salvage", `Al${apostrophe}s Auto Salvage`);
+
+    expect(parseAlsautoListing(html, 1).cards).toHaveLength(18);
+  },
+);
+
 test("rejects malformed lots, foreign yard evidence, missing cards and broken pagination", () => {
   for (const lot of ["", "1234567", "123456789", "12345ABC", "1234 5678"]) {
     expect(() =>

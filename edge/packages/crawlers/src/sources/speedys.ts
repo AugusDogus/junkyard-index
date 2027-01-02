@@ -207,6 +207,11 @@ function parseDetail(raw: string, post: SpeedysPost): SpeedysRow {
     throw new Error("Speedys primary donor heading changed.");
   }
 
+  // Each car names its own yard. A new street in Richmond is fine, another town is not.
+  if (!/\bRichmond,? (?:VA|Virginia)\b/iu.test(plainHtmlText(header))) {
+    throw new Error("Speedys donor is not listed at the Richmond, VA yard.");
+  }
+
   const years = [post.year, plainHtmlText(ymm[1]?.[2] ?? "")];
   const makeClaims = [post.make, plainHtmlText(makes[0]?.[1] ?? "")];
   const models = [post.model, plainHtmlText(ymm[0]?.[2] ?? "")];

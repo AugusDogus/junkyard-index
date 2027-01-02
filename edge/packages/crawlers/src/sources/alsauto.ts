@@ -316,7 +316,7 @@ export function parseAlsautoListing(html: string, page: number): AlsautoListingP
 
   const owner =
     html.includes(`<link rel="canonical" href="${CATALOG_URL}">`) &&
-    /\bAl(?:['’]|&#0*39;|&#8217;|&rsquo;|&apos;)s Auto Salvage\b/u.test(html);
+    /\bAl(?:['’]|&#(?:0*39|x0*27|8217|x2019);|&apos;|&rsquo;)s Auto Salvage\b/iu.test(html);
 
   if (owner === false) throw new Error("Al's Franklin yard name or catalog changed.");
 

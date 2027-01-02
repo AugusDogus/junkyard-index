@@ -55,9 +55,14 @@ export const pageContacts = (
   fields.length === 0 ? [] : [{ kind: "page", yardCode, html, fields }];
 
 const NOT_SHOWN = "not shown";
+const OR = " or ";
 const MAX_CANDIDATES = 3;
 const MAX_OBSERVED_CHARS = 80;
-const PHONE_GAP = String.raw`[\s.()\-\u2010-\u2015]*`;
+const MAX_JOINED_CHARS = 120;
+const PHONE_GAP = String.raw`[\s.()\-\u2010-\u2015]{0,6}`;
+/** A ZIP or Canadian postal code. Five digits before "miles" are a car's mileage. */
+
+const POSTAL = String.raw`(?:\d{5}(?!\d|\s*[Mm][Ii](?:[Ll][Ee][Ss]?)?\b)|[A-Z]\d[A-Z]\s?\d[A-Z]\d)`;
 
 const ABBREVIATIONS: ReadonlyMap<string, string> = new Map([
   ["street", "st"],
@@ -98,27 +103,77 @@ const PHONE_RE = new RegExp(
   "gu",
 );
 
-/** A street number through its ZIP or postal code. A model year or the end of a
- * phone number beside it is not part of it, and would change with the cars. */
-const STREET_RE =
-  /(?<![\w$.\-\u2010-\u2015])(?!(?:19|20)\d{2}\s+(?:\D{1,40}\s)?\d{1,4}\s)[1-9]\d{0,5}(?:[\s,]+[A-Za-z0-9][\w.'#-]*){2,9},?\s+[A-Z]{2}\.?,?\s+(?:\d{5}(?!\d)|[A-Z]\d[A-Z]\s?\d[A-Z]\d)/gu;
+// Every repeat below has a limit, so one huge unbroken word on a page stays cheap to read.
 
-const CITY_STATE_RE =
-  /([A-Z][A-Za-z.'-]+(?: [A-Z][A-Za-z.'-]+){0,2}),?\s+([A-Z]{2})\.?,?\s+(?:\d{5}(?!\d)|[A-Z]\d[A-Z]\s?\d[A-Z]\d)/gu;
+/** A street number through its ZIP or postal code. */
+const STREET_RE = new RegExp(
+  String.raw`(?<![\w$.\-\u2010-\u2015])[1-9]\d{0,5}(?:[\s,]{1,4}[A-Za-z0-9][\w.'#-]{0,30}){2,9},?\s[A-Z]{2}\.?,?\s${POSTAL}`,
+  "gu",
+);
 
-const POSTAL_RE =
-  /(?:\b[A-Z]{2}\.?,?\s+|"postalCode"\s*:\s*")(\d{5}(?!\d)|[A-Z]\d[A-Z]\s?\d[A-Z]\d)/gu;
+const STREET_TYPE_RE =
+  /\b(?:st|street|rd|road|blvd|boulevard|ave?|avenue|dr|drive|hwy|highway|ln|lane|ct|court|pl|place|pkwy|parkway|cir|circle|ter|terrace|trl|trail|tpke|turnpike|pike|rt|rte|route|way|loop|sq|square)\b/iu;
 
-const EMAIL_RE = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/gu;
+const CITY_STATE_RE = new RegExp(
+  String.raw`(?<![A-Za-z.'-])([A-Z][A-Za-z.'-]{1,30}(?: [A-Z][A-Za-z.'-]{1,30}){0,2}),?\s([A-Z]{2})\.?,?\s${POSTAL}`,
+  "gu",
+);
 
-/** Site text goes into a message an agent reads, so it stays one short plain line. */
+const POSTAL_RE = new RegExp(
+  String.raw`(?:\b[A-Z]{2}\.?,?\s|"postalCode"\s?:\s?")(${POSTAL})`,
+  "gu",
+);
+
+const EMAIL = String.raw`[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,5}`;
+const EMAIL_RE = new RegExp(String.raw`(?<![\w.+-])${EMAIL}`, "gu");
+const ONLY_EMAIL_RE = new RegExp(`^${EMAIL}$`, "u");
+const DIALED_RE = /[+(]?\d[\d\s().\-\u2010-\u2015]{5,22}\d/u;
+const MODEL_YEAR_RE = /^(?:19|20)\d{2}$/u;
+
+/** Site text goes inside quotes in a message an agent reads, so it stays one short
+ * plain line that cannot close them. */
 const clean = (value: string): string =>
   value
+    .replace(/["'`\uFF02\uFF07\p{Pi}\p{Pf}]/gu, "")
     .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
     .replace(/[\u2010-\u2015]/gu, "-")
     .trim()
     .slice(0, MAX_OBSERVED_CHARS)
     .trim();
+
+/** What a notice may show for a field. A phone is only its number, an email only its address. */
+function shownValue(field: ContactField, value: string): string {
+  if (field === "phone") return clean(DIALED_RE.exec(value)?.[0] ?? "");
+
+  return field === "email" && !ONLY_EMAIL_RE.test(value.trim()) ? "" : clean(value);
+}
+
+/**
+ * Drops what stands before the street number, such as a car's model year or stock
+ * number. It would change with the cars and send the same notice again.
+ */
+function streetOnly(match: string): string {
+  const numbers = [...match.matchAll(/(?<![\w.'#-])\d{1,6}(?![\w'#-])/gu)];
+
+  const start = numbers.findLastIndex(({ index }, i) =>
+    STREET_TYPE_RE.test(match.slice(index, numbers[i + 1]?.index)),
+  );
+
+  if (start < 0) return MODEL_YEAR_RE.test(numbers[0]?.[0] ?? "") ? "" : match;
+
+  const number = numbers[start];
+  const before = numbers[start - 1];
+
+  // "15980 32 Mile Rd" starts at the first number, "2012 840 Interchange Drive" at the second.
+  const isStreetName =
+    number !== undefined &&
+    before !== undefined &&
+    number[0].length <= 2 &&
+    before.index + before[0].length + 1 === number.index &&
+    !MODEL_YEAR_RE.test(before[0]);
+
+  return match.slice((isStreetName ? before : number)?.index);
+}
 
 const addressKey = (value: string): string =>
   value
@@ -230,10 +285,19 @@ function readPageDetails(html: string): PageDetails {
       for (const link of [attribs.href, attribs.src, attribs["data-src"]]) {
         const href = link?.trim() ?? "";
 
-        if (/^tel:/iu.test(href))
-          phones.push(href.slice(4).replace(/^\/+/u, "").replaceAll("%20", " "));
-        else if (/^mailto:/iu.test(href)) emails.push(href.slice(7).split("?")[0] ?? "");
-        else if (isMapLink(href)) maps.push(href.startsWith("//") ? `https:${href}` : href);
+        if (/^tel:/iu.test(href)) {
+          const dialed = href
+            .slice(4, 100)
+            .replace(/%(?:20|28|29|2B|2D)/giu, (code) => decodeURIComponent(code));
+
+          phones.push(DIALED_RE.exec(dialed)?.[0] ?? "");
+        } else if (/^mailto:/iu.test(href)) {
+          const email = (href.slice(7).split("?")[0] ?? "").replaceAll("%20", " ").trim();
+
+          if (ONLY_EMAIL_RE.test(email)) emails.push(email);
+        }
+
+        if (isMapLink(href)) maps.push(href.startsWith("//") ? `https:${href}` : href);
       }
     },
     ontext(chunk) {
@@ -294,7 +358,7 @@ function isOnPage(field: ContactField, key: string, page: PageDetails, yard: Yar
 function pageCandidates(field: ContactField, page: PageDetails): readonly string[] {
   switch (field) {
     case "address":
-      return matches(page.text, STREET_RE);
+      return matches(page.text, STREET_RE).map(streetOnly);
     case "city":
       return matches(page.text, CITY_STATE_RE, 1);
     case "state":
@@ -312,17 +376,24 @@ function pageCandidates(field: ContactField, page: PageDetails): readonly string
 
 function listCandidates(field: ContactField, page: PageDetails, yard: YardDefinition): string {
   const found = new Map<string, string>();
+  let length = 0;
 
   for (const candidate of pageCandidates(field, page)) {
     const key = contactKey(field, candidate, yard);
-    const shown = clean(candidate);
+    const shown = shownValue(field, candidate);
 
-    if (key.length > 0 && shown.length > 0 && !found.has(key)) found.set(key, shown);
+    if (key.length === 0 || shown.length === 0 || found.has(key)) continue;
+
+    length += shown.length + (found.size > 0 ? OR.length : 0);
+
+    if (length > MAX_JOINED_CHARS) break;
+
+    found.set(key, shown);
 
     if (found.size === MAX_CANDIDATES) break;
   }
 
-  return found.size === 0 ? NOT_SHOWN : [...found.values()].join(" or ");
+  return found.size === 0 ? NOT_SHOWN : [...found.values()].join(OR);
 }
 
 /** Compares one observation with our metadata. Only the result is kept, never the page. */
@@ -376,7 +447,7 @@ export function compareContacts(
     const theirs = seen ?? "";
     const same = contactKey(field, ours, yard) === contactKey(field, theirs, yard);
 
-    return [finding(field, ours || "none", same ? null : clean(theirs) || NOT_SHOWN)];
+    return [finding(field, ours || "none", same ? null : shownValue(field, theirs) || NOT_SHOWN)];
   });
 }
 

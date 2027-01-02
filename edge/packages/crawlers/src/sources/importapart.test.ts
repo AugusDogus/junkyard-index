@@ -30,33 +30,38 @@ const DETAIL_HTML = `<html><head>${JSON_LD}</head><body>
 </rte-formatter></div>
 </body></html>`;
 
+function recordingOf(detailHtml: string): RecordedRun {
+  const mk = (url: string, bodyText: string) => ({
+    envelope: {
+      version: 1 as const,
+      source: "importapart" as const,
+      day: "2026-12-29" as const,
+      runId: "test-ia",
+      request: { method: "GET", url },
+      response: { status: 200, finalUrl: url, headers: { "content-type": "text/html" } },
+    },
+    bodyText,
+  });
+
+  return {
+    source: "importapart",
+    day: "2026-12-29",
+    runId: "test-ia",
+    pages: [
+      mk("https://importapart.com/blogs/part-outs", LIST_HTML),
+      mk("https://importapart.com/blogs/part-outs/2006-bmw-330i-e90-part-out", detailHtml),
+    ],
+  };
+}
+
+const replay = (detailHtml: string) =>
+  Effect.runPromise(
+    replayRecordedRun({ definition: IMPORTAPART_SOURCE, recording: recordingOf(detailHtml) }),
+  );
+
 describe("importapart unified-engine source", () => {
   test("verifies JSON-LD identity, traverses Shopify blog catalog and detail, and matches BMW chassis family", async () => {
-    const mk = (url: string, bodyText: string) => ({
-      envelope: {
-        version: 1 as const,
-        source: "importapart" as const,
-        day: "2026-12-29" as const,
-        runId: "test-ia",
-        request: { method: "GET", url },
-        response: { status: 200, finalUrl: url, headers: { "content-type": "text/html" } },
-      },
-      bodyText,
-    });
-
-    const recording: RecordedRun = {
-      source: "importapart",
-      day: "2026-12-29",
-      runId: "test-ia",
-      pages: [
-        mk("https://importapart.com/blogs/part-outs", LIST_HTML),
-        mk("https://importapart.com/blogs/part-outs/2006-bmw-330i-e90-part-out", DETAIL_HTML),
-      ],
-    };
-
-    const res = await Effect.runPromise(
-      replayRecordedRun({ definition: IMPORTAPART_SOURCE, recording }),
-    );
+    const res = await replay(DETAIL_HTML);
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
     expect(res.vehicles.length).toBe(1);
@@ -64,5 +69,29 @@ describe("importapart unified-engine source", () => {
     expect(res.vehicles[0]?.vehicle.make).toBe("BMW");
     expect(res.vehicles[0]?.vehicle.model).toBe("330i");
     expect(res.vehicles[0]?.vehicle.stockNumber).toBe("IA-2601");
+  });
+
+  test("a new street in the same town still publishes, and a car listed in another town does not", async () => {
+    const moved = await replay(
+      DETAIL_HTML.replace(
+        "Located at 7373 Hazelwood Ave, Hazelwood, MO 63042",
+        "Located at 12 New Road, Hazelwood, Missouri 63099",
+      ),
+    );
+
+    expect(moved.vehicles).toHaveLength(1);
+
+    for (const foreign of [
+      "Located at 12 Other Road, St. Louis, MO 63101",
+      "Located at 7373 Hazelwood Ave, St. Louis, MO 63101",
+      "12 Foreign Rd",
+    ]) {
+      const res = await replay(
+        DETAIL_HTML.replace("Located at 7373 Hazelwood Ave, Hazelwood, MO 63042", foreign),
+      );
+
+      expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome), foreign).toBe(false);
+      expect(res.vehicles, foreign).toHaveLength(0);
+    }
   });
 });
