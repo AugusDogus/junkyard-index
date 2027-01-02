@@ -62,7 +62,9 @@ function harness() {
     options: {
       contract: alliedFixtureContract,
       previousUniqueInventory: null,
-      readPage: (url: string) => {
+      readPage: (
+        url: string,
+      ): Effect.Effect<string, ReturnType<typeof AlliedResult.error>> => {
         requests.push(url);
         const raw = docs.get(url);
         return raw === undefined
@@ -246,6 +248,110 @@ test("Allied accepts a one-car empty model page and refuses larger badged emptie
       expect(outcome.left.message).toContain("Prior inventory is preserved");
     }
     expect(h.batches).toEqual([]);
+  }
+});
+
+function emptiedIlx() {
+  const ilx = alliedFixture("model-ilx");
+  const deck = alliedElements(ilx, "div", (tag) =>
+    alliedClass(tag, "card-deck"),
+  )[0];
+  if (!deck) throw new Error("Saved ILX card deck missing");
+  return ilx.replace(
+    deck.body,
+    '<div class="alert alert-warning" role="alert"><h3>No Results Found. Try Browsing Our Parts Or Search Again</h3></div>',
+  );
+}
+
+async function crawlToEnd(options: ReturnType<typeof harness>["options"]) {
+  let cursor: unknown = undefined;
+  for (;;) {
+    const chunk = await Effect.runPromise(
+      Effect.either(streamAlliedInventory({ ...options, startCursor: cursor })),
+    );
+    if (Either.isLeft(chunk) || chunk.right.status === "complete") return chunk;
+    cursor = chunk.right.cursor;
+  }
+}
+
+test("Allied refuses another model's empty page", async () => {
+  for (const heading of ["HONDA CIVIC", "PLYMOUTH PASS/", "ACURA ILX HYBRID"]) {
+    const h = harness();
+    const page = emptiedIlx();
+    const changed = page.replace(
+      /(<h1\b[^>]*>[^<]*?Used\s+)ACURA ILX/,
+      `$1${heading}`,
+    );
+    expect(changed).not.toBe(page);
+    h.docs.set(ALLIED_ORIGIN + "/parts/ACURA/ILX/", changed);
+    const outcome = await crawlToEnd(h.options);
+    expect(Either.isLeft(outcome)).toBe(true);
+    if (Either.isLeft(outcome))
+      expect(outcome.left.message).toContain("heading does not name ACURA ILX");
+    expect(h.batches).toEqual([]);
+  }
+});
+
+test("Allied lets only the sold one-car model leave the closing menus", async () => {
+  const make = ALLIED_ORIGIN + "/parts/ACURA";
+  const directory = ALLIED_ORIGIN + "/parts/";
+  const badge = (path: string, from: number, to: number) => (raw: string) => {
+    const changed = raw.replace(
+      new RegExp(`(${path}"[\\s\\S]*?<span\\b[^>]*>\\s*)${from}(\\s*</span>)`),
+      `$1${to}$2`,
+    );
+    expect(changed).not.toBe(raw);
+    return changed;
+  };
+  const cases = [
+    // The model badge and its make badge each drop by the one sold car.
+    {
+      publishes: true,
+      empty: true,
+      closing: {
+        [make]: badge("parts/ACURA/ILX/", 1, 0),
+        [directory]: badge("parts/ACURA", 11, 10),
+      },
+    },
+    // The model leaves its menu altogether.
+    { publishes: true, empty: true, closing: { [make]: () => emptiedIlx() } },
+    {
+      publishes: false,
+      empty: true,
+      closing: { [directory]: badge("parts/ACURA", 11, 9) },
+    },
+    {
+      publishes: false,
+      empty: true,
+      closing: { [make]: badge("parts/ACURA/ILX/", 1, 2) },
+    },
+    // Without an empty model page, the same drop is ordinary drift.
+    {
+      publishes: false,
+      empty: false,
+      closing: { [make]: badge("parts/ACURA/ILX/", 1, 0) },
+    },
+  ];
+  for (const { publishes, empty, closing } of cases) {
+    const h = harness();
+    if (empty) h.docs.set(ALLIED_ORIGIN + "/parts/ACURA/ILX/", emptiedIlx());
+    const changes = new Map<string, (raw: string) => string>(
+      Object.entries(closing),
+    );
+    const seen = new Set<string>();
+    const outcome = await crawlToEnd({
+      ...h.options,
+      readPage: (url: string) => {
+        const change = seen.has(url) ? changes.get(url) : undefined;
+        seen.add(url);
+        const read = h.options.readPage(url);
+        return change ? Effect.map(read, change) : read;
+      },
+    });
+    expect(Either.isRight(outcome)).toBe(publishes);
+    if (Either.isLeft(outcome))
+      expect(outcome.left.message).toContain("closing graph drift");
+    expect(h.batches.flat().length > 0).toBe(publishes);
   }
 });
 

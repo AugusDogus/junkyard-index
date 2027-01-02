@@ -2,6 +2,7 @@ import type { AlliedContract } from "./allied-contract";
 import { AlliedCursor } from "./allied-cursor";
 import { ALLIED_ARRIVALS, ALLIED_MAKES, ALLIED_ORIGIN } from "./allied-html";
 import { IisModelRoute } from "./iis-model-route";
+import type { IisControl } from "./iis-schema";
 import {
   parseAlliedArrivals,
   parseAlliedDirectory,
@@ -77,6 +78,24 @@ export function alliedNextUrl(
         ),
       };
   }
+}
+
+/** Applies only the badge drops explained by one-car models that read as empty:
+ * the model or its make may lose that many donors, or leave once none remain. */
+function afterSellOuts(
+  opening: readonly IisControl[],
+  closing: readonly IisControl[],
+  sold: ReadonlyMap<string, number>,
+): IisControl[] {
+  return opening.flatMap((control) => {
+    const allowed = sold.get(control.path) ?? 0;
+    const now = closing.find((other) => other.path === control.path);
+    if (!now) return control.count <= allowed ? [] : [control];
+    const dropped = control.count - now.count;
+    return dropped > 0 && dropped <= allowed
+      ? [{ ...control, count: now.count }]
+      : [control];
+  });
 }
 
 export function alliedAdvance(
@@ -205,10 +224,27 @@ export function alliedAdvance(
                 } as const);
         if (!parsed.ok) return parsed;
         actual = { ok: true, value: alliedHash(parsed.value) };
+        const sold = new Map<string, number>();
+        for (const page of cursor.pages) {
+          const context = page.context;
+          if (
+            context.kind !== "model" ||
+            !page.nativeEmpty ||
+            context.model.count !== 1
+          )
+            continue;
+          const path =
+            cursor.closingIndex === 1 ? context.make.path : context.model.path;
+          sold.set(path, (sold.get(path) ?? 0) + 1);
+        }
         expected = alliedHash(
-          cursor.closingIndex === 1
-            ? cursor.makes
-            : cursor.menus[cursor.closingIndex - 2]?.models,
+          afterSellOuts(
+            cursor.closingIndex === 1
+              ? cursor.makes
+              : (cursor.menus[cursor.closingIndex - 2]?.models ?? []),
+            parsed.value,
+            sold,
+          ),
         );
       }
       if (!actual.ok) return actual;
