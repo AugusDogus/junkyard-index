@@ -2,6 +2,7 @@ import { Duration, Effect, Either, Option } from "effect";
 import {
   PROVIDER_CHUNK_WALL_LIMIT,
   ProviderChunkClock,
+  ProviderRefusedDeferred,
 } from "./provider-chunk-clock";
 import { z } from "zod";
 import {
@@ -15,6 +16,7 @@ import {
 import {
   HollanderstoresCursor,
   hollanderstoresMissing,
+  type HollanderstoresPreservedYard,
   type HollanderstoresState,
 } from "./hollanderstores-cursor";
 import {
@@ -57,6 +59,302 @@ import {
  * when it changes while the census reads it.
  */
 export const HOLLANDERSTORES_CENSUS_LIFETIME_MS = 8 * 60 * 60 * 1000;
+
+/**
+ * Consecutive initial opening read failures (with zero healthy yards opened)
+ * before failing closed on a platform-wide Hollander outage or IP block.
+ */
+export const HOLLANDERSTORES_OPENING_CIRCUIT_BREAKER = 5;
+
+/**
+ * Maximum fraction of yards allowed to fail reading (opening or closing HTTP,
+ * timeout, or parse failures) before treating the run as a systemic outage and
+ * failing closed with zero published inventory.
+ */
+export const HOLLANDERSTORES_MAX_READ_FAILURE_RATIO = 0.5;
+const HOLLANDERSTORES_MAX_READ_FAILURES = Math.floor(
+  HOLLANDERSTORES_YARDS.length * HOLLANDERSTORES_MAX_READ_FAILURE_RATIO,
+);
+
+const YARD_INDEX_BY_CODE = new Map<string, number>(
+  HOLLANDERSTORES_YARDS.map((yard, index) => [yard.code, index]),
+);
+const OPENING_READ_FAILURE_MARKER = " opening read failed: ";
+const CLOSING_READ_FAILURE_MARKER = " closing read failed: ";
+
+function isReadFailureEntry(entry: HollanderstoresPreservedYard): boolean {
+  return (
+    entry.reason.includes(OPENING_READ_FAILURE_MARKER) ||
+    entry.reason.includes(CLOSING_READ_FAILURE_MARKER)
+  );
+}
+
+function isChunkDeferralError(error: HollanderstoresRequestError): boolean {
+  if (!ProviderChunkClock.isDeferral(error)) return false;
+  // HTTP 503 ("origin-unavailable") on one yard's subdomain is isolated per
+  // yard so a single down storefront never stalls 71 healthy siblings; chunk
+  // allowance deferrals and HTTP 429 rate limits still defer the chunk.
+  if (
+    error instanceof ProviderRefusedDeferred &&
+    error.failure.fault.kind === "origin-unavailable"
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function hollanderstoresReadFailureReason(
+  yard: HollanderstoresYard,
+  phase: "opening" | "closing",
+  error: unknown,
+): string {
+  const detail = error instanceof Error ? error.message : String(error);
+  return hollanderstoresPreservedReason(
+    `${yard.code} ${phase} read failed: ${detail}. This yard publishes nothing this run and keeps its previously published inventory; the other yards still publish.`,
+  );
+}
+
+function addPreservedYard(
+  existing: readonly HollanderstoresPreservedYard[] | undefined,
+  entry: HollanderstoresPreservedYard,
+): HollanderstoresPreservedYard[] {
+  const byCode = new Map<string, HollanderstoresPreservedYard>(
+    (existing ?? []).map((item) => [item.code, item]),
+  );
+  byCode.set(entry.code, entry);
+  return [...byCode.values()].sort(
+    (left, right) =>
+      (YARD_INDEX_BY_CODE.get(left.code) ?? Number.MAX_SAFE_INTEGER) -
+      (YARD_INDEX_BY_CODE.get(right.code) ?? Number.MAX_SAFE_INTEGER),
+  );
+}
+
+function nextOpenedYardIndex(
+  fromIndex: number,
+  pages: readonly { readonly yard: string }[],
+): number {
+  const openedCodes = new Set(pages.map((page) => page.yard));
+  let index = fromIndex;
+  while (index < HOLLANDERSTORES_YARDS.length) {
+    const candidate = HOLLANDERSTORES_YARDS[index];
+    if (candidate && openedCodes.has(candidate.code)) return index;
+    index++;
+  }
+  return HOLLANDERSTORES_YARDS.length;
+}
+
+function preserveFailedYard(
+  currentState: HollanderstoresState,
+  yard: HollanderstoresYard,
+  index: number,
+  phase: "opening" | "closing",
+  error: unknown,
+): HollanderstoresState | { phase: "failed"; errors: string[] } {
+  const preserved = addPreservedYard(currentState.preserved, {
+    code: yard.code,
+    reason: hollanderstoresReadFailureReason(yard, phase, error),
+  });
+  const readFailures = preserved.filter(isReadFailureEntry);
+  if (
+    phase === "opening" &&
+    currentState.pages.length === 0 &&
+    preserved.length >= HOLLANDERSTORES_OPENING_CIRCUIT_BREAKER
+  ) {
+    return {
+      phase: "failed",
+      errors: [
+        `Hollander Stores opening circuit breaker tripped: first ${preserved.length} yards failed to open with 0 healthy yards, so nothing publishes and all previously published inventory is preserved; a fresh crawl later today retries. First reasons follow.`,
+        ...preserved.slice(0, 3).map((item) => item.reason),
+      ],
+    };
+  }
+  if (readFailures.length > HOLLANDERSTORES_MAX_READ_FAILURES) {
+    return {
+      phase: "failed",
+      errors: [
+        `Hollander Stores read failures exceeded systemic outage threshold (${readFailures.length} of ${HOLLANDERSTORES_YARDS.length} yards failed to read), so nothing publishes and all previously published inventory is preserved; a fresh crawl later today retries. First reasons follow.`,
+        ...readFailures.slice(0, 3).map((item) => item.reason),
+      ],
+    };
+  }
+  const completed = {
+    source: currentState.source,
+    version: currentState.version,
+    scope: currentState.scope,
+    startedAt: currentState.startedAt || Date.now(),
+    previousAcceptedCount: currentState.previousAcceptedCount,
+    pages: currentState.pages,
+    pending: null,
+    decoded: currentState.decoded,
+    requests: currentState.requests + 1,
+    preserved,
+  };
+  if (phase === "opening") {
+    const openedCount = currentState.pages.length + preserved.length;
+    if (openedCount < HOLLANDERSTORES_YARDS.length) {
+      return { ...completed, phase: "opening" };
+    }
+    if (currentState.pages.length === 0) {
+      return {
+        phase: "failed",
+        errors: [
+          `Hollander Stores opening failed in all ${preserved.length} yards, so nothing publishes and all previously published inventory is preserved; a fresh crawl later today retries. First reasons follow.`,
+          ...preserved.slice(0, 3).map((item) => item.reason),
+        ],
+      };
+    }
+    return hollanderstoresMissing({ pages: currentState.pages }).length
+      ? { ...completed, phase: "decoding" }
+      : {
+          ...completed,
+          phase: "closing",
+          closed: nextOpenedYardIndex(0, currentState.pages),
+        };
+  }
+  const closed = nextOpenedYardIndex(index + 1, currentState.pages);
+  if (closed !== HOLLANDERSTORES_YARDS.length) {
+    return { ...completed, phase: "closing", closed };
+  }
+  if (preserved.length === HOLLANDERSTORES_YARDS.length) {
+    return {
+      phase: "failed",
+      errors: [
+        `Hollander Stores failed or drifted in all ${preserved.length} yards, so nothing publishes and all previously published inventory is preserved; a fresh crawl later today retries. First reasons follow.`,
+        ...preserved.slice(0, 3).map((item) => item.reason),
+      ],
+    };
+  }
+  return { ...completed, phase: "ready", closed };
+}
+
+function advanceHollanderstoresPayload(
+  currentState: HollanderstoresState,
+  yard: HollanderstoresYard,
+  index: number,
+  pageNumber: number,
+  phase: "opening" | "closing",
+  payload:
+    | { readonly kind: "raw"; readonly html: string }
+    | { readonly kind: "slice"; readonly slice: HollanderstoresRosterSlice },
+):
+  | HollanderstoresState
+  | { phase: "failed"; errors: string[] }
+  | { phase: "missing-opening" } {
+  const common = {
+    source: currentState.source,
+    version: currentState.version,
+    scope: currentState.scope,
+    startedAt: currentState.startedAt || Date.now(),
+    previousAcceptedCount: currentState.previousAcceptedCount,
+    pages: currentState.pages,
+    pending: currentState.pending,
+    decoded: currentState.decoded,
+    requests: currentState.requests + 1,
+    ...(currentState.preserved ? { preserved: currentState.preserved } : {}),
+  };
+  let parsed:
+    | {
+        readonly kind: "pending";
+        readonly combined: NonNullable<HollanderstoresState["pending"]>;
+      }
+    | {
+        readonly kind: "page";
+        readonly page: HollanderstoresState["pages"][number];
+      }
+    | { readonly kind: "error"; readonly cause: unknown };
+  try {
+    const slice =
+      payload.kind === "slice"
+        ? payload.slice
+        : parseHollanderstoresRoster(payload.html, yard, pageNumber);
+    if (currentState.pending && currentState.pending.total !== slice.total)
+      throw new Error(
+        "Hollander Stores published total changed between list pages",
+      );
+    const combined = {
+      yard: yard.code,
+      total: slice.total,
+      rows: [...(currentState.pending?.rows ?? []), ...slice.rows],
+    };
+    if (
+      new Set(combined.rows.map((row) => row.url)).size !== combined.rows.length
+    )
+      throw new Error(
+        "Hollander Stores repeated a destination between list pages",
+      );
+    parsed =
+      slice.nextPage !== null
+        ? { kind: "pending", combined }
+        : {
+            kind: "page",
+            page: HollanderstoresPageSchema.parse(combined),
+          };
+  } catch (cause) {
+    parsed = { kind: "error", cause };
+  }
+  if (parsed.kind === "error") {
+    return preserveFailedYard(currentState, yard, index, phase, parsed.cause);
+  }
+  if (parsed.kind === "pending") {
+    return currentState.phase === "opening"
+      ? { ...common, phase: "opening", pending: parsed.combined }
+      : currentState.phase === "closing"
+        ? {
+            ...common,
+            phase: "closing",
+            closed: currentState.closed,
+            pending: parsed.combined,
+          }
+        : { ...common, phase: "opening", pending: parsed.combined };
+  }
+  const page = parsed.page;
+  const completed = { ...common, pending: null };
+  if (currentState.phase === "opening") {
+    const pages = [...currentState.pages, page];
+    const nextOpenedCount =
+      pages.length + (currentState.preserved?.length ?? 0);
+    if (nextOpenedCount < HOLLANDERSTORES_YARDS.length) {
+      return { ...completed, pages, phase: "opening" };
+    }
+    return hollanderstoresMissing({ pages }).length
+      ? { ...completed, pages, phase: "decoding" }
+      : {
+          ...completed,
+          pages,
+          phase: "closing",
+          closed: nextOpenedYardIndex(0, pages),
+        };
+  }
+  const opening = currentState.pages.find((entry) => entry.yard === yard.code);
+  if (!opening) return { phase: "missing-opening" };
+  // A yard whose census drifted is preserved: it publishes nothing
+  // this run and its previous inventory stays. The others publish.
+  const error = hollanderstoresCensusError(opening, page);
+  const preserved = error
+    ? addPreservedYard(currentState.preserved, {
+        code: yard.code,
+        reason: hollanderstoresPreservedReason(error),
+      })
+    : (currentState.preserved ?? []);
+  const closed = nextOpenedYardIndex(index + 1, currentState.pages);
+  if (closed !== HOLLANDERSTORES_YARDS.length) {
+    return preserved.length
+      ? { ...completed, phase: "closing", closed, preserved }
+      : { ...completed, phase: "closing", closed };
+  }
+  if (preserved.length === HOLLANDERSTORES_YARDS.length) {
+    return {
+      phase: "failed",
+      errors: [
+        `Hollander Stores closing census drifted in all ${preserved.length} yards, so nothing publishes and all previously published inventory is preserved; a fresh crawl later today retries. First reasons follow.`,
+        ...preserved.slice(0, 3).map((item) => item.reason),
+      ],
+    };
+  }
+  return preserved.length
+    ? { ...completed, phase: "ready", closed, preserved }
+    : { ...completed, phase: "ready", closed };
+}
 
 const decodedMakes = z.record(
   z.string().regex(/^[A-HJ-NPR-Z0-9]{17}$/),
@@ -190,7 +488,7 @@ export function streamHollanderstoresInventory<E, R>(
             return deferred.value;
           }
           const rawDecoded = item.result.right;
-          const currentState = state;
+          const currentState: HollanderstoresState = state;
           const decoded = yield* hollanderstoresAttempt(
             "VIN batch values",
             () => decodedMakes.parse(rawDecoded),
@@ -205,6 +503,9 @@ export function streamHollanderstoresInventory<E, R>(
             pending: currentState.pending,
             decoded: currentState.decoded,
             requests: currentState.requests + 1,
+            ...(currentState.preserved
+              ? { preserved: currentState.preserved }
+              : {}),
           };
           const next = yield* hollanderstoresAttempt(
             "VIN batch membership",
@@ -228,7 +529,12 @@ export function streamHollanderstoresInventory<E, R>(
                 values[vin] = make;
               }
               return Object.keys(values).length === missing.length
-                ? { ...common, decoded: values, phase: "closing", closed: 0 }
+                ? {
+                    ...common,
+                    decoded: values,
+                    phase: "closing",
+                    closed: nextOpenedYardIndex(0, currentState.pages),
+                  }
                 : { ...common, decoded: values, phase: "decoding" };
             },
           );
@@ -253,8 +559,10 @@ export function streamHollanderstoresInventory<E, R>(
         continue;
       }
 
+      const openedCount =
+        current.pages.length + (current.preserved?.length ?? 0);
       const startIndex: number =
-        current.phase === "opening" ? current.pages.length : current.closed;
+        current.phase === "opening" ? openedCount : current.closed;
       const firstYard: HollanderstoresYard | undefined =
         HOLLANDERSTORES_YARDS[startIndex];
       if (!firstYard)
@@ -266,30 +574,43 @@ export function streamHollanderstoresInventory<E, R>(
         );
       const canBatchNonPaged =
         current.pending === null && !hollanderstoresIsSoloYard(firstYard);
-      const batchYards: HollanderstoresYard[] = [];
+      const phase: "opening" | "closing" =
+        current.phase === "opening" ? "opening" : "closing";
+      const openedCodes =
+        phase === "closing"
+          ? new Set(current.pages.map((page) => page.yard))
+          : null;
+      const batchTargets: Array<{
+        readonly yard: HollanderstoresYard;
+        readonly index: number;
+      }> = [];
       if (canBatchNonPaged) {
         const limit = Math.min(
           HOLLANDERSTORES_CHUNK_CONCURRENCY,
           budget - pagesProcessed,
-          HOLLANDERSTORES_YARDS.length - startIndex,
         );
-        for (let offset = 0; offset < limit; offset++) {
-          const candidate = HOLLANDERSTORES_YARDS[startIndex + offset];
-          if (!candidate || hollanderstoresIsSoloYard(candidate)) break;
-          batchYards.push(candidate);
+        for (
+          let idx = startIndex;
+          idx < HOLLANDERSTORES_YARDS.length && batchTargets.length < limit;
+          idx++
+        ) {
+          const candidate = HOLLANDERSTORES_YARDS[idx];
+          if (!candidate) break;
+          if (openedCodes !== null && !openedCodes.has(candidate.code))
+            continue;
+          if (hollanderstoresIsSoloYard(candidate)) break;
+          batchTargets.push({ yard: candidate, index: idx });
         }
       }
-      const phase: "opening" | "closing" =
-        current.phase === "opening" ? "opening" : "closing";
       const pageTargets: Array<{
         readonly yard: HollanderstoresYard;
         readonly index: number;
         readonly pageNumber: number;
       }> =
-        batchYards.length > 1
-          ? batchYards.map((yard, offset) => ({
+        batchTargets.length > 1
+          ? batchTargets.map(({ yard, index }) => ({
               yard,
-              index: startIndex + offset,
+              index,
               pageNumber: 1,
             }))
           : [
@@ -360,121 +681,49 @@ export function streamHollanderstoresInventory<E, R>(
         // Release raw HTML from the batch array as soon as it is consumed.
         fetchedPages[slot] = undefined;
         if (!fetched) continue;
-        if (Either.isLeft(fetched.result)) {
-          const deferred = yield* Effect.fail(fetched.result.left).pipe(
-            ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
-          );
-          if (Option.isNone(deferred)) {
-            pausedOnDeferral = true;
-            break;
-          }
-          return deferred.value;
-        }
-        const payload = fetched.result.right;
-        const currentState = state;
+        const currentState: HollanderstoresState = state;
         const { yard, index, pageNumber } = fetched.target;
-        const common = {
-          source: currentState.source,
-          version: currentState.version,
-          scope: currentState.scope,
-          startedAt: currentState.startedAt || Date.now(),
-          previousAcceptedCount: currentState.previousAcceptedCount,
-          pages: currentState.pages,
-          pending: currentState.pending,
-          decoded: currentState.decoded,
-          requests: currentState.requests + 1,
-        };
-        const next = yield* hollanderstoresAttempt(
-          "complete native card view " + yard.code,
-          (): HollanderstoresState | { phase: "failed"; errors: string[] } => {
-            const slice =
-              payload.kind === "slice"
-                ? payload.slice
-                : parseHollanderstoresRoster(payload.html, yard, pageNumber);
-            if (
-              currentState.pending &&
-              currentState.pending.total !== slice.total
-            )
-              throw new Error(
-                "Hollander Stores published total changed between list pages",
-              );
-            const combined = {
-              yard: yard.code,
-              total: slice.total,
-              rows: [...(currentState.pending?.rows ?? []), ...slice.rows],
-            };
-            if (
-              new Set(combined.rows.map((row) => row.url)).size !==
-              combined.rows.length
-            )
-              throw new Error(
-                "Hollander Stores repeated a destination between list pages",
-              );
-            if (slice.nextPage !== null)
-              return currentState.phase === "opening"
-                ? { ...common, phase: "opening", pending: combined }
-                : currentState.phase === "closing"
-                  ? {
-                      ...common,
-                      phase: "closing",
-                      closed: currentState.closed,
-                      ...(currentState.preserved && {
-                        preserved: currentState.preserved,
-                      }),
-                      pending: combined,
-                    }
-                  : { ...common, phase: "opening", pending: combined };
-            const page = HollanderstoresPageSchema.parse(combined);
-            const completed = { ...common, pending: null };
-            if (currentState.phase === "opening") {
-              const pages = [...currentState.pages, page];
-              if (pages.length < HOLLANDERSTORES_YARDS.length)
-                return { ...completed, pages, phase: "opening" };
-              return hollanderstoresMissing({ pages }).length
-                ? { ...completed, pages, phase: "decoding" }
-                : { ...completed, pages, phase: "closing", closed: 0 };
+        let next: HollanderstoresState | { phase: "failed"; errors: string[] };
+        if (Either.isLeft(fetched.result)) {
+          if (isChunkDeferralError(fetched.result.left)) {
+            const deferred = yield* Effect.fail(fetched.result.left).pipe(
+              ProviderChunkClock.unlessDeferred(pagesProcessed > 0),
+            );
+            if (Option.isNone(deferred)) {
+              pausedOnDeferral = true;
+              break;
             }
-            const opening = currentState.pages[index];
-            if (!opening) throw new Error("Missing opening yard census");
-            // A yard whose census drifted is preserved: it publishes nothing
-            // this run and its previous inventory stays. The others publish.
-            const error = hollanderstoresCensusError(opening, page);
-            const preserved = [
-              ...(currentState.phase === "closing"
-                ? (currentState.preserved ?? [])
-                : []),
-              ...(error
-                ? [
-                    {
-                      code: yard.code,
-                      reason: hollanderstoresPreservedReason(error),
-                    },
-                  ]
-                : []),
-            ];
-            const closed = index + 1;
-            if (closed !== HOLLANDERSTORES_YARDS.length)
-              return preserved.length
-                ? { ...completed, phase: "closing", closed, preserved }
-                : { ...completed, phase: "closing", closed };
-            // With every yard drifted there is nothing to publish.
-            if (preserved.length === HOLLANDERSTORES_YARDS.length)
-              return {
-                phase: "failed",
-                errors: [
-                  `Hollander Stores closing census drifted in all ${preserved.length} yards, so nothing publishes and all previously published inventory is preserved; a fresh crawl later today retries. First reasons follow.`,
-                  ...preserved.slice(0, 3).map((yard) => yard.reason),
-                ],
-              };
-            return preserved.length
-              ? { ...completed, phase: "ready", closed, preserved }
-              : { ...completed, phase: "ready", closed };
-          },
-        );
+            return deferred.value;
+          }
+          next = preserveFailedYard(
+            currentState,
+            yard,
+            index,
+            phase,
+            fetched.result.left,
+          );
+        } else {
+          const outcome = advanceHollanderstoresPayload(
+            currentState,
+            yard,
+            index,
+            pageNumber,
+            phase,
+            fetched.result.right,
+          );
+          if (outcome.phase === "missing-opening")
+            return yield* Effect.fail(
+              new HollanderstoresProviderError({
+                operation: "complete native card view " + yard.code,
+                cause: "Missing opening yard census",
+              }),
+            );
+          next = outcome;
+        }
         // A frozen opening cannot be repaired by re-POSTing the closing roster.
         // A failed result ends the durable source without workflow step retries.
-        // Every yard's census drifted while it was read, so a fresh crawl later
-        // in the day can pass.
+        // Every yard failed/drifted or a systemic outage threshold tripped, so
+        // a fresh crawl later in the day can pass.
         if (next.phase === "failed")
           return {
             ...empty,

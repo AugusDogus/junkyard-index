@@ -108,6 +108,13 @@ export function hollanderstoresSnapshot(
   };
   for (const yard of expectedYards) {
     const page = pages.find((page) => page.yard === yard.code);
+    if (preserved.has(yard.code)) {
+      if (page) {
+        accounting.recordsProcessed += page.rows.length;
+        accounting.recordsExcluded += page.rows.length;
+      }
+      continue;
+    }
     if (!page) {
       errors.push("Missing complete yard " + yard.code);
       continue;
@@ -117,10 +124,6 @@ export function hollanderstoresSnapshot(
       accounting.recordsProcessed += page.rows.length;
       accounting.recordsExcluded += page.rows.length;
     };
-    if (preserved.has(yard.code)) {
-      exclude();
-      continue;
-    }
     const tally = {
       code: yard.code,
       accepted: 0,

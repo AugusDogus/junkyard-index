@@ -3,9 +3,13 @@ import { Cause, Effect, Exit, Option } from "effect";
 import { validationRejectionKind } from "./ingestion-validation";
 import {
   HOLLANDERSTORES_CENSUS_LIFETIME_MS,
+  HOLLANDERSTORES_MAX_READ_FAILURE_RATIO,
+  HOLLANDERSTORES_OPENING_CIRCUIT_BREAKER,
   streamHollanderstoresInventory,
   type HollanderstoresStreamResult,
 } from "./hollanderstores-connector";
+import { ProviderRefusedDeferred } from "./provider-chunk-clock";
+import { ProviderFailure } from "./provider-failure";
 import {
   hollanderstoresSeed,
   HollanderstoresProviderError,
@@ -254,9 +258,9 @@ describe("Hollander Stores saved complete census", () => {
     expect(requests).toBe(HOLLANDERSTORES_YARDS.length);
     expect(closingReads).toBe(HOLLANDERSTORES_YARDS.length);
   }, 600_000);
-  test("provider failures never release partial inventory", async () => {
+  test("provider failures never release partial inventory and fail closed when all yards fail", async () => {
     let emitted = false;
-    const result = await Effect.runPromiseExit(
+    const singleFailure = await Effect.runPromise(
       streamHollanderstoresInventory({
         decodeBatch: decode,
         onBatch: () =>
@@ -272,8 +276,45 @@ describe("Hollander Stores saved complete census", () => {
           ),
       }),
     );
-    expect(result._tag).toBe("Failure");
+    // A single opening failure isolates that yard without emitting anything.
+    expect(singleFailure.status).toBe("paused");
+    expect(singleFailure.count).toBe(0);
+    expect(singleFailure.cursor.preserved?.map((yard) => yard.code)).toEqual([
+      HOLLANDERSTORES_YARDS[0].code,
+    ]);
     expect(emitted).toBe(false);
+
+    // Consecutive initial opening failures trip the opening circuit breaker
+    // and fail closed with zero published vehicles.
+    let readCalls = 0;
+    const allFailed = await Effect.runPromise(
+      streamHollanderstoresInventory({
+        maxPages: 8,
+        decodeBatch: decode,
+        onBatch: () =>
+          Effect.sync(() => {
+            emitted = true;
+          }),
+        readPage: () =>
+          Effect.sync(() => {
+            readCalls++;
+          }).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new HollanderstoresProviderError({
+                  operation: "test",
+                  cause: "blocked",
+                }),
+              ),
+            ),
+          ),
+      }),
+    );
+    expect(allFailed.status).toBe("failed");
+    expect(allFailed.count).toBe(0);
+    expect(allFailed.errors[0]).toContain("opening circuit breaker tripped");
+    expect(emitted).toBe(false);
+    expect(readCalls).toBeLessThanOrEqual(8);
 
     // Invalid decoder values must stop inside a chunk, before another request.
     // Each yard needs one saved row to validate the cursor, not the full census.
@@ -486,4 +527,302 @@ test("multi-page decoding chunks stop cleanly at the closing phase boundary", as
   expect(result.cursor.phase).toBe("closing");
   expect(result.pagesProcessed).toBe(2);
   expect(decodeCalls).toBe(2);
+});
+
+test("isolates single-yard opening failures (HTTP 500, 503, 403, parse) while publishing healthy siblings with zero data loss", async () => {
+  const lastYard = HOLLANDERSTORES_YARDS.at(-1);
+  if (!lastYard) throw new Error("Missing last Hollander yard");
+  const failedCodes = new Set<string>([
+    HOLLANDERSTORES_YARDS[0].code, // leblancsauto: HTTP 500
+    HOLLANDERSTORES_YARDS[2].code, // standardauto: HTTP 503 ProviderRefusedDeferred
+    HOLLANDERSTORES_YARDS[5].code, // piperautoparts: malformed/parse error
+    lastYard.code, // riteway (last yard): HTTP 403
+  ]);
+  const openingReads = new Map<string, number>();
+  const closingReads = new Map<string, number>();
+  const batches: Array<readonly { readonly locationCode: string }[]> = [];
+  const emittedYards: HollanderstoresYard[][] = [];
+  let cursor: HollanderstoresCursor = HollanderstoresCursor.initial();
+
+  while (cursor.phase !== "complete") {
+    const result = await Effect.runPromise(
+      streamHollanderstoresInventory({
+        startCursor: cursor,
+        maxPages: 8,
+        decodeBatch: decode,
+        onYards: (yards) =>
+          Effect.sync(() => {
+            emittedYards.push(yards);
+          }),
+        onBatch: (vehicles) =>
+          Effect.sync(() => {
+            batches.push(vehicles);
+          }),
+        readPage: (yard, _page, phase) => {
+          const tracker = phase === "opening" ? openingReads : closingReads;
+          tracker.set(yard.code, (tracker.get(yard.code) ?? 0) + 1);
+          if (phase === "opening") {
+            if (yard.code === HOLLANDERSTORES_YARDS[0].code) {
+              return Effect.fail(
+                new HollanderstoresProviderError({
+                  operation: yard.websiteUrl + "VehicleDealerSearch",
+                  cause: "Expected complete HTTP 200 text/html; received 500",
+                }),
+              );
+            }
+            if (yard.code === HOLLANDERSTORES_YARDS[2].code) {
+              return Effect.fail(
+                new ProviderRefusedDeferred({
+                  failure: new ProviderFailure({
+                    context: `Hollander Stores ${yard.websiteUrl}VehicleDealerSearch`,
+                    fault: {
+                      kind: "origin-unavailable",
+                      status: 503,
+                      retryAfterMs: null,
+                    },
+                  }),
+                  cooldown: {
+                    delayMs: 300_000,
+                    doubling: true,
+                    limitMs: 3_600_000,
+                  },
+                }),
+              );
+            }
+            if (yard.code === HOLLANDERSTORES_YARDS[5].code) {
+              return Effect.succeed(
+                fixture(yard.code).replace(
+                  `${yard.logo}</a>`,
+                  "Wrong Yard Logo</a>",
+                ),
+              );
+            }
+            if (yard.code === lastYard.code) {
+              return Effect.fail(
+                new HollanderstoresProviderError({
+                  operation: yard.websiteUrl + "VehicleDealerSearch",
+                  cause: "Expected complete HTTP 200 text/html; received 403",
+                }),
+              );
+            }
+          }
+          return Effect.succeed(
+            fixture(yard.code + (phase === "closing" ? "-closing" : "")),
+          );
+        },
+      }),
+    );
+    expect(result.status).not.toBe("failed");
+    const previousPhase = cursor.phase;
+    const nextCursor = result.cursor;
+    cursor =
+      nextCursor.phase !== previousPhase
+        ? HollanderstoresCursor.fromWire(
+            HollanderstoresCursor.serialize(nextCursor),
+          )
+        : nextCursor;
+    if (result.status === "paused") {
+      expect(batches).toHaveLength(0);
+      expect(emittedYards).toHaveLength(0);
+    }
+  }
+
+  // Opening-failed yards are never re-read during closing.
+  for (const code of failedCodes) {
+    expect(openingReads.get(code)).toBe(1);
+    expect(closingReads.get(code)).toBeUndefined();
+  }
+  expect(closingReads.size).toBe(
+    HOLLANDERSTORES_YARDS.length - failedCodes.size,
+  );
+
+  // Healthy siblings publish cleanly; failed yards are omitted from onYards and onBatch.
+  expect(emittedYards).toHaveLength(1);
+  const publishedYardCodes = emittedYards[0]?.map((yard) => yard.code) ?? [];
+  expect(publishedYardCodes).toHaveLength(
+    HOLLANDERSTORES_YARDS.length - failedCodes.size,
+  );
+  for (const code of failedCodes) {
+    expect(publishedYardCodes).not.toContain(code);
+  }
+  const expectedSnapshot = hollanderstoresSnapshot(
+    pages(),
+    hollanderstoresSeed,
+    null,
+    failedCodes,
+  );
+  expect(expectedSnapshot.errors).toEqual([]);
+  expect(batches).toHaveLength(1);
+  expect(batches[0]).toHaveLength(expectedSnapshot.vehicles.length);
+  for (const code of failedCodes) {
+    expect(batches[0]?.some((vehicle) => vehicle.locationCode === code)).toBe(
+      false,
+    );
+  }
+
+  // Failed yards are recorded in yard order with their opening read failure reasons.
+  expect(cursor.preserved?.map((entry) => entry.code)).toEqual(
+    HOLLANDERSTORES_YARDS.filter((yard) => failedCodes.has(yard.code)).map(
+      (yard) => yard.code,
+    ),
+  );
+  expect(cursor.preserved?.[0]?.reason).toContain("opening read failed");
+  expect(cursor.preserved?.[0]?.reason).toContain("received 500");
+  expect(cursor.preserved?.[1]?.reason).toContain("opening read failed");
+  expect(cursor.preserved?.[1]?.reason).toContain("503");
+  expect(cursor.preserved?.[2]?.reason).toContain("opening read failed");
+  expect(cursor.preserved?.[3]?.reason).toContain("opening read failed");
+  expect(cursor.preserved?.[3]?.reason).toContain("received 403");
+}, 600_000);
+
+test("isolates a single-yard closing read failure while publishing healthy siblings", async () => {
+  const failingYard = HOLLANDERSTORES_YARDS[1];
+  const opening = pages();
+  const needed = hollanderstoresMissing({ pages: opening });
+  const { checksum, ...initial } = HollanderstoresCursor.initial();
+  expect(checksum).toBeString();
+  let cursor = HollanderstoresCursor.checkpoint({
+    ...initial,
+    phase: "closing",
+    closed: 0,
+    startedAt: Date.now(),
+    pages: opening,
+    decoded: Object.fromEntries(
+      needed.map((vin) => [vin, hollanderstoresSeed[vin] ?? null]),
+    ),
+    requests: opening.length + Math.ceil(needed.length / 50),
+  });
+  const emittedYards: HollanderstoresYard[][] = [];
+  const batches: Array<readonly { readonly locationCode: string }[]> = [];
+  while (cursor.phase !== "complete") {
+    const result = await Effect.runPromise(
+      streamHollanderstoresInventory({
+        startCursor: cursor,
+        maxPages: 8,
+        decodeBatch: () => Effect.die("Opening VINs already decoded"),
+        onYards: (yards) =>
+          Effect.sync(() => {
+            emittedYards.push(yards);
+          }),
+        onBatch: (vehicles) =>
+          Effect.sync(() => {
+            batches.push(vehicles);
+          }),
+        readPage: (yard) =>
+          yard.code === failingYard.code
+            ? Effect.fail(
+                new HollanderstoresProviderError({
+                  operation: yard.websiteUrl + "VehicleDealerSearch",
+                  cause:
+                    "Combined transport/body deadline exceeded 120 seconds",
+                }),
+              )
+            : Effect.succeed(fixture(yard.code + "-closing")),
+      }),
+    );
+    expect(result.status).not.toBe("failed");
+    cursor = result.cursor;
+  }
+  expect(emittedYards[0]?.map((yard) => yard.code)).not.toContain(
+    failingYard.code,
+  );
+  expect(emittedYards[0]).toHaveLength(HOLLANDERSTORES_YARDS.length - 1);
+  expect(
+    batches.flat().some((vehicle) => vehicle.locationCode === failingYard.code),
+  ).toBe(false);
+  expect(cursor.preserved?.map((entry) => entry.code)).toEqual([
+    failingYard.code,
+  ]);
+  expect(cursor.preserved?.[0]?.reason).toContain("closing read failed");
+  expect(cursor.preserved?.[0]?.reason).toContain("120 seconds");
+}, 300_000);
+
+test("fails closed with zero published when systemic read failures exceed threshold after a healthy first yard", async () => {
+  const threshold = Math.floor(
+    HOLLANDERSTORES_YARDS.length * HOLLANDERSTORES_MAX_READ_FAILURE_RATIO,
+  );
+  const minimalCard = (yard: HollanderstoresYard) =>
+    `<html><body><a class="hpdcLogo">${yard.logo.replaceAll("&", "&amp;")}</a>` +
+    `<p>Showing 1 Vehicles in Inventory</p><div class="individualPartHolder">` +
+    `<span>&#39;13 ACURA RDX</span><li>VIN 5J8TB4H35DL015046</li><li>Stock# s1</li>` +
+    `<a href="/VehicleDealerShowParts/${yard.tenant}/1">View Parts</a></div></body></html>`;
+  let cursor = HollanderstoresCursor.initial();
+  let emitted = false;
+  let finalStatus: HollanderstoresStreamResult | undefined;
+  for (let step = 0; step < 30; step++) {
+    const result = await Effect.runPromise(
+      streamHollanderstoresInventory({
+        startCursor: cursor,
+        maxPages: 8,
+        decodeBatch: decode,
+        onBatch: () =>
+          Effect.sync(() => {
+            emitted = true;
+          }),
+        readPage: (yard) =>
+          yard.code === HOLLANDERSTORES_YARDS[0].code
+            ? Effect.succeed(minimalCard(yard))
+            : Effect.fail(
+                new HollanderstoresProviderError({
+                  operation: yard.websiteUrl + "VehicleDealerSearch",
+                  cause: "Expected complete HTTP 200 text/html; received 500",
+                }),
+              ),
+      }),
+    );
+    cursor = result.cursor;
+    if (result.status !== "paused") {
+      finalStatus = result;
+      break;
+    }
+  }
+  expect(HOLLANDERSTORES_OPENING_CIRCUIT_BREAKER).toBe(5);
+  expect(finalStatus?.status).toBe("failed");
+  expect(finalStatus?.count).toBe(0);
+  expect(finalStatus?.errors[0]).toContain("systemic outage threshold");
+  expect(finalStatus?.errors[0]).toContain(`${threshold + 1} of`);
+  expect(emitted).toBe(false);
+});
+
+test("HTTP 429 rate-limit deferral still defers the chunk instead of preserving the yard", async () => {
+  const rateLimit = new ProviderRefusedDeferred({
+    failure: new ProviderFailure({
+      context:
+        "Hollander Stores https://blvdautoparts.hollanderstores.com/VehicleDealerSearch",
+      fault: { kind: "rate-limited", status: 429, retryAfterMs: 60_000 },
+    }),
+    cooldown: { delayMs: 300_000, doubling: true, limitMs: 3_600_000 },
+  });
+  const firstYardDeferred = await Effect.runPromise(
+    Effect.either(
+      streamHollanderstoresInventory({
+        maxPages: 4,
+        decodeBatch: decode,
+        onBatch: () => Effect.die("Deferred run cannot publish"),
+        readPage: () => Effect.fail(rateLimit),
+      }),
+    ),
+  );
+  expect(firstYardDeferred._tag).toBe("Left");
+  if (firstYardDeferred._tag === "Left") {
+    expect(firstYardDeferred.left).toBeInstanceOf(ProviderRefusedDeferred);
+  }
+
+  const secondYardPaused = await Effect.runPromise(
+    streamHollanderstoresInventory({
+      maxPages: 4,
+      decodeBatch: decode,
+      onBatch: () => Effect.die("Paused run cannot publish"),
+      readPage: (yard) =>
+        yard.code === HOLLANDERSTORES_YARDS[1].code
+          ? Effect.fail(rateLimit)
+          : Effect.succeed(fixture(yard.code)),
+    }),
+  );
+  expect(secondYardPaused.status).toBe("paused");
+  expect(secondYardPaused.pagesProcessed).toBe(1);
+  expect(secondYardPaused.cursor.pages.map((p) => p.yard)).toEqual([
+    HOLLANDERSTORES_YARDS[0].code,
+  ]);
+  expect(secondYardPaused.cursor.preserved).toBeUndefined();
 });
