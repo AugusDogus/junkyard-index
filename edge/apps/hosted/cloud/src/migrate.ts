@@ -98,6 +98,7 @@ import { createBountyProblems } from "./migrations/bounty-problem.ts";
 import { createPullerAlerts } from "./migrations/bounty-puller-alert.ts";
 import { dropGroupCUnusedTables } from "./migrations/drop-group-c-unused-tables.ts";
 import { seedGenesismetalrecyclingCensusBaseline } from "./migrations/genesismetalrecycling-census-baseline.ts";
+import { seedMichigantruckCensusBaseline } from "./migrations/michigantruck-census-baseline.ts";
 import { seedPaulthinCensusBaseline } from "./migrations/paulthin-census-baseline.ts";
 import { seedUpickitazCensusBaseline } from "./migrations/upickitaz-census-baseline.ts";
 import { seedUpullitneCensusBaseline } from "./migrations/upullitne-census-baseline.ts";
@@ -193,6 +194,7 @@ const migrate = PgMigrator.run({
     "85_upickitaz_census_baseline": seedUpickitazCensusBaseline,
     "86_genesismetalrecycling_census_baseline": seedGenesismetalrecyclingCensusBaseline,
     "87_wangelinsparts_census_baseline": seedWangelinspartsCensusBaseline,
+    "88_michigantruck_census_baseline": seedMichigantruckCensusBaseline,
   }),
 });
 
