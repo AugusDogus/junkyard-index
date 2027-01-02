@@ -15,6 +15,7 @@ import {
 import { createIngestionSourceDay } from "../migrations/ingestion-source-day.ts";
 import { addIngestionSourceDayFailedAttempts } from "../migrations/ingestion-source-day-failed-attempts.ts";
 import { createInventory } from "../migrations/inventory.ts";
+import { seedMichigantruckCensusBaseline } from "../migrations/michigantruck-census-baseline.ts";
 import { createReconciliations } from "../migrations/inventory-reconciliation.ts";
 import { createNativeYardDirectory } from "../migrations/native-yard-directory.ts";
 import { addPublicationClock } from "../migrations/publication-clock.ts";
@@ -29,7 +30,11 @@ import { createVehicleObservation } from "../migrations/vehicle-observation.ts";
 import { createYardPageContexts } from "../migrations/yard-page-context.ts";
 import type { CensusVehicle, CensusYard } from "../publication/contracts.ts";
 import { reconcileYardInventory } from "../publication/reconcile-yard.ts";
-import { seedSourceCensusBaseline } from "../publication/baseline.ts";
+import {
+  previousSourceCensus,
+  previousSourceYardCounts,
+  seedSourceCensusBaseline,
+} from "../publication/baseline.ts";
 import { runSourceDailyIngestion, type TerminalSourceFailure } from "./census-driver.ts";
 import { ChunkRunnerError, containerChunkRunner, type ChunkRunner } from "./container-client.ts";
 import { type ChunkResponse, type KernelUsageEvent, UNPLACED_LOCATION } from "./contracts.ts";
@@ -338,6 +343,83 @@ test("rejects below-floor runs cleanly and honors paused sources", async () => {
 
       expect(skipped.status).toBe("paused_source");
       expect(invoked).toBe(false);
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
+test("the Michigan Truck baseline migration is idempotent and lets its daily run publish", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const sql = yield* SqlClient.SqlClient;
+      const source = "michigantruck";
+      const day = new Date().toISOString().slice(0, 10);
+      const arrivalIso = new Date(Date.now() - 86_400_000).toISOString();
+      let calls = 0;
+
+      const runner: ChunkRunner = {
+        runChunk: () => {
+          calls += 1;
+
+          return Effect.succeed({
+            source,
+            status: "complete",
+            terminal: true,
+            cursor: { done: true },
+            pagesProcessed: 1,
+            raw: 188,
+            processed: 188,
+            rejected: 0,
+            duplicateVehicles: 0,
+            vehicles: Array.from({ length: 188 }, (_, i) =>
+              makeVehicle(source, "westland", i + 1, arrivalIso),
+            ),
+            yards: [makeYard(source, "westland", "Michigan Truck Parts")],
+            observedVins: [],
+            errors: [],
+          });
+        },
+      };
+
+      const before = yield* runSourceDailyIngestion({ source, day, runId: "before", runner });
+      expect(before.status).toBe("missing_baseline");
+      expect(calls).toBe(0);
+
+      const readRows = sql`SELECT source, source_run_id, published_at::float8 AS published_at,
+        accepted, yard_counts, sha256 FROM inventory.source_census_baseline WHERE source=${source}`;
+
+      yield* seedMichigantruckCensusBaseline;
+      const seeded = yield* readRows;
+      expect(seeded).toEqual([
+        {
+          source,
+          source_run_id: "bootstrap-2027-01-02:michigantruck",
+          published_at: 1_795_263_452_918,
+          accepted: 188,
+          yard_counts: [{ code: "westland", accepted: 188 }],
+          sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+        },
+      ]);
+
+      yield* seedMichigantruckCensusBaseline;
+      expect(yield* readRows).toEqual(seeded);
+
+      expect(yield* previousSourceCensus(source)).toMatchObject({
+        accepted: 188,
+        publishedAt: 1_795_263_452_918,
+      });
+      expect(yield* previousSourceYardCounts(source)).toEqual([
+        { code: "westland", accepted: 188, publishedAt: null },
+      ]);
+
+      const after = yield* runSourceDailyIngestion({ source, day, runId: "after", runner });
+      expect(after).toMatchObject({ status: "published", accepted: 188, yards: 1 });
+      expect(calls).toBe(1);
+
+      const plans = yield* sql`SELECT (plan->>'priorAccepted')::integer AS prior
+        FROM inventory.source_census WHERE source=${source}`;
+
+      expect(plans).toEqual([{ prior: 188 }]);
     }).pipe(Effect.provide(PgliteClient.layer({}))),
   );
 }, 30_000);
