@@ -55,7 +55,6 @@ interface BudgetRow {
 }
 
 const NO_CACHE_HEADERS = { "cache-control": "no-cache" } as const;
-const RETRYABLE_STATUSES = [500] as const;
 const DEFERRABLE_STATUSES = [500, 502, 503, 504] as const;
 
 type BudgetRowTuple = readonly [
@@ -283,7 +282,6 @@ export const BUDGET_SOURCE: Engine.SourceDefinition<BudgetRow, BudgetState | nul
         kind: "directory",
         url: pageUrl(""),
         yardCode: CODE,
-        retryableStatuses: RETRYABLE_STATUSES,
         deferrableStatuses: DEFERRABLE_STATUSES,
         extraHeaders: NO_CACHE_HEADERS,
       }),
@@ -323,7 +321,6 @@ export const BUDGET_SOURCE: Engine.SourceDefinition<BudgetRow, BudgetState | nul
             url: pageUrl(make),
             yardCode: CODE,
             slice: { key: make, make },
-            retryableStatuses: RETRYABLE_STATUSES,
             deferrableStatuses: DEFERRABLE_STATUSES,
             extraHeaders: NO_CACHE_HEADERS,
           }),

@@ -1,11 +1,12 @@
 import { Effect, Schema } from "effect";
 import { API_ENDPOINTS } from "~/lib/constants";
 import type { Row52ODataResponse } from "~/lib/types";
-import { fetchProviderJson } from "./provider-http-client";
+import {
+  DEFAULT_RETRYABLE_STATUS_CODES,
+  fetchProviderJson,
+} from "./provider-http-client";
 
 import type { fetchCrawlDocument } from "./crawl-traffic";
-
-const DEFAULT_RETRYABLE_STATUS_CODES = [429, 502, 503, 504] as const;
 
 function row52ODataResponseSchema<T, I, R>(itemSchema: Schema.Schema<T, I, R>) {
   return Schema.Struct({

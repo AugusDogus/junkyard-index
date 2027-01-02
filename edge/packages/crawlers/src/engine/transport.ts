@@ -716,7 +716,8 @@ interface ExecutePageParams {
   readonly originRequestTimes?: Record<string, number[]> | undefined;
 }
 
-const RETRYABLE_HTTP_STATUSES = new Set([502, 503, 504]);
+/** Origin errors that usually clear on the next request, including Cloudflare's 52x. */
+const RETRYABLE_HTTP_STATUSES = new Set([500, 502, 503, 504, 520, 521, 522, 523, 524]);
 
 type BodyConsumeError<TReadError> =
   | { readonly kind: "transport"; readonly failure: TransportFailure }

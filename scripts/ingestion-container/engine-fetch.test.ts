@@ -602,3 +602,79 @@ describe("scripts/ingestion-container/engine-fetch", () => {
     }
   });
 });
+
+describe("refused proxy sessions", () => {
+  const proxyUrl = "http://proxyuser:secretPass99@rp.evomi.com:1000";
+
+  async function run(
+    sessionId: string,
+    statuses: readonly number[],
+    overrides: {
+      readonly method?: "GET" | "POST";
+      readonly headers?: Record<string, string>;
+      readonly proxy?: string;
+    } = {},
+  ) {
+    const sent: Array<string | undefined> = [];
+    const result = await executeEngineFetch(
+      {
+        transport: "proxy",
+        url: "https://yard.test/inventory",
+        method: overrides.method ?? "GET",
+        headers: {},
+        timeoutMs: 5_000,
+        maxBodyBytes: 2048,
+        sessionId,
+      },
+      {
+        proxyUrl: overrides.proxy ?? proxyUrl,
+        refusalDelayMs: 0,
+        fetchImpl: async (_input, init) => {
+          sent.push(proxyOfInit(init));
+          return new Response("page", {
+            status: statuses[sent.length - 1] ?? 403,
+            headers: overrides.headers ?? {},
+          });
+        },
+      },
+    );
+    return { status: result.ok ? result.status : null, sent };
+  }
+
+  test("retries a 403 once on a fresh session and keeps it for later reads", async () => {
+    const first = await run("refused01", [403, 200]);
+    expect(first.status).toBe(200);
+    expect(first.sent).toHaveLength(2);
+    expect(first.sent[1]).not.toBe(first.sent[0]);
+
+    const later = await run("refused01", [200]);
+    expect(later.sent).toEqual([first.sent[1]]);
+  });
+
+  test("returns the second 403 and never rotates that session again", async () => {
+    const first = await run("refused02", [403, 403]);
+    expect(first.status).toBe(403);
+    expect(first.sent).toHaveLength(2);
+
+    const later = await run("refused02", [403]);
+    expect(later.status).toBe(403);
+    expect(later.sent).toEqual([first.sent[1]]);
+  });
+
+  test.each<{ name: string; overrides: Parameters<typeof run>[2] }>([
+    { name: "a POST", overrides: { method: "POST" } },
+    {
+      name: "a challenge",
+      overrides: { headers: { "cf-mitigated": "challenge" } },
+    },
+    { name: "a stated wait", overrides: { headers: { "retry-after": "60" } } },
+    {
+      name: "a proxy without sessions",
+      overrides: { proxy: "http://u:p@proxy.test:1000" },
+    },
+  ])("does not resend $name", async ({ overrides }) => {
+    const result = await run("refused03", [403], overrides);
+    expect(result.status).toBe(403);
+    expect(result.sent).toHaveLength(1);
+  });
+});

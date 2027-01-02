@@ -360,7 +360,6 @@ function listingPageRequest(page: number): PageRequest {
     url: alsautoListingUrl(page),
     expectedMime: "text/html",
     deferrableStatuses: [403, 500, 502, 503, 504],
-    retryableStatuses: [500, 502, 503, 504],
     yardCode: YARD_CODE,
   };
 }

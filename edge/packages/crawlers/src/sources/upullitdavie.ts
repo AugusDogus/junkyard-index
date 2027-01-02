@@ -82,7 +82,6 @@ function searchPageRequest(pageNumber: number): Engine.PageRequest {
     url: `${ORIGIN}/api/inventory/search?page=${encodeURIComponent(String(pageNumber))}`,
     expectedMime: "application/json",
     extraHeaders: { Accept: "application/json" },
-    retryableStatuses: [500, 502, 503, 504],
     deferrableStatuses: [500, 502, 503, 504],
     yardCode: CODE,
   };

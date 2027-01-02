@@ -132,7 +132,6 @@ function yardPageRequest(locationId: number): PageRequest {
     kind: "listing",
     url: `${API_ORIGIN}/v1/vehicles?locationId=${code}`,
     expectedMime: "application/json",
-    retryableStatuses: [500],
     deferrableStatuses: [500, 502, 503, 504],
     yardCode: code,
   };
@@ -161,7 +160,6 @@ export const WRENCHAPART_SOURCE: SourceDefinition<WrenchApartRow, WrenchApartSta
         kind: "directory",
         url: `${API_ORIGIN}/locations`,
         expectedMime: "application/json",
-        retryableStatuses: [500],
         deferrableStatuses: [500, 502, 503, 504],
       },
     ],

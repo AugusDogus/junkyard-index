@@ -469,6 +469,7 @@ export async function executeEngineFetch(
       input: string | URL,
       init?: RequestInit,
     ) => Promise<Response>;
+    readonly refusalDelayMs?: number | undefined;
   },
 ): Promise<EngineFetchResponsePayload> {
   if (isBlockedEngineFetchUrl(req.url)) {
@@ -500,8 +501,13 @@ export async function executeEngineFetch(
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), req.timeoutMs);
-  let activeProxyUrl = resolvedProxyUrl;
-  let rotatedProxyUrl: string | undefined;
+  let activeProxyUrl =
+    resolvedProxyUrl !== undefined
+      ? IngestionProxy.sessionAfterRefusals(resolvedProxyUrl)
+      : undefined;
+  let rotatedProxyUrl =
+    activeProxyUrl !== resolvedProxyUrl ? activeProxyUrl : undefined;
+  let retriedRefusal = false;
 
   const redactProxyText = (text: string): string => {
     const firstPass =
@@ -552,6 +558,35 @@ export async function executeEngineFetch(
           );
         } else {
           throw firstCause;
+        }
+      }
+
+      if (
+        !retriedRefusal &&
+        resolvedProxyUrl !== undefined &&
+        activeProxyUrl !== undefined &&
+        req.allowedStatuses?.includes(res.status) !== true &&
+        IngestionProxy.isRetryableRefusal(method, res)
+      ) {
+        const nextProxy = IngestionProxy.replaceRefusedSession(
+          resolvedProxyUrl,
+          activeProxyUrl,
+        );
+        if (nextProxy !== undefined) {
+          retriedRefusal = true;
+          await res.body?.cancel().catch(() => undefined);
+          await new Promise((resolve) =>
+            setTimeout(
+              resolve,
+              options?.refusalDelayMs ?? IngestionProxy.REFUSAL_RETRY_DELAY_MS,
+            ),
+          );
+          activeProxyUrl = nextProxy;
+          rotatedProxyUrl = nextProxy;
+          res = await fetchImpl(
+            url,
+            IngestionProxy.requestInit(baseInit, nextProxy),
+          );
         }
       }
 

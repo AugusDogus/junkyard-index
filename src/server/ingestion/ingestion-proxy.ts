@@ -122,6 +122,54 @@ function rotateStickySession(
     : trimmed;
 }
 
+/** Replacement sessions for refused sticky sessions, oldest first. */
+const refusedSessions = new Map<string, string>();
+const REFUSED_SESSION_LIMIT = 256;
+
+/** The proxy a sticky session should send through now. */
+function sessionAfterRefusals(proxyUrl: string): string {
+  return refusedSessions.get(proxyUrl) ?? proxyUrl;
+}
+
+/**
+ * Where to resend once after the site refused `sentProxy` with HTTP 403.
+ * A sticky session is replaced only once and later requests reuse the
+ * replacement, so a site that refuses every address gets one extra request per
+ * session. Undefined when there is no other address to try.
+ */
+function replaceRefusedSession(
+  proxyUrl: string,
+  sentProxy: string,
+): string | undefined {
+  const known = refusedSessions.get(proxyUrl);
+  if (known !== undefined) return known === sentProxy ? undefined : known;
+  if (!isEvomiProxy(proxyUrl)) return undefined;
+  const next = rotateStickySession(proxyUrl);
+  // Without a session every request already picks its own address.
+  if (next !== undefined && proxyUrl.includes("_session-")) {
+    refusedSessions.set(proxyUrl, next);
+    const oldest = refusedSessions.keys().next().value;
+    if (refusedSessions.size > REFUSED_SESSION_LIMIT && oldest !== undefined) {
+      refusedSessions.delete(oldest);
+    }
+  }
+  return next;
+}
+
+/** A bare HTTP 403 on a read, which a fresh address may clear. A challenge
+ * page or a stated wait belongs to the caller. */
+function isRetryableRefusal(method: string, response: Response): boolean {
+  return (
+    (method === "GET" || method === "HEAD") &&
+    response.status === 403 &&
+    !response.headers.has("cf-mitigated") &&
+    !response.headers.has("retry-after")
+  );
+}
+
+/** Keeps the resend paced like the slowest of the crawlers' request spacing. */
+const REFUSAL_RETRY_DELAY_MS = 3_500;
+
 function escapeRegexLiteral(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
@@ -214,6 +262,10 @@ export const IngestionProxy = {
   isEvomiProxy,
   withStickySession,
   rotateStickySession,
+  sessionAfterRefusals,
+  replaceRefusedSession,
+  isRetryableRefusal,
+  REFUSAL_RETRY_DELAY_MS,
   stickyFromEnv,
   isTransientTunnelError,
   redact,

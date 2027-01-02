@@ -367,7 +367,6 @@ function makeTableRequest(make: string): PageRequest {
     method: "POST",
     expectedMime: "text/html",
     deferrableStatuses: [403, 500, 502, 503, 504],
-    retryableStatuses: [500, 502, 503, 504],
     yardCode: YARD_CODE,
     extraHeaders: {
       accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
@@ -435,7 +434,6 @@ export const ACEPICKAPART_SOURCE: SourceDefinition<AcepickapartRow, Acepickapart
         url: INVENTORY_URL,
         expectedMime: "text/html",
         deferrableStatuses: [403, 500, 502, 503, 504],
-        retryableStatuses: [500, 502, 503, 504],
         extraHeaders: {
           accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
           "accept-language": "en-US,en;q=0.9",

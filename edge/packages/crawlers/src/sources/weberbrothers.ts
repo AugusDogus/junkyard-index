@@ -947,7 +947,6 @@ function createPageRequest(key: string, kind: "directory" | "detail", url: strin
     expectedMime: "text/html",
     extraHeaders: { Accept: "text/html" },
     followRedirects: false,
-    retryableStatuses: [500],
     deferrableStatuses: [500, 502, 503, 504],
     yardCode: WEBERBROTHERS_YARD.code,
   };

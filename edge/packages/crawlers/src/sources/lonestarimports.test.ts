@@ -76,7 +76,10 @@ function makeRecording(opts?: {
     const body = nativeFixture.openingPages[i] ?? "";
 
     if (i === 1 && opts?.inject500OnPage2 === true) {
-      pages.push(makePage(url, "Internal Server Error", "text/plain", 500));
+      // One more than the in-place retries, so the page defers.
+      for (let n = 0; n < 3; n += 1) {
+        pages.push(makePage(url, "Internal Server Error", "text/plain", 500));
+      }
     }
 
     pages.push(makePage(url, body, "application/json; charset=utf-8"));
@@ -186,10 +189,10 @@ describe("Lonestar Imports unified-engine source", () => {
       p2 !== undefined
         ? [
             ...basePages.slice(0, DOC_PATHS.length + 1),
-            makePage(p2.envelope.request.url, "err", "text/plain", 500),
-            makePage(p2.envelope.request.url, "err", "text/plain", 500),
-            makePage(p2.envelope.request.url, "err", "text/plain", 500),
-            makePage(p2.envelope.request.url, "err", "text/plain", 500),
+            // Each deferral follows three sends: the first and two retries.
+            ...Array.from({ length: 12 }, () =>
+              makePage(p2.envelope.request.url, "err", "text/plain", 500),
+            ),
             ...basePages.slice(DOC_PATHS.length + 1),
           ]
         : basePages;

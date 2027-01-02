@@ -300,6 +300,36 @@ describe("provider HTTP retries", () => {
   });
 });
 
+describe("provider HTTP transient origin errors", () => {
+  test.each([500, 522])("retries HTTP %i within the budget", async (status) => {
+    const attempts = respondWithStatuses([status, 200], null);
+    const response = await Effect.runPromise(
+      fetchProviderResponse({
+        url: "https://provider.example/inventory",
+        context: "Example inventory",
+        retry: { retryBaseDelayMs: 1, jitter: false },
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(attempts()).toBe(2);
+  });
+
+  test("fails once the retry budget is spent", async () => {
+    const attempts = respondWithStatuses([522, 522, 522], null);
+    const result = await Effect.runPromise(
+      Effect.either(
+        fetchProviderResponse({
+          url: "https://provider.example/inventory",
+          context: "Example inventory",
+          retry: { retryLimit: 1, retryBaseDelayMs: 1, jitter: false },
+        }),
+      ),
+    );
+    expect(result._tag).toBe("Left");
+    expect(attempts()).toBe(2);
+  });
+});
+
 describe("provider HTTP refusals", () => {
   test.each([
     { status: 429, kind: "rate-limited" },

@@ -107,36 +107,62 @@ const requestYard = new AsyncLocalStorage<{ origin: string; code: string }>();
 /** Bind the connector's yard to this fetch only. Reuse the normal transport,
  * including its redirects and retries, and keep other origins host-only. When
  * `proxy` is provided, routes only this fetch through Bun's per-request proxy
- * and redacts any proxy credentials from thrown errors. */
+ * and redacts any proxy credentials from thrown errors. `retryRefusal` resends
+ * a refused read once through a fresh proxy session; leave it unset when the
+ * caller changes sessions itself. */
 export function fetchCrawlDocument(
   url: string,
   init: RequestInit,
   yard?: string,
   proxy?: string,
+  retryRefusal?: { readonly delayMs?: number },
 ) {
   const trimmedProxy = proxy?.trim() || undefined;
-  const effectiveInit = trimmedProxy
-    ? IngestionProxy.requestInit(init, trimmedProxy)
-    : init;
-  return withCrawlYard(url, yard, () => {
-    if (!trimmedProxy) return fetch(url, effectiveInit);
-    return fetch(url, effectiveInit).catch((firstCause: unknown) => {
+  return withCrawlYard(url, yard, async () => {
+    if (!trimmedProxy) return fetch(url, init);
+    let sentProxy = retryRefusal
+      ? IngestionProxy.sessionAfterRefusals(trimmedProxy)
+      : trimmedProxy;
+    const redact = (cause: unknown) =>
+      IngestionProxy.redactError(
+        IngestionProxy.redactError(cause, sentProxy),
+        trimmedProxy,
+      );
+    const send = (to: string) => {
+      sentProxy = to;
+      return fetch(url, IngestionProxy.requestInit(init, to));
+    };
+    try {
+      const response = await send(sentProxy).catch((cause: unknown) => {
+        if (
+          init.signal?.aborted ||
+          !IngestionProxy.isTransientTunnelError(cause)
+        )
+          throw cause;
+        return send(IngestionProxy.rotateStickySession(sentProxy) ?? sentProxy);
+      });
       if (
-        !init.signal?.aborted &&
-        IngestionProxy.isTransientTunnelError(firstCause)
-      ) {
-        const retryProxy =
-          IngestionProxy.rotateStickySession(trimmedProxy) ?? trimmedProxy;
-        const retryInit = IngestionProxy.requestInit(init, retryProxy);
-        return fetch(url, retryInit).catch((retryCause: unknown) => {
-          throw IngestionProxy.redactError(
-            IngestionProxy.redactError(retryCause, retryProxy),
-            trimmedProxy,
-          );
-        });
-      }
-      throw IngestionProxy.redactError(firstCause, trimmedProxy);
-    });
+        !retryRefusal ||
+        !IngestionProxy.isRetryableRefusal(init.method ?? "GET", response)
+      )
+        return response;
+      const next = IngestionProxy.replaceRefusedSession(
+        trimmedProxy,
+        sentProxy,
+      );
+      if (next === undefined) return response;
+      await response.body?.cancel().catch(() => undefined);
+      await new Promise((resolve) =>
+        setTimeout(
+          resolve,
+          retryRefusal.delayMs ?? IngestionProxy.REFUSAL_RETRY_DELAY_MS,
+        ),
+      );
+      init.signal?.throwIfAborted();
+      return await send(next);
+    } catch (cause) {
+      throw redact(cause);
+    }
   });
 }
 
