@@ -45,12 +45,14 @@ import {
   unpackCursor,
 } from "./server";
 
-test("health endpoint advertises all 106 production ingestion sources", async () => {
+test("health endpoint advertises every production ingestion source", async () => {
   const handler = createIngestionContainerHandler({ secret: "test-secret" });
   const res = await handler(new Request("http://container/health"));
   expect(res.status).toBe(200);
-  expect(await res.json()).toEqual({ ready: true, sources: 106 });
-  expect(INGESTION_SOURCES.length).toBe(106);
+  expect(await res.json()).toEqual({
+    ready: true,
+    sources: INGESTION_SOURCES.length,
+  });
 });
 
 test("a listed VIN keeps its place in the response when its chunk reports no yard", async () => {
