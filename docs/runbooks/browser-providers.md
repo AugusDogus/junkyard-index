@@ -34,18 +34,18 @@ Parts, 603, City Motors, Allied and URG are
 daily and monthly Kernel caps; moved to Hyperbrowser, they would run without
 those caps.
 
-| Source               | Page driven by                                    | Provider                                |
-| -------------------- | ------------------------------------------------- | --------------------------------------- |
-| Big D                | `DocumentTransport` (navigation)                  | Kernel                                  |
-| Northwest            | `DocumentTransport` (edge landing, then fetch)    | Kernel, user agent override             |
-| Vander Haags         | `vanderhaags-browser-session.ts`                  | Kernel                                  |
-| U Pull It Davie      | `upullit-davie-browser-session.ts`                | Kernel                                  |
-| 603 Auto Salvage     | `DocumentTransport` (navigation, then fetch)      | Kernel, metered                         |
-| City Motors          | `DocumentTransport` (edge landing, then fetch)    | Kernel, metered                         |
-| Allied Auto Wrecking | `DocumentTransport` (edge landing, then fetch)    | Kernel, metered, user agent override    |
-| URG browser tenants  | `DocumentTransport` (edge landing, then fetch)    | Kernel, metered, user agent override    |
-| Michigan Truck Parts | `DocumentTransport` (navigation)                  | Hyperbrowser, only without the proxy    |
-| U Pull R Parts       | its Turnstile minter (`upullrparts-turnstile.ts`) | Kernel, headful, stealth proxy, metered |
+| Source               | Page driven by                                    | Provider                                      |
+| -------------------- | ------------------------------------------------- | --------------------------------------------- |
+| Big D                | `DocumentTransport` (navigation)                  | Kernel                                        |
+| Northwest            | `DocumentTransport` (edge landing, then fetch)    | Kernel, user agent override                   |
+| Vander Haags         | `vanderhaags-browser-session.ts`                  | Kernel                                        |
+| U Pull It Davie      | `upullit-davie-browser-session.ts`                | Kernel                                        |
+| 603 Auto Salvage     | `DocumentTransport` (navigation, then fetch)      | Kernel, metered                               |
+| City Motors          | `DocumentTransport` (edge landing, then fetch)    | Kernel, metered                               |
+| Allied Auto Wrecking | `DocumentTransport` (edge landing, then fetch)    | Kernel, metered, user agent override          |
+| URG browser tenants  | `DocumentTransport` (edge landing, then fetch)    | Kernel, metered, user agent override          |
+| Michigan Truck Parts | `DocumentTransport` (navigation)                  | Hyperbrowser, only without the proxy          |
+| U Pull R Parts       | its Turnstile minter (`upullrparts-turnstile.ts`) | Kernel, headful macOS, stealth proxy, metered |
 
 The choice is typed (`BrowserProvider = "hyperbrowser" | "kernel"`) and is not
 part of any cursor scope, so moving a source keeps in-flight checkpoints and
@@ -96,10 +96,11 @@ Michigan Truck without its proxy; no source normally uses them.
   while direct egress read the whole catalog. `stealth` still enables the
   CAPTCHA solver.
 - A source can have its own typed profile (`KERNEL_BROWSER_PROFILES`: mode
-  `headless | headful`, egress `direct | stealthProxy`). Only U Pull R Parts
-  has one: headful, because its Turnstile widget crashes headless, and on the
-  stealth proxy (no `proxy` field), because tokens minted there in about half
-  the browser-seconds of direct egress
+  `headless | headful`, egress `direct | stealthProxy`, identity `macos`).
+  Only U Pull R Parts has one: headful, because its Turnstile widget crashes
+  headless, as macOS, because Turnstile issues the Linux identity no token,
+  and on the stealth proxy, because tokens minted there in about half the
+  browser-seconds of direct egress
   ([U Pull R Parts](upullrparts-ingestion.md#turnstile-tokens)).
 - Billing is per second of browser uptime ($0.0000166667 per headless
   second, about $0.06 an hour; $0.0001333 per headful second, about $0.48 an

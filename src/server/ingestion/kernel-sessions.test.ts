@@ -195,7 +195,26 @@ test("a headful browser on the stealth proxy is created with headless off and no
   });
 });
 
-test("sources run headless with direct egress, except U Pull R Parts: headful, whose Turnstile crashes headless, on the stealth proxy, which mints its tokens faster", () => {
+test("U Pull R Parts' browser is Kernel's macOS Chrome, headful, on its managed proxy, with its own user agent", async () => {
+  const { request, requests } = recording(() =>
+    json(200, { session_id: "k3", cdp_ws_url: "wss://browser.kernel/k3" }),
+  );
+  await KernelSessions.create(
+    "key",
+    KernelSessions.browserProfile("upullrparts"),
+    request,
+  );
+  expect(JSON.parse(String(requests[0]?.init.body))).toEqual({
+    fingerprint: { os: "macos" },
+    challenge_handling: { enabled: true },
+    proxy: { mode: "auto" },
+    headless: false,
+    timeout_seconds: KERNEL_SESSION_TIMEOUT_SECONDS,
+  });
+  expect(KernelSessions.userAgent("upullrparts")).toBeNull();
+});
+
+test("sources run headless with direct egress, except U Pull R Parts: headful, whose Turnstile crashes headless, as macOS, which Turnstile accepts, on the stealth proxy", () => {
   expect(
     Object.fromEntries(
       KERNEL_SOURCES.map((source) => [
@@ -211,7 +230,7 @@ test("sources run headless with direct egress, except U Pull R Parts: headful, w
     michigantruck: HEADLESS_DIRECT,
     vanderhaags: HEADLESS_DIRECT,
     upullitdavie: HEADLESS_DIRECT,
-    upullrparts: { mode: "headful", egress: "stealthProxy" },
+    upullrparts: { mode: "headful", egress: "stealthProxy", identity: "macos" },
     allied: HEADLESS_DIRECT,
     urgiis: HEADLESS_DIRECT,
   });

@@ -257,4 +257,4 @@ function make(
 
 export const UpullRPartsTokens = { make } as const;
 
-export const UpullRPartsTurnstile = { open } as const;
+export const UpullRPartsTurnstile = { open, mint } as const;
