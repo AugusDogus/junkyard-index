@@ -9,6 +9,7 @@ import { createBountyBoard } from "../migrations/bounty-board.ts";
 import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
 import { createBountyProblems } from "../migrations/bounty-problem.ts";
 import { createPullerAlerts } from "../migrations/bounty-puller-alert.ts";
+import { createVisibility } from "../search-visibility-fixtures.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { addPullerEmailAlerts } from "../migrations/puller-email-alerts.ts";
 import { createSearch } from "../migrations/search.ts";
@@ -40,6 +41,7 @@ const run = <E>(scenario: Effect.Effect<void, E, SqlClient.SqlClient>) =>
   Effect.runPromise(
     Effect.gen(function* () {
       yield* createInventory;
+      yield* createVisibility;
       yield* createSearch;
       yield* createYardPoints;
       yield* createAuth;

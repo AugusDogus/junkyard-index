@@ -5,6 +5,7 @@ import { Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import type { ZipCoordinatesResult } from "../dashboard-location.ts";
+import type { SearchVisibility } from "../search-visibility.ts";
 import type { ShippingYard } from "./match-format.ts";
 import {
   bountyVehicleSelection,
@@ -131,9 +132,12 @@ const ShippingYardAggRow = Schema.Struct({
 });
 
 /** Every verified yard that ships and has a fitting car. */
-export const readShippingYards = Effect.fnUntraced(function* (target: BountyVehicleTarget) {
+export const readShippingYards = Effect.fnUntraced(function* (
+  target: BountyVehicleTarget,
+  visibility?: SearchVisibility,
+) {
   const sql = yield* SqlClient.SqlClient;
-  const base = yield* bountyVehicleSelection(target);
+  const base = yield* bountyVehicleSelection(target, visibility);
 
   const candidateWhere = base.filtered
     ? sql`${base.where} AND (card->>'isMissing')::boolean IS NOT TRUE`

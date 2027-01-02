@@ -10,6 +10,7 @@ import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
 import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
 import { createBountyProblems } from "../migrations/bounty-problem.ts";
+import { createVisibility } from "../search-visibility-fixtures.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import { markEscrowFunded } from "./escrow-store.ts";
@@ -52,6 +53,7 @@ test("full bounty lifecycle matches live donor vehicles and enforces role state 
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* createInventory;
+      yield* createVisibility;
       yield* createSearch;
       yield* createYardPoints;
       yield* createAuth;
@@ -251,6 +253,7 @@ test("an offer the puller edited is accepted only on the terms the buyer saw", a
   await Effect.runPromise(
     Effect.gen(function* () {
       yield* createInventory;
+      yield* createVisibility;
       yield* createSearch;
       yield* createYardPoints;
       yield* createAuth;
@@ -354,6 +357,7 @@ test("the board matches hyphenated codes, make nicknames, and trims through shar
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* createInventory;
+      yield* createVisibility;
       yield* createSearch;
       yield* createYardPoints;
       yield* createAuth;
@@ -422,6 +426,7 @@ test("a bounty posted twice with one request id is created once, for its own buy
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* createInventory;
+      yield* createVisibility;
       yield* createSearch;
       yield* createYardPoints;
       yield* createAuth;
@@ -466,6 +471,7 @@ test("one account posts at most five open requests and ten a day, and the same f
   await Effect.runPromise(
     Effect.gen(function* () {
       yield* createInventory;
+      yield* createVisibility;
       yield* createSearch;
       yield* createYardPoints;
       yield* createAuth;
@@ -533,6 +539,7 @@ test("VIN-settled shortened/family models match both normal search and bounty do
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* createInventory;
+      yield* createVisibility;
       yield* createSearch;
       yield* createYardPoints;
       yield* createAuth;

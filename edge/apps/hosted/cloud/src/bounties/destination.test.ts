@@ -7,6 +7,7 @@ import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
 import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
 import { createBountyProblems } from "../migrations/bounty-problem.ts";
+import { createVisibility } from "../search-visibility-fixtures.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import { photoPrefix } from "../photos/donor-photo.ts";
@@ -19,6 +20,7 @@ const PROOF = photoPrefix + "0123456789abcdef".repeat(4);
 const seed = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* createInventory;
+  yield* createVisibility;
   yield* createSearch;
   yield* createYardPoints;
   yield* createAuth;

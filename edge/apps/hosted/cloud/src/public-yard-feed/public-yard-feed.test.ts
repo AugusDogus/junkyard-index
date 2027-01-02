@@ -1,6 +1,6 @@
 import { PgliteClient } from "@effect/sql-pglite";
 import { expect, test } from "bun:test";
-import { Effect, Schema } from "effect";
+import { Clock, Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { isBuyerRead } from "../infrastructure/marketing-ingress.ts";
@@ -8,6 +8,13 @@ import {
   addLegacyInventoryPaths,
   createDirectorySitemaps,
 } from "../migrations/directory-sitemap.ts";
+import { createYardPoints } from "@junkyard-index/search/yard-point";
+import { createSearch } from "../migrations/search.ts";
+import {
+  createVisibility,
+  hideSources,
+  publishEverySource,
+} from "../search-visibility-fixtures.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createNativeYardDirectory } from "../migrations/native-yard-directory.ts";
 import { addYardLastSeenAt } from "../migrations/yard-last-seen-at.ts";
@@ -196,6 +203,9 @@ test("readPublicYardFeed q filter matches spaced and joined alphanumeric model c
       yield* sql`CREATE TABLE effect_sql_migrations (migration_id integer PRIMARY KEY)`;
       yield* sql`INSERT INTO effect_sql_migrations(migration_id) SELECT generate_series(1, 37)`;
       yield* createInventory;
+      yield* createVisibility;
+      yield* createSearch;
+      yield* createYardPoints;
       yield* createDirectorySitemaps;
       yield* addLegacyInventoryPaths;
       yield* createYardPageContexts;
@@ -424,6 +434,29 @@ test("readPublicYardFeed q filter matches spaced and joined alphanumeric model c
         });
 
       const queryFeed = (q: string) => queryYardFeed("pick-n-pull-stockton", q);
+
+      const status = (slug: string) =>
+        Effect.map(
+          readPublicYardFeed(slug, new URLSearchParams()),
+          (response) => HttpServerResponse.toWeb(response).status,
+        );
+
+      // An owner-hidden source has no feed, and other yards keep theirs.
+      yield* hideSources(["row52"]);
+      expect(yield* status("pick-n-pull-stockton")).toBe(404);
+      expect(yield* status("wrench-a-part-belton")).toBe(200);
+
+      // A stale yard has none either.
+      yield* hideSources([]);
+      const clock = yield* Clock.currentTimeMillis;
+      yield* publishEverySource(clock);
+      yield* sql`INSERT INTO search.yard_point(source, location_code, service, lat, lng, vehicles)
+        VALUES ('wrenchapart', 'belton', 'self_service', 31.056, -97.4645, 1)
+        ON CONFLICT (source, location_code, service, lat, lng) DO NOTHING`;
+      yield* sql`UPDATE inventory.yard SET updated_at = ${clock - 60 * 86_400_000} WHERE code = 'belton'`;
+      expect(yield* status("wrench-a-part-belton")).toBe(404);
+      expect(yield* status("pick-n-pull-stockton")).toBe(200);
+      yield* sql`UPDATE inventory.yard SET updated_at = ${clock} WHERE code = 'belton'`;
 
       const isJoined = yield* queryFeed("is300");
       const isSpaced = yield* queryFeed("is 300");

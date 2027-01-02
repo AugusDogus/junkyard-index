@@ -9,6 +9,7 @@ import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
 import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
 import { createBountyProblems } from "../migrations/bounty-problem.ts";
+import { createVisibility } from "../search-visibility-fixtures.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import { readHandoff } from "./handoff.ts";
@@ -115,6 +116,7 @@ const run = <E>(scenario: Effect.Effect<void, E, SqlClient.SqlClient>) =>
   Effect.runPromise(
     Effect.gen(function* () {
       yield* createInventory;
+      yield* createVisibility;
       yield* createSearch;
       yield* createYardPoints;
       yield* createAuth;

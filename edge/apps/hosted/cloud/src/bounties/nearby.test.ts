@@ -5,7 +5,9 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
+import { createVisibility } from "../search-visibility-fixtures.ts";
 import { createInventory } from "../migrations/inventory.ts";
+import { createYardPoints } from "@junkyard-index/search/yard-point";
 import { createSearch } from "../migrations/search.ts";
 import { indexRecord } from "../search/index-record.ts";
 import {
@@ -112,8 +114,10 @@ describe("findNearbyBountiesForSavedSearches (hasDonorInWatchedYardsOrStates)", 
         const sql = yield* SqlClient.SqlClient;
         yield* createAuth;
         yield* createInventory;
+        yield* createVisibility;
         yield* createBountyBoard;
         yield* createSearch;
+        yield* createYardPoints;
 
         yield* sql`INSERT INTO inventory.yard(source, code, name, city, state, lat, lng, updated_at)
           VALUES

@@ -1,6 +1,7 @@
 import { buildSearchTokenGroups, compileQueryWords } from "@junkyard-index/search/saved-search";
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 import { SqlClient } from "effect/sql";
+import { readSearchVisibility, type SearchVisibility } from "../search-visibility.ts";
 
 export interface BountyVehicleTarget {
   readonly yearMin: number;
@@ -59,8 +60,10 @@ function conflictingSeriesNumbers(modelTerms: readonly string[]): readonly {
  * Reuses `@junkyard-index/search`'s `compileQueryWords` with strict (non-typo, non-prefix)
  * matching so part requests match makes, nicknames, trims, and split model codes without
  * pulling in unrelated models (such as Rondo for Rio, Chrysler 300 for 200, or Mazda 6 for 2).
+ * Cars at yards that search hides are never selected. A caller that matches many targets at once
+ * passes what it already read.
  */
-export function bountyVehicleSelection(target: BountyVehicleTarget) {
+export function bountyVehicleSelection(target: BountyVehicleTarget, known?: SearchVisibility) {
   return Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const { makeTerms, modelTerms, combined } = splitTargetTerms(target);
@@ -71,6 +74,13 @@ export function bountyVehicleSelection(target: BountyVehicleTarget) {
 
     const compiled = compileQueryWords(combined, { adjacentSplits: false });
     const clauses = [sql`year >= ${target.yearMin}`, sql`year <= ${target.yearMax}`];
+    const visibility = known ?? (yield* readSearchVisibility(yield* Clock.currentTimeMillis));
+
+    if (visibility.hiddenSources.length)
+      clauses.push(sql`source NOT IN ${sql.in(visibility.hiddenSources)}`);
+
+    for (const yard of visibility.hiddenYards)
+      clauses.push(sql`NOT (source = ${yard.source} AND location_code = ${yard.code})`);
 
     const tokenClause =
       compiled.tokenGroups.length > 0

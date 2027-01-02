@@ -39,6 +39,8 @@ export const SnapshotIndex = Schema.Struct({
       revision: Schema.String,
       readAt: Schema.Finite,
       places: Schema.Record(Schema.String, objectKey),
+      /** What was hidden when the cars were matched. */
+      hidden: Schema.optionalKey(Schema.String),
     }),
   ),
   /**
