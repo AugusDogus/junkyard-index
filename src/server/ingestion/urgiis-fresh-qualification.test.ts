@@ -243,7 +243,7 @@ test("Norb's only qualified bins hold parts across unrelated makes and years wit
   }
 });
 
-test("Lake Point's newly observed arrival bundle is an exact verified UU23 literal", () => {
+test("Lake Point's newly observed arrival bundle declares UU23", () => {
   const proof = z
     .object({
       url: z.string().url(),
@@ -298,15 +298,13 @@ test("Lake Point's newly observed arrival bundle is an exact verified UU23 liter
   expect(
     iisCards(arrivals.html, site, "arrivals").records.length,
   ).toBeGreaterThan(0);
+  const rebuilt = arrivals.html
+    .replaceAll(hash, "00000000000000000000000000000000")
+    .replaceAll(".js?ver=9a323", ".js?ver=rebuilt");
+  expect(() => iisDocument(rebuilt, site)).not.toThrow();
   expect(() =>
     iisDocument(
-      arrivals.html.replaceAll(hash, "00000000000000000000000000000000"),
-      site,
-    ),
-  ).toThrow("supplier identity changed");
-  expect(() =>
-    iisDocument(
-      arrivals.html.replaceAll(".js?ver=9a323", ".js?ver=unverified"),
+      arrivals.html.replaceAll("/litespeed/js/" + hash, "/other/" + hash),
       site,
     ),
   ).toThrow("supplier identity changed");

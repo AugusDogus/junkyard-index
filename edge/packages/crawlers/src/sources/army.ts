@@ -253,6 +253,13 @@ function readModalFields(raw: string): Pick<ArmyRow, "id" | "vin" | "stock"> {
   return { id, vin: readField("VIN", true), stock: readField("Stock Number", false) };
 }
 
+// Any release of each script is accepted; only its host and file must match.
+const YSWP_SCRIPT_RE =
+  /^https:\/\/armysauto\.com\/wp-content\/plugins\/yswp\/assets\/yswp\.js(?:\?ver=[\w.-]+)?$/u;
+
+const BOOTSTRAP_TABLE_SCRIPT_RE =
+  /^https:\/\/cdn\.jsdelivr\.net\/npm\/bootstrap-table@[\w.-]+\/dist\/bootstrap-table\.min\.js$/u;
+
 function parseCatalog(html: string): readonly ArmyRow[] {
   const clean = assertCompleteWpHtml(html, "Army inventory");
   verifyScope(clean);
@@ -264,10 +271,8 @@ function parseCatalog(html: string): readonly ArmyRow[] {
   const sources = scripts.map((m) => wpHtmlAttribute(m[1] ?? "", "src"));
 
   if (
-    !sources.includes("https://armysauto.com/wp-content/plugins/yswp/assets/yswp.js?ver=0.60") ||
-    !sources.includes(
-      "https://cdn.jsdelivr.net/npm/bootstrap-table@1.24.1/dist/bootstrap-table.min.js",
-    ) ||
+    !sources.some((src) => YSWP_SCRIPT_RE.test(src ?? "")) ||
+    !sources.some((src) => BOOTSTRAP_TABLE_SCRIPT_RE.test(src ?? "")) ||
     scripts.some((m) => /bootstrapTable|sidePagination|serverSide/iu.test(m[2] ?? ""))
   ) {
     throw new Error("Army inline inventory script contract changed.");

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   inventoryHtmlAttribute,
   inventoryTableSections,
@@ -7,7 +6,7 @@ import {
 import {
   RIGHTWAY_INVENTORY_URL,
   RIGHTWAY_ORIGIN,
-  RIGHTWAY_SCRIPT_PATH,
+  RIGHTWAY_SCRIPT_PATHNAME,
   RIGHTWAY_YARD,
 } from "./rightway-yard-metadata";
 
@@ -105,16 +104,50 @@ export function parseRightwayPriceList(raw: string): string | null {
 }
 
 /** The saved native plugin initializes the inline table with DataTable() only.
- * Reinspect enumeration before accepting a new plugin body or version.
+ * Any release that keeps that client-side initialization is accepted.
  */
 export function validateRightwayPaginationScript(raw: string): void {
   if (
-    createHash("sha256").update(raw).digest("hex") !==
-    "3768ee331f91c20b5eb2ff1cbb9f7089a70c5cecf814ff66d71fad05073a7045"
+    !raw.includes("$( 'table.wpinventory_loop' ).DataTable();") ||
+    /\b(?:serverSide|bServerSide|sAjaxSource|ajax)\b/.test(raw)
   )
     throw new Error(
       "Rightway pagination script changed; inspect complete unfiltered traversal before retrying",
     );
+}
+
+/** The path and query of the plugin script this catalog page publishes. */
+export function rightwayScriptPath(raw: string) {
+  const scripts = [
+    ...raw
+      .replace(/<!--[\s\S]*?-->/g, "")
+      .matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi),
+  ];
+  const inventoryScripts = scripts.filter(
+    (script) =>
+      inventoryHtmlAttribute(script[1] ?? "", "id") === "wpinventory-common-js",
+  );
+  const url = URL.parse(
+    decode(inventoryHtmlAttribute(inventoryScripts[0]?.[1] ?? "", "src") ?? ""),
+  );
+  if (
+    inventoryScripts.length !== 1 ||
+    url?.origin !== RIGHTWAY_ORIGIN ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    url.pathname !== RIGHTWAY_SCRIPT_PATHNAME ||
+    !/^(?:\?ver=[\w.-]{1,64})?$/.test(url.search) ||
+    scripts.some(
+      (script) =>
+        !inventoryHtmlAttribute(script[1] ?? "", "src") &&
+        /\b(?:DataTable|dataTable|serverSide)\b|wpinventory_loop/.test(
+          script[2] ?? "",
+        ),
+    )
+  )
+    throw new Error("Rightway inline pagination contract changed");
+  return `${RIGHTWAY_SCRIPT_PATHNAME}${url.search}` as const;
 }
 
 export function parseRightwayCatalog(raw: string): RightwayRecord[] {
@@ -153,28 +186,7 @@ export function parseRightwayCatalog(raw: string): RightwayRecord[] {
         "Rightway exposes an unprocessed filter or pagination link",
       );
   }
-  const scripts = [
-    ...raw
-      .replace(/<!--[\s\S]*?-->/g, "")
-      .matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi),
-  ];
-  const inventoryScripts = scripts.filter(
-    (script) =>
-      inventoryHtmlAttribute(script[1] ?? "", "id") === "wpinventory-common-js",
-  );
-  if (
-    inventoryScripts.length !== 1 ||
-    inventoryHtmlAttribute(inventoryScripts[0]?.[1] ?? "", "src") !==
-      RIGHTWAY_ORIGIN + RIGHTWAY_SCRIPT_PATH ||
-    scripts.some(
-      (script) =>
-        !inventoryHtmlAttribute(script[1] ?? "", "src") &&
-        /\b(?:DataTable|dataTable|serverSide)\b|wpinventory_loop/.test(
-          script[2] ?? "",
-        ),
-    )
-  )
-    throw new Error("Rightway inline pagination contract changed");
+  rightwayScriptPath(raw);
   const tables = [
     ...html.matchAll(/(<table\b[^>]*>)([\s\S]*?)<\/table\s*>/gi),
   ].filter((match) => classes(match[1] ?? "").includes("wpinventory_loop"));

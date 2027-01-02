@@ -210,7 +210,7 @@ export function parseMidwayCatalog(
         match[1] ?? "",
       ),
     ) ||
-    !html.includes("bootstrap-table@1.21.4/dist/bootstrap-table.min.js")
+    !/bootstrap-table@[\w.-]+\/dist\/bootstrap-table\.min\.js/.test(html)
   )
     throw new Error("Midway inline pagination contract changed");
   const openings = [...clean.matchAll(/<table\b[^>]*>/gi)].filter(([tag]) =>

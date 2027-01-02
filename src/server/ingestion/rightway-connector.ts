@@ -6,6 +6,7 @@ import {
   parseRightwayCatalog,
   parseRightwayPriceList,
   parseRightwayYard,
+  rightwayScriptPath,
   validateRightwayPaginationScript,
 } from "./rightway-parser";
 import { inventoryVin } from "./inventory-vin";
@@ -17,10 +18,7 @@ import {
   transformRightwayRecord,
   type RightwayCanonicalVehicle,
 } from "./rightway-transform";
-import {
-  RIGHTWAY_SCRIPT_PATH,
-  type RightwayYard,
-} from "./rightway-yard-metadata";
+import type { RightwayYard } from "./rightway-yard-metadata";
 
 interface RightwayOptions<E, R> {
   startCursor?: RightwayCursor;
@@ -71,7 +69,15 @@ export function streamRightwayInventoryWithRequestGate<E, R>(
     if (parsed.data.phase === "complete") return empty;
     const home = yield* fetchRightwayPage("/", gate);
     const html = yield* fetchRightwayPage("/vehicle-search/", gate);
-    const script = yield* fetchRightwayPage(RIGHTWAY_SCRIPT_PATH, gate);
+    const scriptPath = yield* ingestionValidation({
+      try: () => rightwayScriptPath(html),
+      catch: (cause) =>
+        new RightwayProviderError({
+          operation: "complete catalog validation",
+          cause,
+        }),
+    });
+    const script = yield* fetchRightwayPage(scriptPath, gate);
     const snapshot = yield* ingestionValidation({
       try: () => {
         const yard = parseRightwayYard(home);

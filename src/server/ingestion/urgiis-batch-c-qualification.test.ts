@@ -110,12 +110,18 @@ test("Lake Point's exact optimized script references retain supplier identity", 
     );
     if (!response) throw new Error("Missing official Lake Point page: " + path);
     expect(() => iisDocument(response.html, failure.site)).not.toThrow();
+    const rebuilt = response.html
+      .replace(
+        /\/litespeed\/js\/[a-f0-9]{32}\.js/g,
+        "/litespeed/js/" + "0".repeat(32) + ".js",
+      )
+      .replaceAll(".js?ver=9a323", ".js?ver=changed");
+    expect(() => iisDocument(rebuilt, failure.site)).not.toThrow();
     for (const changed of [
       response.html.replace(
         /\/litespeed\/js\/[a-f0-9]+\.js/g,
         "/litespeed/js/unknown.js",
       ),
-      response.html.replaceAll(".js?ver=9a323", ".js?ver=changed"),
       response.html.replace(
         /<script data-optimized="1"[^>]*><\/script>/g,
         "<!--$&-->",
@@ -144,7 +150,7 @@ test("Lake Point's exact optimized script references retain supplier identity", 
   }
 });
 
-test("Lake Point's allowlisted script hashes declare the native supplier and origin", () => {
+test("Lake Point's captured script bundles declare the native supplier and origin", () => {
   const bundles = z
     .array(z.object({ url: z.string().url(), script: z.string() }))
     .parse(

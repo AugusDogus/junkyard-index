@@ -46,8 +46,9 @@ function supplierDeclaration(raw: string, site: UrgiisSite) {
   const ids = [...raw.matchAll(/\bvar\s+urgid\s*=\s*(['"])(.*?)\1\s*;/g)].map(
     (m) => m[2],
   );
-  // Lake Point moves its native UU23 declaration into LiteSpeed bundles.
-  // Saved scripts verify these exact content hashes; changed assets fail closed.
+  // Lake Point moves its native UU23 declaration into LiteSpeed bundles, whose
+  // names change with every site asset rebuild. Require one bundle served from
+  // its own LiteSpeed path; any inline declaration must still match.
   const supplierBundles =
     site.origin === "https://lakepointauto.com" && site.urgid === "UU23"
       ? [...raw.replace(/<!--[\s\S]*?-->/g, "").matchAll(/<script\b[^>]*>/gi)]
@@ -56,20 +57,8 @@ function supplierDeclaration(raw: string, site: UrgiisSite) {
       : [];
   const knownSupplierBundle =
     supplierBundles.length === 1 &&
-    [
-      "08d3082e19c81dd9e309ebfe58cdd809",
-      "e3896d4a1fec6b4d6c9c19f078417b3a",
-      "39db489fc853da352aa4cff83df01e73",
-      "5fd169a3e874d9270f77caaaa63466a0",
-      "19fbb292174b9c76ca14c2e68fe9b3af",
-      "109475697a861a25286362dda4420580",
-      "2c733cc353e1f69c742a7aee3ce9bb31",
-    ].some(
-      (hash) =>
-        supplierBundles[0] ===
-        '<script data-optimized="1" type="litespeed/javascript" data-src="https://lakepointauto.com/wp-content/litespeed/js/' +
-          hash +
-          '.js?ver=9a323">',
+    /^<script data-optimized="1" type="litespeed\/javascript" data-src="https:\/\/lakepointauto\.com\/wp-content\/litespeed\/js\/[a-f0-9]{32}\.js(?:\?ver=[\w.-]+)?">$/.test(
+      supplierBundles[0] ?? "",
     );
   return { ids, knownSupplierBundle };
 }

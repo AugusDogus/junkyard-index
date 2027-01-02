@@ -52,6 +52,14 @@ test("Rightway parses the live 2.5.12 inventory page with its unchanged plugin s
   ]);
 });
 
+test("Rightway accepts a bumped plugin script release", () => {
+  const bumped = rightwayTestPage().replace("ver=2.5.12", "ver=2.6.0");
+  expect(parseRightwayCatalog(bumped)).toEqual([rightwayTestRecord]);
+  expect(
+    validateRightwayPaginationScript(rightwayTestScript + "\n"),
+  ).toBeUndefined();
+});
+
 test("Rightway allows empty optional cells and decodes native text", () => {
   const record = {
     ...rightwayTestRecord,
@@ -91,7 +99,7 @@ test.each([
     "</body>",
     '<script>jQuery("table.wpinventory_loop").DataTable({serverSide:true});</script></body>',
   ),
-  page.replace("wpinventory.js?ver=2.5.12", "wpinventory.js?ver=3"),
+  page.replace("js/wpinventory.js?ver=2.5.12", "js/other.js?ver=2.5.12"),
   page.replace(
     "</body>",
     page.match(/<table\b[\s\S]*?<\/table>/)?.[0] + "</body>",
@@ -106,7 +114,9 @@ test.each([
 
 test("Rightway requires the inspected pagination code and verified active yard", () => {
   expect(() =>
-    validateRightwayPaginationScript(rightwayTestScript + "\n"),
+    validateRightwayPaginationScript(
+      rightwayTestScript.replace(".DataTable();", ".DataTable({});"),
+    ),
   ).toThrow("pagination");
   expect(() =>
     parseRightwayYard(rightwayTestHome.replace("731-549-3179", "731-549-0000")),
