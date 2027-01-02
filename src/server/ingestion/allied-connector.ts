@@ -9,6 +9,8 @@ import {
 import {
   acquireAlliedBrowser,
   ALLIED_MAX_BODY_BYTES,
+  ALLIED_REQUEST_GAP_MS,
+  ALLIED_REQUEST_TIMEOUT_MS,
   alliedProxyTransport,
   alliedRequestGate,
   alliedSessions,
@@ -36,6 +38,13 @@ import {
   type ProviderChunkDeferral,
 } from "./provider-chunk-clock";
 import { sharedProviderHostTurn } from "./shared-provider-host";
+
+/** Remaining chunk work required before starting another page after page 1:
+ * one full request/body timeout (45 s), the serial pacing gap (2 s), and 5 s
+ * for checkpoint validation and emission so the chunk pauses cleanly inside
+ * `PROVIDER_CHUNK_WALL_LIMIT` (180 s). */
+export const ALLIED_PAGE_WORK_BUDGET_MS =
+  ALLIED_REQUEST_TIMEOUT_MS + ALLIED_REQUEST_GAP_MS + 5_000;
 
 export interface AlliedOptions<E, R> {
   contract: AlliedContract;
@@ -157,6 +166,11 @@ export function streamAlliedInventory<E, R>(options: AlliedOptions<E, R>) {
         );
       } else {
         if (summary.pagesProcessed >= budget) break;
+        if (
+          summary.pagesProcessed > 0 &&
+          !(yield* ProviderChunkClock.workFits(ALLIED_PAGE_WORK_BUDGET_MS))
+        )
+          break;
         if (
           cursor.requests >= ALLIED_MAX_REQUESTS ||
           cursor.bytes > ALLIED_MAX_TOTAL_BYTES - ALLIED_MAX_BODY_BYTES

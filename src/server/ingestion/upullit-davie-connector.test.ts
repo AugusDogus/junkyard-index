@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Fiber, TestClock, TestContext } from "effect";
+import {
+  PROVIDER_CHUNK_WALL_LIMIT,
+  ProviderChunkClock,
+} from "./provider-chunk-clock";
 import {
   streamUpullitDavieInventoryFromSource,
   type UpullitDaviePageSource,
   UPULLIT_DAVIE_MAX_CATALOG_PAGES,
+  UPULLIT_DAVIE_PAGE_WORK_BUDGET_MS,
 } from "./upullit-davie-connector";
 import type { UpullitDaviePage } from "./upullit-davie-client";
 import type { CanonicalVehicle } from "./types";
@@ -161,5 +166,61 @@ describe("U Pull It Davie catalog streaming", () => {
         ),
       ),
     ).rejects.toThrow("discarded 1 invalid record");
+  });
+
+  test("checkpoints cleanly between page waves when remaining chunk work drops below UPULLIT_DAVIE_PAGE_WORK_BUDGET_MS", async () => {
+    const requestedPages: number[] = [];
+    const emittedBatches: CanonicalVehicle[][] = [];
+    const source: UpullitDaviePageSource = {
+      fetchPage: (page) =>
+        Effect.sleep("50 seconds").pipe(
+          Effect.map(() => {
+            requestedPages.push(page);
+            return {
+              vehicles: [providerVehicle(page - 1)],
+              totalCount: 10,
+              page,
+              pageSize: 1,
+              totalPages: 10,
+            };
+          }),
+        ),
+    };
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fork(
+          streamUpullitDavieInventoryFromSource(
+            {
+              maxPages: 10,
+              onBatch: (vehicles) =>
+                Effect.sync(() => {
+                  emittedBatches.push(vehicles);
+                }),
+            },
+            source,
+          ).pipe(
+            ProviderChunkClock.deadline({
+              duration: PROVIDER_CHUNK_WALL_LIMIT,
+              onTimeout: () => new Error("chunk deadline exceeded"),
+            }),
+          ),
+        );
+        for (let step = 0; step < 190; step += 1) {
+          yield* TestClock.adjust("1 second");
+        }
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestContext.TestContext)),
+    );
+
+    // Page 1 (50 s) + wave [2, 3] (50 s) + wave [4, 5] (50 s) = 150 s elapsed,
+    // leaving 30 s < UPULLIT_DAVIE_PAGE_WORK_BUDGET_MS (45 s), so wave [6, 7]
+    // is deferred to the next chunk instead of blowing the 180 s limit.
+    expect(UPULLIT_DAVIE_PAGE_WORK_BUDGET_MS).toBe(45_000);
+    expect(result.status).toBe("paused");
+    expect(result.pagesProcessed).toBe(5);
+    expect(result.cursor.page).toBe(6);
+    expect([...requestedPages].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);
+    expect(emittedBatches.flat()).toHaveLength(5);
   });
 });

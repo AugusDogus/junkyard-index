@@ -23,7 +23,8 @@ Northwest and Vander Haags ([browser providers](browser-providers.md)).
 Hyperbrowser (stealth, accepted cookies, `us-west`, no proxy, no CAPTCHA
 solving) remains the one-line fallback. A busy lease, a full plan or a Kernel
 spending cap defers the chunk; waiting for the lease does not spend the
-chunk's four-minute work deadline.
+chunk's three-minute work deadline (`PROVIDER_CHUNK_WALL_LIMIT`), and the
+connector stops starting new page waves when less than 45 seconds remain.
 
 ## Completeness checks
 

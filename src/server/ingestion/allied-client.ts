@@ -23,13 +23,14 @@ import { ALLIED_LITERAL_PARENTHESIS_ROUTES } from "./allied-configuration";
 import { AlliedResult } from "./allied-result";
 
 export const ALLIED_REQUEST_TIMEOUT_MS = 45_000;
+export const ALLIED_REQUEST_GAP_MS = 2_000;
 export const ALLIED_MAX_BODY_BYTES = 2 * 1024 * 1024;
 const serial = Effect.runSync(Effect.makeSemaphore(1));
 /** Hold the permit through body completion and padding, including failures.
  * Module scope preserves the gap across consecutive connector chunks. */
 export const alliedRequestGate: ProviderRequestGate = (request) =>
   serial.withPermits(1)(
-    request.pipe(Effect.ensuring(Effect.sleep("2000 millis"))),
+    request.pipe(Effect.ensuring(Effect.sleep(`${ALLIED_REQUEST_GAP_MS} millis`))),
   );
 
 async function document(

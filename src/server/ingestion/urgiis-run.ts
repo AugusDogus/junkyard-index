@@ -44,11 +44,16 @@ export type UrgiisRunResult = UrgiisStreamResult<UrgiisRunCursor>;
 /** The Worker drops a chunk four minutes after sending it, with every tenant's
  * pages, and that includes loading the checkpoint before the first page and
  * saving it after the last. Measured from the request's arrival, a tenant starts
- * another page only before the first limit, and each page, retries included,
- * ends by the second. The minute left covers the save and, on a first chunk, the
- * container's start (docs/runbooks/urgiis-ingestion.md, "Yards in parallel"). */
+ * another page only before `URGIIS_LAST_PAGE_START_MS` (90 s), and each page,
+ * retries included, ends by `URGIIS_LAST_PAGE_END_MS` (160 s), leaving
+ * `URGIIS_PAGE_END_HEADROOM_MS` (20 s) below the outer 180 s
+ * `PROVIDER_CHUNK_WALL_LIMIT` so post-request pacing pauses (up to 8 s in
+ * `urgiis-configuration.ts`) and checkpoint assembly always finish cleanly
+ * (docs/runbooks/urgiis-ingestion.md, "Yards in parallel"). */
 export const URGIIS_LAST_PAGE_START_MS = 90_000;
-export const URGIIS_LAST_PAGE_END_MS = CONTAINER_CHUNK_WALL_LIMIT_MS;
+export const URGIIS_PAGE_END_HEADROOM_MS = 20_000;
+export const URGIIS_LAST_PAGE_END_MS =
+  CONTAINER_CHUNK_WALL_LIMIT_MS - URGIIS_PAGE_END_HEADROOM_MS;
 /** Extra chunk-budget headroom beyond a Boat tenant's `requestTimeoutMs`
  * required before starting an unstarted Boat yard in the current chunk, so it
  * is never cut off mid-challenge by `URGIIS_LAST_PAGE_END_MS` and misclassified

@@ -116,7 +116,8 @@ works the same for both providers; Kernel's limits are in
 plan or a Kernel spending cap defers it.
 
 Each checkpoint permits 12 detail requests by default (maximum 24), plus a fresh
-five-page national catalog enumeration, within four minutes. Carried records do
+five-page national catalog enumeration, within three minutes
+(`PROVIDER_CHUNK_WALL_LIMIT`). Carried records do
 not spend the detail budget. The final checkpoint rereads the five catalog
 pages as a closing fence.
 

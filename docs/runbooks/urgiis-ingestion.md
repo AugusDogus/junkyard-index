@@ -90,7 +90,9 @@ and one checkpoint saves all of them.
 - The Worker drops a chunk four minutes after sending it, with every yard's
   pages. Counted from the request's arrival at the container, a yard starts
   another page only in the first 90 seconds (up to `URGIIS_CHUNK_PAGES` = 10),
-  and a page with its retries ends by 180 seconds. A later page cut off this way
+  and a page with its retries ends by 160 seconds (`URGIIS_LAST_PAGE_END_MS`,
+  leaving 20 seconds of pacing and teardown headroom before the 180-second
+  outer `PROVIDER_CHUNK_WALL_LIMIT`). A later page cut off this way
   (or a Kernel yard still waiting in `openTurn` before contacting its site) goes
   first in the next chunk without counting as failed; a first page cut off after
   its read started is a failed read, with the usual three chunk attempts.
