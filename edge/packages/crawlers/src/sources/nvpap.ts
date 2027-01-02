@@ -117,7 +117,7 @@ const YARD_SPECS: Readonly<
     name: "Nevada Pic-A-Part Henderson",
     city: "Henderson",
     address: "110 W. Rolly Str.",
-    postalCode: "89011",
+    postalCode: "89015",
     phone: "+1-702-565-1414",
     lat: 36.0565206,
     lng: -115.0027763,

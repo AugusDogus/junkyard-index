@@ -100,13 +100,14 @@ publishes `info@nvpap.com`.
 | Yard                  | Official address                                | Phone        | Verified business pin    |
 | --------------------- | ----------------------------------------------- | ------------ | ------------------------ |
 | North Las Vegas, 1074 | 5100 N. Lamb Blvd. #5, North Las Vegas NV 89115 | 702-643-1776 | 36.2527229, -115.0794377 |
-| Henderson, 1075       | 110 W. Rolly Str., Henderson NV 89011           | 702-565-1414 | 36.0565206, -115.0027763 |
+| Henderson, 1075       | 110 W. Rolly Str., Henderson NV 89015           | 702-565-1414 | 36.0565206, -115.0027763 |
 
 Pins were verified November 11 against named Google business results with matching
 street addresses and phones. Do not use the modal's map viewport centers.
 Henderson's official embed contains a malformed place identifier. An address
-lookup returned the matching named business instead. Google labels its postcode
-89015; preserve the official site's 89011 and do not silently rewrite it.
+lookup returned the matching named business instead. The official site changed
+Henderson's ZIP from 89011 to 89015, observed 2027-01-02, which matches Google
+and USPS.
 
 ## Qualification
 
