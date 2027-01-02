@@ -16,7 +16,12 @@ import {
   recordAttemptStart,
   recordAttemptStop,
 } from "./day-store.ts";
-import { RESUME_DAYS } from "../ingestion-worker.ts";
+import { IngestionSource } from "@junkyard-index/inventory/source";
+import {
+  RESUME_DAYS,
+  resumeDaysForSource,
+  UTC_MIDNIGHT_CARRYOVER_OPT_OUTS,
+} from "../ingestion-worker.ts";
 import {
   CHECKPOINT_RESUME_ERROR,
   dueSources,
@@ -176,17 +181,35 @@ describe("day-store freshness and resumable queries", () => {
     expect(claimedAfterTransient?.failedAttempts).toBe(0);
   });
 
-  test("RESUME_DAYS enrolls only the approved five new sources alongside existing entries and listResumableSources detects prior-day checkpoints for all five", async () => {
-    expect(RESUME_DAYS).toEqual({
-      byot: 1,
-      calton: 1,
-      central: 1,
-      hollanderstores: 1,
-      pontiac: 1,
-      pyp: 1,
-      scotts: 1,
-      urgiis: 2,
-    });
+  test("RESUME_DAYS generalizes 1-day UTC midnight carryover to all non-opted-out sources and keeps explicit opt-outs and urgiis=2", async () => {
+    expect(RESUME_DAYS.urgiis).toBe(2);
+    expect(resumeDaysForSource("urgiis")).toBe(2);
+
+    // Explicit opt-outs have documented reasons and never carry over.
+    expect(Object.keys(UTC_MIDNIGHT_CARRYOVER_OPT_OUTS).sort()).toEqual([
+      "clearsalvage",
+      "vanderhaags",
+      "yard_os",
+    ]);
+    expect(RESUME_DAYS.clearsalvage).toBeUndefined();
+    expect(RESUME_DAYS.vanderhaags).toBeUndefined();
+    expect(RESUME_DAYS.yard_os).toBeUndefined();
+    expect(resumeDaysForSource("clearsalvage")).toBe(0);
+    expect(resumeDaysForSource("vanderhaags")).toBe(0);
+    expect(resumeDaysForSource("yard_os")).toBe(0);
+
+    for (const source of IngestionSource.literals) {
+      if (source in UTC_MIDNIGHT_CARRYOVER_OPT_OUTS) {
+        expect(RESUME_DAYS[source]).toBeUndefined();
+        expect(resumeDaysForSource(source)).toBe(0);
+      } else if (source === "urgiis") {
+        expect(RESUME_DAYS[source]).toBe(2);
+        expect(resumeDaysForSource(source)).toBe(2);
+      } else {
+        expect(RESUME_DAYS[source]).toBe(1);
+        expect(resumeDaysForSource(source)).toBe(1);
+      }
+    }
 
     const day = Schema.decodeUnknownSync(IngestionDay)("2026-12-25");
 
@@ -197,19 +220,31 @@ describe("day-store freshness and resumable queries", () => {
         yield* sql`INSERT INTO inventory.ingestion_source_day
           (source, day, attempts, failed_attempts, published, validation_rejected, last_started_at, last_completed_at, last_error)
           VALUES
-            ('central', '2026-12-24', 5, 0, false, false, 1000, 2000, ${CHECKPOINT_RESUME_ERROR}),
-            ('scotts', '2026-12-24', 3, 0, false, false, 1000, 2000, ${formatCheckpointCooldownError(300_000, "transient")}),
-            ('pyp', '2026-12-24', 12, 0, false, false, 1000, 2000, ${CHECKPOINT_RESUME_ERROR}),
-            ('byot', '2026-12-24', 9, 0, false, false, 1000, 2000, ${formatCheckpointCooldownError(300_000)}),
-            ('pontiac', '2026-12-24', 4, 0, false, false, 1000, 2000, ${CHECKPOINT_RESUME_ERROR}),
-            -- Unenrolled source must NOT become resumable (no global switch)
-            ('aero', '2026-12-24', 2, 0, false, false, 1000, 2000, ${CHECKPOINT_RESUME_ERROR})`;
+            -- Previously non-allowlisted multi-chunk sources: yesterday unfinished => resumable
+            ('pullapart', '2026-12-24', 5, 0, false, false, 1000, 2000, ${CHECKPOINT_RESUME_ERROR}),
+            ('upullrparts', '2026-12-24', 3, 0, false, false, 1000, 2000, ${formatCheckpointCooldownError(300_000, "transient")}),
+            ('row52', '2026-12-24', 12, 0, false, false, 1000, 2000, ${CHECKPOINT_RESUME_ERROR}),
+            ('rustyhook', '2026-12-24', 4, 0, false, false, 1000, 2000, ${CHECKPOINT_RESUME_ERROR}),
+            ('aero', '2026-12-24', 2, 0, false, false, 1000, 2000, ${CHECKPOINT_RESUME_ERROR}),
+            -- Opted-out sources (day-coupled reverification / 1h crawl limit) => NOT resumable
+            ('vanderhaags', '2026-12-24', 4, 0, false, false, 1000, 2000, ${CHECKPOINT_RESUME_ERROR}),
+            ('clearsalvage', '2026-12-24', 2, 0, false, false, 1000, 2000, ${CHECKPOINT_RESUME_ERROR}),
+            -- Already published yesterday => NOT resumable
+            ('weberbrothers', '2026-12-24', 6, 0, true, false, 1000, 2000, NULL),
+            -- >1-day stale checkpoint (2 days ago) for a 1-day source => NOT resumable
+            ('pullnsave', '2026-12-23', 4, 0, false, false, 1000, 2000, ${CHECKPOINT_RESUME_ERROR})`;
 
         return yield* listResumableSources(day, RESUME_DAYS);
       }),
     );
 
-    expect([...resumable].sort()).toEqual(["byot", "central", "pontiac", "pyp", "scotts"]);
+    expect([...resumable].sort()).toEqual([
+      "aero",
+      "pullapart",
+      "row52",
+      "rustyhook",
+      "upullrparts",
+    ]);
   });
 });
 

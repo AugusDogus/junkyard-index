@@ -301,21 +301,45 @@ const INCREMENTAL_CURSOR_SOURCES = new Set<IngestionSource>([
   "vanderhaags",
 ]);
 
-/** Sources whose own census deadline can span UTC midnight, with how many earlier
- * days' progress they continue. Single-day carryover sources (`resumeDays: 1`)
- * are bounded to at most 24 hours from crawl start in `census-driver.ts` (and
- * tighter connector lifetimes where configured: 8h for Hollander Stores and 18h
- * for BYOT). URG's cold census has three days (`URGIIS_RUN_DAYS`). */
-export const RESUME_DAYS: Partial<Record<IngestionSource, number>> = {
-  byot: 1,
-  calton: 1,
-  central: 1,
-  hollanderstores: 1,
-  pontiac: 1,
-  pyp: 1,
-  scotts: 1,
+/**
+ * Explicit opt-out list for sources whose checkpoints MUST NOT carry over
+ * across UTC midnight. Every other source defaults to 1-day carryover
+ * (`DEFAULT_RESUME_DAYS = 1`), bounded to at most 24 hours from crawl start in
+ * `census-driver.ts` (plus tighter per-connector lifetimes where configured).
+ */
+export const UTC_MIDNIGHT_CARRYOVER_OPT_OUTS: Readonly<Partial<Record<IngestionSource, string>>> = {
+  clearsalvage:
+    "Legacy connector enforces a 1-hour census limit (CLEARSALVAGE_MAX_ELAPSED_MS), which always expires across the 4-hour midnight cron pause (*/5 4-23 * * *).",
+  vanderhaags:
+    "Legacy connector binds daily reverification to a single UTC calendar day (Math.floor(startedAt / VANDERHAAGS_DAY_MS)) and deterministically throws if resumed after 00:00Z.",
+  yard_os: "Push-based direct feed (not a chunked crawler); no crawl checkpoints.",
+};
+
+/** Sources whose census deadline spans more than one UTC midnight rollover.
+ * URG's cold census has three days (`URGIIS_RUN_DAYS`). */
+const MULTI_DAY_RESUME_DAYS: Readonly<Partial<Record<IngestionSource, number>>> = {
   urgiis: 2,
 };
+
+const DEFAULT_RESUME_DAYS = 1;
+
+export function resumeDaysForSource(source: IngestionSource): number {
+  if (UTC_MIDNIGHT_CARRYOVER_OPT_OUTS[source] !== undefined) return 0;
+
+  return MULTI_DAY_RESUME_DAYS[source] ?? DEFAULT_RESUME_DAYS;
+}
+
+/** Per-source UTC midnight checkpoint carryover windows (in days). Derived from
+ * `IngestionSource.literals` minus `UTC_MIDNIGHT_CARRYOVER_OPT_OUTS` so every
+ * new multi-chunk source automatically gets 1-day carryover without maintaining
+ * a growing allowlist. */
+export const RESUME_DAYS: Readonly<Partial<Record<IngestionSource, number>>> = Object.fromEntries(
+  IngestionSource.literals.flatMap((source) => {
+    const days = resumeDaysForSource(source);
+
+    return days > 0 ? [[source, days] as const] : [];
+  }),
+);
 
 const operatorKey = Config.option(Config.Redacted("INGESTION_OPERATOR_KEY"));
 const containerUrl = Config.option(Config.NonEmptyString("INGESTION_CONTAINER_URL"));
@@ -1401,6 +1425,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                         registered: engineSource,
                         bucket: engineBucket,
                         transports,
+                        maxCarryoverDays: resumeDaysForSource(source),
                         ...(photoMirror !== undefined ? { photoMirror } : undefined),
                         ...(warmContainer !== undefined ? { warmContainer } : undefined),
                         loadPriorRun: () =>
@@ -1420,6 +1445,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                   : useContainerUnifiedEngine
                     ? createContainerUnifiedEngineChunkRunner({
                         source,
+                        maxCarryoverDays: resumeDaysForSource(source),
                         ...(Option.isSome(resolvedWorkerUrl)
                           ? { workerUrl: resolvedWorkerUrl.value }
                           : undefined),
@@ -1505,7 +1531,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                         loadSourceContext: () =>
                           loadSourceCrawlContextData(source).pipe(Effect.provide(database)),
                       }),
-                  resumeDays: RESUME_DAYS[source] ?? 0,
+                  resumeDays: resumeDaysForSource(source),
                   ...(options?.saveCensus ? { saveCensus: options.saveCensus } : undefined),
                   withPublishLock,
                   shouldDrain,

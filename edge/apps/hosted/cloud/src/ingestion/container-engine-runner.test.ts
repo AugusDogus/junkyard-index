@@ -753,6 +753,191 @@ describe("executeContainerEngineChunk end-to-end", () => {
     expect(priorGets).toHaveLength(1);
   });
 
+  test("executeContainerEngineChunk carries over yesterday's cursor across UTC midnight when maxCarryoverDays=1 and rejects >1-day stale cursors", async () => {
+    clearContainerPriorRunCache();
+    const yesterday = Schema.decodeUnknownSync(IngestionDay)("2026-12-29");
+    const today = Schema.decodeUnknownSync(IngestionDay)("2026-12-30");
+    const twoDaysLater = Schema.decodeUnknownSync(IngestionDay)("2026-12-31");
+    const yesterdayMs = Date.parse("2026-12-29T23:50:00Z");
+    const todayMs = Date.parse("2026-12-30T00:05:00Z");
+    const db = PgliteClient.layer({});
+    const combined = createMemoryCombinedBucket();
+    const runId = "row52-midnight-1";
+
+    const priorKeyYesterday = enginePriorSnapshotR2Key({
+      day: yesterday,
+      source: "row52",
+      runId,
+    });
+
+    const priorKeyToday = enginePriorSnapshotR2Key({
+      day: today,
+      source: "row52",
+      runId,
+    });
+
+    const stalePriorKey = enginePriorSnapshotR2Key({
+      day: twoDaysLater,
+      source: "row52",
+      runId: "row52-stale-1",
+    });
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* createInventory;
+        const sql = yield* SqlClient.SqlClient;
+
+        yield* sql`INSERT INTO inventory.yard(source, code, name, operator, address, city, state, postal_code, lat, lng, website_url, phone, email, updated_at)
+          VALUES ('row52', 'row52-alpha', 'Row52 Alpha', 'Row52', '100 Main St', 'Oakland', 'CA', '94601', 37.8, -122.2, 'https://row52.test/alpha', NULL, NULL, ${PRIOR_PUBLISHED_AT})`;
+
+        yield* sql`INSERT INTO inventory.vehicle(
+            vin, source, year, make, model, source_make, source_model, color, stock_number,
+            image_url, available_date, location_code, location_name, location_city, state, state_abbr,
+            lat, lng, first_seen_at, last_seen_at, missing_since_at, missing_run_count
+          ) VALUES
+            ('1FAHP2J89EG000001', 'row52', 2014, 'Ford', 'Focus', 'FORD', 'FOCUS', 'Blue', 'STK-0001',
+             NULL, '2026-12-28', 'row52-alpha', 'Row52 Alpha', 'Oakland', 'California', 'CA', 37.8, -122.2,
+             ${PRIOR_PUBLISHED_AT}, ${PRIOR_PUBLISHED_AT}, NULL, 0),
+            ('1FAHP2J89EG000002', 'row52', 2015, 'Ford', 'Fusion', 'FORD', 'FUSION', 'Red', 'STK-0002',
+             NULL, '2026-12-28', 'row52-alpha', 'Row52 Alpha', 'Oakland', 'California', 'CA', 37.8, -122.2,
+             ${PRIOR_PUBLISHED_AT}, ${PRIOR_PUBLISHED_AT}, NULL, 0)`;
+
+        yield* streamEnginePriorRunSnapshotToR2("row52", combined.handoff, priorKeyYesterday);
+        yield* streamEnginePriorRunSnapshotToR2("row52", combined.handoff, priorKeyToday);
+        yield* streamEnginePriorRunSnapshotToR2("row52", combined.handoff, stalePriorKey);
+      }).pipe(Effect.provide(db)),
+    );
+
+    const recordingUploads: Array<{ readonly key: string; readonly bytes: number }> = [];
+    const priorGets: string[] = [];
+
+    const workerFetch = makeWorkerProxyFetch({
+      secret: "container-secret",
+      bucket: combined.streaming,
+      recordingUploads,
+      priorGets,
+    });
+
+    const seenUrls: string[] = [];
+
+    const upstreamFetch: FetchLike = async (input) => {
+      const url = String(input);
+      seenUrls.push(url);
+
+      if (url.endsWith("/page-1")) {
+        return new Response(
+          JSON.stringify({
+            rows: [{ vin: "1FAHP2J89EG000001", year: 2014, make: "Ford", model: "Focus" }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          rows: [{ vin: "1FAHP2J89EG000002", year: 2015, make: "Ford", model: "Fusion" }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const syntheticRegistered = registerEngineSource(makeSyntheticRow52Definition(1));
+
+    // Chunk 1 on yesterday (23:50Z): processes page 1 and pauses.
+    const chunk1 = await executeContainerEngineChunk(
+      {
+        source: "row52",
+        day: yesterday,
+        runId,
+        priorSnapshotKey: priorKeyYesterday,
+        workerUrl: "https://worker.test",
+        maxCarryoverDays: 1,
+      },
+      {
+        secret: "container-secret",
+        fetchImpl: upstreamFetch,
+        workerFetchImpl: workerFetch,
+        registeredOverride: syntheticRegistered,
+        now: () => yesterdayMs,
+      },
+    );
+
+    expect(chunk1.ok).toBe(true);
+
+    if (!chunk1.ok) throw new Error(chunk1.error);
+
+    expect(chunk1.response.status).toBe("paused");
+    expect(seenUrls).toEqual(["https://row52.test/api/page-1"]);
+
+    // 2-day-old stale cursor on twoDaysLater is rejected with restart: true (does not carry over >1 day).
+    const staleUrls: string[] = [];
+
+    const staleChunk = await executeContainerEngineChunk(
+      {
+        source: "row52",
+        day: twoDaysLater,
+        runId: "row52-stale-1",
+        cursor: chunk1.response.cursor,
+        priorSnapshotKey: stalePriorKey,
+        workerUrl: "https://worker.test",
+        maxCarryoverDays: 1,
+      },
+      {
+        secret: "container-secret",
+        fetchImpl: async (input) => {
+          const url = String(input);
+          staleUrls.push(url);
+
+          return new Response(
+            JSON.stringify({
+              rows: [{ vin: "1FAHP2J89EG000001", year: 2014, make: "Ford", model: "Focus" }],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        },
+        workerFetchImpl: workerFetch,
+        registeredOverride: syntheticRegistered,
+        now: () => todayMs,
+      },
+    );
+
+    expect(staleChunk.ok).toBe(true);
+
+    if (!staleChunk.ok) throw new Error(staleChunk.error);
+
+    expect(staleChunk.response.restart).toBe(true);
+    expect(staleUrls).toEqual(["https://row52.test/api/page-1"]);
+
+    // Chunk 2 on today (00:05Z): carries over yesterday's cursor without re-fetching page 1 and completes with both vehicles!
+    const chunk2 = await executeContainerEngineChunk(
+      {
+        source: "row52",
+        day: today,
+        runId: "row52-today-run",
+        cursor: chunk1.response.cursor,
+        priorSnapshotKey: priorKeyToday,
+        workerUrl: "https://worker.test",
+        maxCarryoverDays: 1,
+      },
+      {
+        secret: "container-secret",
+        fetchImpl: upstreamFetch,
+        workerFetchImpl: workerFetch,
+        registeredOverride: syntheticRegistered,
+        now: () => todayMs,
+      },
+    );
+
+    expect(chunk2.ok).toBe(true);
+
+    if (!chunk2.ok) throw new Error(chunk2.error);
+
+    expect(chunk2.response.status).toBe("complete");
+    expect(chunk2.response.restart).toBeUndefined();
+    expect(chunk2.response.vehicles).toHaveLength(2);
+    expect(seenUrls).toEqual(["https://row52.test/api/page-1", "https://row52.test/api/page-2"]);
+  });
+
   test("createBunProxyTransportAdapter rotates Evomi sticky session once on transient socket drop and redacts credentials", async () => {
     const seenProxies: Array<string | undefined> = [];
 

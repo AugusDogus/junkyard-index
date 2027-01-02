@@ -3695,3 +3695,192 @@ describe("sustained 52x on shared lanes", () => {
     expect(sends).toBe(1);
   });
 });
+
+describe("UTC midnight cursor carryover (maxCarryoverDays)", () => {
+  const makeTwoPageSource = () =>
+    makeSimpleSource({
+      site: {
+        baseUrl: "https://yard.example",
+        platform: "test",
+        transport: "http",
+        limits: {
+          spacingMs: documentedOverride(0, "Offline unit test without network spacing."),
+          maxPagesPerChunk: documentedOverride(1, "Force 2-chunk multi-page crawl in test."),
+        },
+      },
+      start: () => ({
+        pages: [
+          {
+            key: "p1",
+            kind: "listing",
+            url: "https://yard.example/page-1",
+            expectedMime: "application/json",
+            yardCode: YARD.code,
+          },
+          {
+            key: "p2",
+            kind: "listing",
+            url: "https://yard.example/page-2",
+            expectedMime: "application/json",
+            yardCode: YARD.code,
+          },
+        ],
+        initialState: undefined,
+      }),
+    });
+
+  test("resumes yesterday's cursor within maxCarryoverDays=1 without refetching page 1, and discards 2-day-old or expired cursors", async () => {
+    const yesterdayDay: IngestionDay = "2027-01-04";
+    const todayDay: IngestionDay = "2027-01-05";
+    const twoDaysLater: IngestionDay = "2027-01-06";
+    const startedAtMs = Date.parse("2027-01-04T23:50:00Z");
+    const afterMidnightMs = Date.parse("2027-01-05T00:05:00Z");
+    const expiredMs = startedAtMs + 24 * 60 * 60 * 1_000 + 60_000;
+
+    const requestedUrls: string[] = [];
+
+    const http = createHttpTransportAdapter(async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      requestedUrls.push(url);
+
+      if (url.endsWith("/page-1")) {
+        return new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100001" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100002" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const store = createInMemoryPartStore();
+    const def = makeTwoPageSource();
+    const transports = { adapters: new Map([["http" as const, http]]) };
+
+    // Chunk 1 on yesterday (23:50Z): fetches page 1 and pauses.
+    const chunk1 = await Effect.runPromise(
+      runEngineChunk({
+        definition: def,
+        day: yesterdayDay,
+        runId: "run-midnight-1",
+        cursor: null,
+        partStore: store,
+        transports,
+        maxCarryoverDays: 1,
+        now: () => startedAtMs,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Continue")(chunk1)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Continue")(chunk1)) throw new Error("Expected Continue");
+
+    expect(chunk1.cursor.day).toBe(yesterdayDay);
+    expect(requestedUrls).toEqual(["https://yard.example/page-1"]);
+
+    // 1. 2-day-old cursor on day+2 (maxCarryoverDays=1) is discarded and restarts from page 1.
+    const staleUrls: string[] = [];
+
+    const staleHttp = createHttpTransportAdapter(async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      staleUrls.push(url);
+
+      return new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100001" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const staleAttempt = await Effect.runPromise(
+      runEngineChunk({
+        definition: def,
+        day: twoDaysLater,
+        runId: "run-midnight-1",
+        cursor: chunk1.cursor,
+        partStore: store,
+        transports: { adapters: new Map([["http" as const, staleHttp]]) },
+        maxCarryoverDays: 1,
+        now: () => afterMidnightMs,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Continue")(staleAttempt)).toBe(true);
+    expect(staleAttempt.diagnostics.warnings.some((w) => w.includes("discarded"))).toBe(true);
+    expect(staleUrls).toEqual(["https://yard.example/page-1"]);
+
+    // 2. Expired (>24h) cursor on today restarts fresh on todayDay.
+    const expiredUrls: string[] = [];
+
+    const expiredHttp = createHttpTransportAdapter(async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      expiredUrls.push(url);
+
+      return new Response(JSON.stringify({ cars: [{ vin: "1HGCM82633A100001" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const expiredAttempt = await Effect.runPromise(
+      runEngineChunk({
+        definition: def,
+        day: todayDay,
+        runId: "run-midnight-1",
+        cursor: chunk1.cursor,
+        partStore: store,
+        transports: { adapters: new Map([["http" as const, expiredHttp]]) },
+        maxCarryoverDays: 1,
+        now: () => expiredMs,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Continue")(expiredAttempt)).toBe(true);
+
+    if (ChunkRunOutcome.$is("Continue")(expiredAttempt)) {
+      expect(expiredAttempt.cursor.day).toBe(todayDay);
+    }
+
+    expect(expiredAttempt.diagnostics.restartedFromExpiry).toBe(true);
+    expect(expiredUrls).toEqual(["https://yard.example/page-1"]);
+
+    // 3. Valid 1-day carryover within 24h resumes cleanly without re-fetching page 1!
+    const chunk2 = await Effect.runPromise(
+      runEngineChunk({
+        definition: def,
+        day: todayDay,
+        runId: "run-midnight-1",
+        cursor: chunk1.cursor,
+        partStore: store,
+        transports,
+        maxCarryoverDays: 1,
+        now: () => afterMidnightMs,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Complete")(chunk2)).toBe(true);
+
+    if (!ChunkRunOutcome.$is("Complete")(chunk2)) throw new Error("Expected Complete");
+
+    expect(requestedUrls).toEqual(["https://yard.example/page-1", "https://yard.example/page-2"]);
+    expect(chunk2.counts.accepted).toBe(2);
+    expect(chunk2.cursor.day).toBe(yesterdayDay);
+    expect(chunk2.vehicleParts.length).toBeGreaterThanOrEqual(1);
+    expect(
+      chunk2.vehicleParts.every((p) =>
+        p.key.startsWith(`engine-progress/v1/${yesterdayDay}/calton/run-midnight-1/`),
+      ),
+    ).toBe(true);
+    expect(
+      chunk2.cursor.cursorKey.startsWith(
+        `engine-progress/v1/${yesterdayDay}/calton/run-midnight-1/`,
+      ),
+    ).toBe(true);
+  });
+});

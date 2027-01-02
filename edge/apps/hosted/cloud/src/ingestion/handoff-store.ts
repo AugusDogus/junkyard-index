@@ -594,8 +594,58 @@ export function storeProgressCheckpoint(
 export interface ClearProgressCheckpointOptions {
   readonly keepParts?: boolean;
   readonly extraPartKeys?: readonly string[];
+  readonly extraCleanupPrefixes?: readonly string[];
   readonly preserveCheckpointStatePaths?: readonly string[];
   readonly checkpointScope?: string;
+}
+
+const CarriedEngineCursorSchema = Schema.Struct({
+  __unifiedEngine: Schema.Literal(1),
+  envelope: Schema.Struct({
+    source: IngestionSource,
+    day: IngestionDay,
+    runId: Schema.NonEmptyString,
+    cursorKey: Schema.NonEmptyString,
+  }),
+});
+
+const decodeCarriedEngineCursor = Schema.decodeUnknownOption(CarriedEngineCursorSchema);
+
+const SAFE_ENGINE_PARTS_PREFIX_RE =
+  /^engine-parts\/\d{4}-\d{2}-\d{2}\/[a-z0-9_-]+\/[A-Za-z0-9._-]+\/$/u;
+
+function isSafeEnginePartsPrefixForSource(prefix: string, source: IngestionSource): boolean {
+  if (!SAFE_ENGINE_PARTS_PREFIX_RE.test(prefix) || prefix.includes("..")) return false;
+
+  const segments = prefix.split("/");
+
+  return segments[2] === source;
+}
+
+function extractEarlierEngineCleanupPrefix(
+  cursor: ProgressCheckpoint["cursor"],
+  day: typeof IngestionDay.Type,
+  source: IngestionSource,
+): { readonly prefix: string; readonly cursorR2Key: string | null } | null {
+  const decoded = decodeCarriedEngineCursor(cursor);
+
+  if (Option.isNone(decoded)) return null;
+
+  const { envelope } = decoded.value;
+
+  if (envelope.source !== source || envelope.day === day) return null;
+
+  const prefix = `engine-parts/${envelope.day}/${source}/${envelope.runId}/`;
+
+  if (!isSafeEnginePartsPrefixForSource(prefix, source)) return null;
+
+  const cursorR2Key = envelope.cursorKey.startsWith("engine-progress/v1/")
+    ? `engine-parts/${envelope.cursorKey.slice("engine-progress/v1/".length)}`
+    : envelope.cursorKey.startsWith("engine-parts/")
+      ? envelope.cursorKey
+      : null;
+
+  return { prefix, cursorR2Key };
 }
 
 export function clearProgressCheckpoint(
@@ -608,6 +658,7 @@ export function clearProgressCheckpoint(
 
   return Effect.gen(function* () {
     const keysToDelete: string[] = [];
+    const extraEnginePrefixes = new Set<string>();
     const preservedStatePaths = new Set(options?.preserveCheckpointStatePaths ?? []);
 
     if (!options?.keepParts) {
@@ -636,6 +687,18 @@ export function clearProgressCheckpoint(
           ) {
             keysToDelete.push(manifest.checkpointStatePath);
           }
+
+          const carriedEngine = manifest
+            ? extractEarlierEngineCleanupPrefix(manifest.cursor, day, source)
+            : null;
+
+          if (carriedEngine !== null) {
+            extraEnginePrefixes.add(carriedEngine.prefix);
+
+            if (carriedEngine.cursorR2Key !== null) {
+              keysToDelete.push(carriedEngine.cursorR2Key);
+            }
+          }
         }
       }
 
@@ -645,10 +708,19 @@ export function clearProgressCheckpoint(
         }
       }
 
+      if (options?.extraCleanupPrefixes) {
+        for (const extraPrefix of options.extraCleanupPrefixes) {
+          if (isSafeEnginePartsPrefixForSource(extraPrefix, source)) {
+            extraEnginePrefixes.add(extraPrefix);
+          }
+        }
+      }
+
       if (bucket.list && options?.checkpointScope === undefined) {
         const prefixes = [
           progressCheckpointPartsPrefix(day, source),
           `engine-parts/${day}/${source}/`,
+          ...extraEnginePrefixes,
         ];
 
         for (const prefix of prefixes) {
