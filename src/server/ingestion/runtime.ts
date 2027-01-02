@@ -2,7 +2,6 @@ import { Effect, Layer, ManagedRuntime } from "effect";
 import { env } from "~/env";
 import { BoatReaderConfig } from "./boat-reader";
 import { Config, Database } from "./context";
-import { IngestionProxy } from "./ingestion-proxy";
 import { PausedChunkWait } from "./paused-chunk-wait";
 
 type LegacyDb = typeof import("~/lib/db").db;
@@ -29,7 +28,9 @@ const ConfigLive = Layer.succeed(Config, {
   hyperbrowserApiKey: env.HYPERBROWSER_API_KEY,
   kernelApiKey: env.KERNEL_API_KEY,
   tinyfishApiKey: env.TINYFISH_API_KEY,
-  ingestionProxyUrl: IngestionProxy.fromEnv(env),
+  // A blank secret stays "", which reads as unset everywhere except where a
+  // connector must not fall back to direct requests.
+  ingestionProxyUrl: env.INGESTION_PROXY_URL?.trim(),
   boatReader: BoatReaderConfig.fromEnv(env),
 });
 

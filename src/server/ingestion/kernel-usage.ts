@@ -96,7 +96,7 @@ export const KERNEL_USD_PER_SECOND: Readonly<
  * the unmetered Big D, Northwest, Vander Haags and U Pull It Davie (about
  * $0.94 a month together), so the metered budgets stay within about $4: U
  * Pull R Parts may spend at most $1.80 of it (a healthy month is $0.50 to
- * $1.45), 603 $0.60 (a warm month is about $0.30, and each cold census after
+ * $1.61), 603 $0.60 (a warm month is about $0.30, and each cold census after
  * a missed or failed run adds about $0.05) and City Motors $1.50 (a warm
  * census, reading only new, changed and swept donors, costs about $0.01, a
  * cold one reading all of them about $0.04, so even an all-cold 31-day month

@@ -187,6 +187,60 @@ test("a chunk's reply carries what each yard's reads took", async () => {
   expect(await response.json()).toMatchObject({ yardReads: [read] });
 });
 
+test("a failed U Pull R Parts chunk's HTTP 500 carries the Kernel browsers it opened", async () => {
+  const fail = async (source: string, opensBrowser: boolean) => {
+    const handler = createIngestionContainerHandler({
+      secret: "test-secret",
+      fetcher: async (...args) => {
+        const store = args[6]?.kernelUsageStore;
+        if (opensBrowser) {
+          await store?.recordStart({
+            id: "browser-1",
+            source,
+            mode: "headful",
+            startedAt: 1_000,
+          });
+          await store?.recordEnd("browser-1", 91_000);
+        }
+        throw new Error("getVehicles failed");
+      },
+    });
+    const response = await handler(
+      new Request("http://container/crawl/chunk", {
+        method: "POST",
+        headers: { authorization: "Bearer test-secret" },
+        body: JSON.stringify({
+          source,
+          day: "2027-01-01",
+          runId: "r1",
+          sourceContext: { kernelUsage: [] },
+        }),
+      }),
+    );
+    expect(response.status).toBe(500);
+    return response.json();
+  };
+
+  expect(await fail("upullrparts", true)).toEqual({
+    error: "getVehicles failed",
+    kernelUsageEvents: [
+      {
+        id: "browser-1",
+        source: "upullrparts",
+        mode: "headful",
+        startedAt: 1_000,
+        endedAt: 91_000,
+      },
+    ],
+  });
+  // Opening none is reported too, so the Worker bills nothing for the chunk.
+  expect(await fail("upullrparts", false)).toEqual({
+    error: "getVehicles failed",
+    kernelUsageEvents: [],
+  });
+  expect(await fail("row52", false)).toEqual({ error: "getVehicles failed" });
+});
+
 test("releasing the browser needs the secret, and reports when none is held", async () => {
   const handler = createIngestionContainerHandler({ secret: "test-secret" });
   const release = (headers: Record<string, string>) =>

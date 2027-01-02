@@ -89,8 +89,9 @@ export const UPULLRPARTS_BATCH_SIZE = 250;
  * do not count. Searches start no more often than this, 8 a minute.
  */
 export const UPULLRPARTS_SEARCH_INTERVAL = Duration.millis(7_500);
-/** The most searches one chunk sends, both canaries included. */
-export const UPULLRPARTS_CHUNK_SEARCHES = 32;
+/** The most searches one chunk sends, both canaries included: about what fits
+ * before its window deadline at {@link UPULLRPARTS_SEARCH_INTERVAL}. */
+export const UPULLRPARTS_CHUNK_SEARCHES = 16;
 /** The most one window search can take: itself, then, when empty, its
  * canary (retried once) and its one re-search. */
 const WINDOW_STEP_SEARCHES = 1 + UPULLRPARTS_CANARY_SEARCHES + 1;
@@ -101,15 +102,21 @@ const TOKEN_RETRIES = 2;
  * canary, or earlier when less than {@link UPULLRPARTS_CHUNK_TAIL_MS} of its
  * work limit would be left, as after a slow session open.
  */
-export const UPULLRPARTS_START_BUDGET_MS = 200_000;
+export const UPULLRPARTS_START_BUDGET_MS = 100_000;
+/** A chunk starts no window once its rows need this many photo lookups, about
+ * 20 s of them, so a stale snapshot's new stock is spread over more chunks
+ * instead of running one past its work limit. */
+const UPULLRPARTS_CHUNK_PHOTOS = 240;
 /** Work after the last window starts: that window with its canary and
  * re-search (up to 30 s), the make searches, the closing canary (up to 15 s),
  * a VIN decode (up to 20 s), photo lookups and callbacks. */
-const UPULLRPARTS_CHUNK_TAIL_MS = 90_000;
+const UPULLRPARTS_CHUNK_TAIL_MS = 75_000;
 /** Day and make searches start no later than this past the window deadline,
  * so they, the closing canary and the decode stay inside the tail. */
 const MAKE_SEARCH_GRACE_MS = 15_000;
-export const UPULLRPARTS_CHUNK_WORK_LIMIT = "5 minutes";
+/** Ends a chunk, with time to close its browser, before the Worker gives up on
+ * it at 240 s (`CONTAINER_CHUNK_TIMEOUT_MS` in edge's `ingestion-worker.ts`). */
+export const UPULLRPARTS_CHUNK_WORK_LIMIT = "3 minutes";
 const VIN_DECODE_TIMEOUT = "20 seconds";
 
 export class UpullRPartsStreamError extends Data.TaggedError(
@@ -392,11 +399,30 @@ function searchChunk<E, R, S>(
     );
     const opened = yield* deps.openSearch(budget + TOKEN_RETRIES);
     let sent = 0;
+    let photosNeeded = 0;
     const search: UpullRPartsSearch<S> = (params) =>
       Effect.suspend(() => {
         sent += 1;
         return opened(params);
-      });
+      }).pipe(
+        Effect.tap((rows) =>
+          Effect.sync(() => {
+            // Canaries leave the dates open, and a full result is never used.
+            if (
+              params.beginDate === "" ||
+              rows.length >= UPULLRPARTS_SEARCH_LIMIT
+            )
+              return;
+            for (const row of rows) {
+              const vin =
+                typeof row === "object" && row !== null && "VIN" in row
+                  ? String(row.VIN).trim().toUpperCase()
+                  : "";
+              if (!history.known.get(vin)?.imageUrl) photosNeeded += 1;
+            }
+          }),
+        ),
+      );
 
     const searched = yield* Effect.gen(function* () {
       // A blocked IP returns empty lists that look like days with no stock.
@@ -423,6 +449,7 @@ function searchChunk<E, R, S>(
           // A make search and the closing canary, retried, must still fit.
           mayStart: () =>
             now() < deadline &&
+            photosNeeded < UPULLRPARTS_CHUNK_PHOTOS &&
             sent + 1 + UPULLRPARTS_CANARY_SEARCHES <= budget,
         });
         yield* checkUpullRPartsSearch(site, search, "after");
@@ -470,7 +497,9 @@ function searchChunk<E, R, S>(
         // A window and the closing canary, retried, must still fit; an empty
         // window is rechecked only when its canary and re-search fit too.
         mayStart: () =>
-          now() < deadline && sent + 1 + UPULLRPARTS_CANARY_SEARCHES <= budget,
+          now() < deadline &&
+          photosNeeded < UPULLRPARTS_CHUNK_PHOTOS &&
+          sent + 1 + UPULLRPARTS_CANARY_SEARCHES <= budget,
         mayRecheck: () =>
           sent + WINDOW_STEP_SEARCHES - 1 + UPULLRPARTS_CANARY_SEARCHES <=
           budget,
@@ -684,7 +713,7 @@ export function streamUpullRPartsInventoryWithSearch<E, R, S>(
       duration: UPULLRPARTS_CHUNK_WORK_LIMIT,
       onTimeout: () =>
         new UpullRPartsStreamError({
-          message: `U Pull R Parts chunk exceeded its ${UPULLRPARTS_CHUNK_WORK_LIMIT} work limit. Retry from the same cursor; this chunk emitted no checkpoint and prior inventory is preserved.`,
+          message: `U Pull R Parts chunk exceeded its three-minute chunk limit. Retry from the same cursor; this chunk emitted no checkpoint and prior inventory is preserved.`,
         }),
     }),
   );
@@ -778,10 +807,12 @@ export const decodeUpullRPartsVinMakes: UpullRPartsVinMakes = (vehicles) =>
 /**
  * Requests are sent from this process, through `ingestionProxyUrl` when it is
  * set. One sticky address serves the whole chunk, so its canaries vouch for
- * the address its searches used. Only Turnstile needs a browser: a remote browser session under its provider's session lease mints
- * the chunk's tokens, opened by its first search and stopped once they are
- * minted or the chunk ends. `sessions` defaults to `upullRPartsBrowsers`.
- * `loadHistory` defaults to the published snapshot in `Database`.
+ * the address its searches used. A blank URL is a broken secret and fails the
+ * chunk instead of reading the site directly. Only Turnstile needs a browser: a
+ * remote browser session under its provider's session lease mints the chunk's
+ * tokens, opened by its first search and stopped once they are minted or the
+ * chunk ends. `sessions` defaults to `upullRPartsBrowsers`. `loadHistory`
+ * defaults to the published snapshot in `Database`.
  */
 export function streamUpullRPartsInventory<E, R>(
   options: UpullRPartsStreamOptions<E, R> & {
@@ -796,6 +827,11 @@ export function streamUpullRPartsInventory<E, R>(
   return Effect.gen(function* () {
     const database = yield* Database;
     const config = yield* Config;
+    if (config.ingestionProxyUrl?.trim() === "")
+      return yield* new UpullRPartsStreamError({
+        message:
+          "U Pull R Parts was not read because INGESTION_PROXY_URL is set but blank, and reading the site without the proxy could get this server's address blocked. No request was sent, no browser was opened and prior inventory is preserved; set the secret to the proxy URL, or remove it to read directly, then redeploy.",
+      });
     const browsers = sessions ?? upullRPartsBrowsers(config, database);
     const proxy = IngestionProxy.withStickySession(
       config.ingestionProxyUrl,

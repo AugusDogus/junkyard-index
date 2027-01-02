@@ -32,7 +32,7 @@ import {
   type UpullRPartsKnownVehicle,
 } from "./upullrparts-history";
 import type { UpullRPartsDirectory } from "./upullrparts-makes";
-import type { UpullRPartsTokens } from "./upullrparts-turnstile";
+import { UpullRPartsTokens } from "./upullrparts-turnstile";
 import type { UpullRPartsCanonicalVehicle } from "./upullrparts-transform";
 import type { UpullRPartsYard } from "./upullrparts-yard-metadata";
 
@@ -452,11 +452,134 @@ describe("U Pull R Parts date crawl", () => {
       _tag: "Right",
       right: { status: "paused", cursor: { phase: "crawl", location: "1" } },
     });
-    expect(outcome.elapsed).toBeLessThan(Duration.toMillis("5 minutes"));
+    expect(outcome.elapsed).toBeLessThan(Duration.toMillis("3 minutes"));
     expect(sent).toBeLessThanOrEqual(UPULLRPARTS_CHUNK_SEARCHES);
     expect(actions).not.toContain("getMakes");
     expect(actions).not.toContain("getModels");
   });
+
+  test("every chunk after a stale snapshot ends before the Worker's container chunk timeout, with a slow browser, VIN decodes and photos, and checkpoints", async () => {
+    // CONTAINER_CHUNK_TIMEOUT_MS in edge/apps/hosted/cloud/src/ingestion-worker.ts
+    const workerChunkTimeoutMs = 240_000;
+    const published = "2026-11-11";
+    const oldDays = businessDays("2026-11-10", 20);
+    const newDays = businessDays("2026-11-23", 9);
+    const old = oldDays.flatMap((day) =>
+      Array.from({ length: 45 }, () => car(1, day)),
+    );
+    // No make lists this model, so every chunk of new stock decodes VINs.
+    const fresh = newDays.flatMap((day) =>
+      Array.from({ length: 60 }, () => car(2, day, { Model: "UNLISTED" })),
+    );
+    const { search: answer } = site([...old, ...fresh]);
+
+    let at = 0;
+    const timers: { at: number; fire: () => void }[] = [];
+    const after = (ms: number) =>
+      new Promise<void>((resolve) => {
+        timers.push({ at: at + ms, fire: resolve });
+      });
+    const tokensSent: string[] = [];
+    globalThis.fetch = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const params = new URLSearchParams(
+          typeof init?.body === "string" ? init.body : "",
+        );
+        if (params.get("apiAction") === "getVehicleImages") {
+          await after(600);
+          return Response.json({ success: 1, images: [] });
+        }
+        tokensSent.push(params.get("turnstileToken") ?? "");
+        await after(1_000);
+        return Response.json(
+          await Effect.runPromise(
+            answer({
+              site: params.get("site") === "3" ? "3" : "1",
+              beginDate: params.get("beginDate") ?? "",
+              endDate: params.get("endDate") ?? "",
+              makes: params.get("makes") ?? "",
+            }),
+          ),
+        );
+      },
+      { preconnect: originalFetch.preconnect },
+    );
+
+    let minted = 0;
+    const mint = async () => {
+      await after(10_000);
+      return `token-${++minted}`;
+    };
+    const { deps: chunkDeps } = deps(answer, {
+      now: () => NOW + at,
+      history: history({
+        counts: { "1": Object.fromEntries(oldDays.map((day) => [day, 45])) },
+        publishedDay: published,
+        known: Object.fromEntries(
+          old.map(({ row }) => [
+            row.VIN,
+            {
+              make: "Ford",
+              stockNumber: row.StockNumber,
+              imageUrl: "https://api.aaaparts.com/staticImages/x_6_x.jpg",
+            },
+          ]),
+        ),
+      }),
+      decodeVins: () => Effect.as(Effect.sleep("20 seconds"), new Map()),
+    });
+    const slowDeps = {
+      ...chunkDeps,
+      openSearch: (tokens: number) =>
+        Effect.gen(function* () {
+          const pace = yield* makeUpullRPartsSearchGate;
+          const taken = yield* UpullRPartsTokens.make(
+            Effect.as(Effect.sleep("40 seconds"), { tabs: [mint, mint] }),
+            tokens,
+          );
+          return makeUpullRPartsTokenSearch(taken, pace);
+        }),
+    };
+
+    const vins: string[] = [];
+    let cursor = crawlAt("1");
+    let chunks = 0;
+    while (cursor.phase === "crawl" && cursor.location === "1") {
+      const sink = collect(cursor);
+      at = 0;
+      const ended = await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.fork(
+            Effect.either(streamUpullRPartsInventoryWithSearch(sink, slowDeps)),
+          );
+          while (fiber.unsafePoll() === null) {
+            yield* TestClock.adjust("500 millis");
+            at = yield* Clock.currentTimeMillis;
+            for (const timer of timers.splice(0))
+              if (timer.at <= at) timer.fire();
+              else timers.push(timer);
+            yield* Effect.promise(
+              () => new Promise((resolve) => setTimeout(resolve, 0)),
+            );
+          }
+          return yield* Fiber.join(fiber);
+        }).pipe(Effect.provide(TestContext.TestContext)),
+      );
+      expect(at).toBeLessThan(workerChunkTimeoutMs);
+      if (ended._tag === "Left") throw ended.left;
+      expect(ended.right.status).toBe("paused");
+      expect(ended.right.cursor).not.toEqual(cursor);
+      vins.push(...sink.vehicles.map((vehicle) => vehicle.vin));
+      cursor = ended.right.cursor;
+      chunks += 1;
+    }
+    expect(chunks).toBeGreaterThan(1);
+    expect(cursor).toMatchObject({ phase: "crawl", location: "3", end: TODAY });
+    expect(vins.sort()).toEqual(
+      [...old, ...fresh].map(({ row }) => row.VIN).sort(),
+    );
+    expect(new Set(tokensSent).size).toBe(tokensSent.length);
+  }, 30_000);
 
   test("splits a day that alone fills a search by make in its own chunk, then crawls on from the day before", async () => {
     mockDirectory();
@@ -786,6 +909,17 @@ describe("U Pull R Parts date crawl", () => {
           history: history({
             counts: { "1": Object.fromEntries(days.map((day) => [day, 84])) },
             publishedDay: TODAY,
+            // With stored photos, so no photo lookup limits the chunk.
+            known: Object.fromEntries(
+              inventory.map(({ row }) => [
+                row.VIN,
+                {
+                  make: "Ford",
+                  stockNumber: row.StockNumber,
+                  imageUrl: "https://api.aaaparts.com/staticImages/x_6_x.jpg",
+                },
+              ]),
+            ),
           }),
         }).deps,
       ),

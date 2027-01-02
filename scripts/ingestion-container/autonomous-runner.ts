@@ -6,6 +6,7 @@ import {
   withRequestChunkRecorder,
   type ChunkRecordingSink,
 } from "../../src/server/ingestion/page-recorder";
+import type { KernelUsageEntry } from "../../src/server/ingestion/kernel-usage-store";
 import type { ChunkRequestPayload } from "./server";
 
 const HEARTBEAT_MS = 60_000;
@@ -66,6 +67,18 @@ export interface AutonomousChunkResult {
   readonly errors: readonly string[];
   readonly retryAfterMs?: number;
   readonly deferral?: { readonly kind?: "refusal" | "transient" };
+}
+
+/** A metered source's failed chunk, with the Kernel browsers it opened, so
+ * their cost still counts toward the source's daily and monthly caps. */
+export class MeteredChunkFailure extends Error {
+  constructor(
+    cause: unknown,
+    readonly kernelUsageEvents: readonly KernelUsageEntry[],
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "MeteredChunkFailure";
+  }
 }
 
 interface RunnerDeps {
@@ -457,6 +470,8 @@ async function runAutonomousLoop(
     if (!ctrl.revoked) await stop("interrupted", {});
   } catch (err) {
     if (err instanceof LeaseRevokedError || ctrl.revoked) return;
+    if (err instanceof MeteredChunkFailure)
+      mergeKernelUsageInto(kernelUsageById, err.kernelUsageEvents);
     await cb("failed", {
       error: (err instanceof Error ? err.message : String(err)).slice(0, 500),
       ...kernelUsageExtra(),

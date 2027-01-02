@@ -2307,6 +2307,27 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
     });
 
+    /** Saves `events` to the ledger of the month each started in. */
+    const mergeKernelUsage = Effect.fnUntraced(function* (
+      store: KernelUsageLedgerStore,
+      events: readonly KernelUsageEvent[],
+    ) {
+      const byMonth = new Map<string, KernelUsageEvent[]>();
+
+      for (const event of events) {
+        const month = kernelUsageMonth(event.startedAt);
+        const bucket = byMonth.get(month) ?? [];
+        bucket.push(event);
+        byMonth.set(month, bucket);
+      }
+
+      for (const [month, rows] of byMonth) {
+        yield* store.merge(source, month, rows);
+      }
+
+      return byMonth;
+    });
+
     const recordChunkR2StateUpdates = Effect.fnUntraced(function* (
       chunk: ChunkResponse,
       nowMs: number,
@@ -2318,19 +2339,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         chunk.kernelUsageEvents !== undefined &&
         chunk.kernelUsageEvents.length > 0
       ) {
-        const byMonth = new Map<string, KernelUsageEvent[]>();
-
-        for (const event of chunk.kernelUsageEvents) {
-          const month = kernelUsageMonth(event.startedAt);
-          const bucket = byMonth.get(month) ?? [];
-          bucket.push(event);
-          byMonth.set(month, bucket);
-        }
-
-        for (const [month, events] of byMonth) {
-          yield* params.kernelUsageStore.merge(source, month, events);
-        }
-
+        const byMonth = yield* mergeKernelUsage(params.kernelUsageStore, chunk.kernelUsageEvents);
         const activeMonth = kernelUsageMonth(nowMs);
         const activeEvents = byMonth.get(activeMonth);
 
@@ -2732,7 +2741,6 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       }
 
       const chunkNowMs = yield* Clock.currentTimeMillis;
-      const tracksPendingChunk = KernelPendingChunk.tracks(source);
       // Why this chunk may not use Kernel. It still runs: most URG yards need no
       // browser, and a ledger that cannot be used must not hold them back.
       let kernelUsageError: string | undefined;
@@ -2740,7 +2748,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       if (batchContinuation === undefined && isMeteredKernel) {
         const ledgerLoad = yield* loadKernelUsageForPass(chunkNowMs);
 
-        if (!ledgerLoad.ok && tracksPendingChunk) {
+        if (!ledgerLoad.ok && KernelPendingChunk.runsWithoutKernel(source)) {
           kernelUsageError = ledgerLoad.detail;
         } else if (!ledgerLoad.ok) {
           if (completedChunks > 0 && progressStore && cursor !== undefined) {
@@ -2808,7 +2816,7 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
         batchContinuation === undefined &&
         kernelUsageError === undefined &&
         params.kernelUsageStore &&
-        tracksPendingChunk
+        KernelPendingChunk.tracks(source)
       ) {
         const row = KernelPendingChunk.begin(source, runId, chunkNowMs);
 
@@ -2817,8 +2825,19 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
           .pipe(Effect.result);
 
         if (Result.isSuccess(reserved)) pendingChunk = row;
-        else
-          kernelUsageError = `The Kernel usage ledger could not be saved before the chunk: ${String(reserved.failure).slice(0, 300)}`;
+        else {
+          const detail = `The Kernel usage ledger could not be saved before the chunk: ${String(reserved.failure).slice(0, 300)}`;
+
+          if (!KernelPendingChunk.runsWithoutKernel(source)) {
+            if (completedChunks > 0 && progressStore && cursor !== undefined) {
+              yield* saveCheckpointAndPruneObsolete(takeCheckpoint());
+            }
+
+            return yield* holdStorageUnavailable("write", detail);
+          }
+
+          kernelUsageError = detail;
+        }
       }
 
       if (kernelUsageError !== undefined) {
@@ -2868,18 +2887,28 @@ export const runSourceDailyIngestion = Effect.fnUntraced(function* (params: {
       const chunkResult = yield* runner.runChunk(chunkRequest).pipe(Effect.result);
 
       if (Result.isFailure(chunkResult)) {
-        if (pendingChunk !== undefined && params.kernelUsageStore) {
-          const { status, message } = chunkResult.failure;
+        const { status, message } = chunkResult.failure;
 
+        const reportedUsage = KernelPendingChunk.settlesOnFailure(source)
+          ? chunkResult.failure.kernelUsageEvents
+          : undefined;
+
+        if (params.kernelUsageStore && isMeteredKernel) {
           const neverRan =
             (status === 503 && message.includes("NoContainerInstanceError")) ||
             (status === 400 && message.includes("Unknown ingestion source."));
 
-          yield* params.kernelUsageStore.merge(source, kernelUsageMonth(pendingChunk.startedAt), [
-            neverRan
-              ? KernelPendingChunk.settled(pendingChunk)
-              : KernelPendingChunk.lost(pendingChunk, yield* Clock.currentTimeMillis),
-          ]);
+          const rows = [...(reportedUsage ?? [])];
+
+          if (pendingChunk !== undefined) {
+            rows.push(
+              neverRan || reportedUsage !== undefined
+                ? KernelPendingChunk.settled(pendingChunk)
+                : KernelPendingChunk.lost(pendingChunk, yield* Clock.currentTimeMillis),
+            );
+          }
+
+          yield* mergeKernelUsage(params.kernelUsageStore, rows);
         }
 
         if (

@@ -5,14 +5,17 @@ import { Config, Database } from "./context";
 import images from "./fixtures/upullrparts-images.json";
 import fixture from "./fixtures/upullrparts-vehicle.json";
 import { IngestionProxy } from "./ingestion-proxy";
+import { ProviderRefusedDeferred } from "./provider-chunk-clock";
 import {
   fetchUpullRPartsMakes,
   fetchUpullRPartsVehicles,
+  UpullRPartsProviderError,
 } from "./upullrparts-client";
 import {
   makeUpullRPartsTokenSearch,
   streamUpullRPartsInventory,
   streamUpullRPartsInventoryWithSearch,
+  UpullRPartsStreamError,
 } from "./upullrparts-connector";
 import { UpullRPartsHistory } from "./upullrparts-history";
 import type { UpullRPartsTokens } from "./upullrparts-turnstile";
@@ -70,6 +73,17 @@ function numberedTokens(): UpullRPartsTokens {
   let minted = 0;
   return { take: Effect.sync(() => `token-${++minted}`) };
 }
+
+const configWithProxy = (ingestionProxyUrl: string | undefined) =>
+  Layer.mergeAll(
+    Layer.succeed(Config, {
+      betterStackHeartbeatUrl: undefined,
+      hyperbrowserApiKey: "",
+      kernelApiKey: undefined,
+      ingestionProxyUrl,
+    }),
+    Layer.succeed(Database, null),
+  );
 
 afterEach(() => {
   spyOn(globalThis, "fetch").mockRestore();
@@ -134,6 +148,115 @@ describe("U Pull R Parts through the ingestion proxy", () => {
     expect(error.message).not.toContain("secretPass99");
     expect(error.message).not.toContain("token-");
   });
+
+  test.each([307, 308])(
+    "never follows an HTTP %i redirect, which would resend the token",
+    async (status) => {
+      const received: { path: string; token: string | null }[] = [];
+      const server = Bun.serve({
+        port: 0,
+        fetch: async (request) => {
+          const { pathname } = new URL(request.url);
+          received.push({
+            path: pathname,
+            token: new URLSearchParams(await request.text()).get(
+              "turnstileToken",
+            ),
+          });
+          return pathname === "/moved"
+            ? Response.json([fixture])
+            : new Response(null, { status, headers: { Location: "/moved" } });
+        },
+      });
+      const send = globalThis.fetch;
+      spyOn(globalThis, "fetch").mockImplementation(
+        Object.assign(
+          (_url: RequestInfo | URL, init?: RequestInit) =>
+            send(`http://127.0.0.1:${server.port}/search`, init),
+          { preconnect: send.preconnect },
+        ),
+      );
+      try {
+        const error = await Effect.runPromise(
+          Effect.flip(
+            makeUpullRPartsTokenSearch(
+              numberedTokens(),
+              (request) => request,
+            )(SEARCH),
+          ),
+        );
+        expect(error).toBeInstanceOf(UpullRPartsProviderError);
+      } finally {
+        await server.stop(true);
+      }
+      expect(received).toEqual([
+        { path: "/search", token: "token-1" },
+        { path: "/search", token: "token-2" },
+      ]);
+    },
+  );
+
+  const refused = (status: number) => () =>
+    new Response("<html>refused</html>", { status });
+  test.each([
+    { name: "HTTP 403", answer: refused(403), deferred: false },
+    { name: "HTTP 429", answer: refused(429), deferred: true },
+    { name: "HTTP 500", answer: refused(500), deferred: false },
+    { name: "HTTP 503", answer: refused(503), deferred: false },
+    {
+      name: "a timeout",
+      answer: () => {
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      },
+      deferred: true,
+    },
+    {
+      name: "a body that is not JSON",
+      answer: () => new Response("<html>robot check</html>"),
+      deferred: false,
+    },
+  ])(
+    "$name sends the search once more with a new token, then ends the chunk without reusing one",
+    async ({ answer, deferred }) => {
+      const requests = record(answer);
+      const error = await Effect.runPromise(
+        Effect.flip(
+          makeUpullRPartsTokenSearch(
+            numberedTokens(),
+            (request) => request,
+            PROXY,
+          )(SEARCH),
+        ),
+      );
+      expect(error).toBeInstanceOf(
+        deferred ? ProviderRefusedDeferred : UpullRPartsProviderError,
+      );
+      expect(requests.map((sent) => sent.params.turnstileToken)).toEqual([
+        "token-1",
+        "token-2",
+      ]);
+      expect(error.message).not.toContain("token-");
+      expect(error.message).not.toContain("secretPass99");
+    },
+  );
+
+  test.each(["", "  \n"])(
+    "a blank proxy URL (%j) fails the chunk and sends nothing",
+    async (ingestionProxyUrl) => {
+      const requests = record(() => Response.json(["FORD"]));
+      const error = await Effect.runPromise(
+        Effect.flip(
+          streamUpullRPartsInventory({
+            loadState: async () => undefined,
+            onBatch: () => Effect.void,
+          }).pipe(Effect.provide(configWithProxy(ingestionProxyUrl))),
+        ),
+      );
+      expect(error).toBeInstanceOf(UpullRPartsStreamError);
+      expect(error.message).toContain("INGESTION_PROXY_URL is set but blank");
+      expect(requests).toEqual([]);
+    },
+  );
 
   test("a token-free request is resent once from another address when the tunnel breaks", async () => {
     const requests = record((_sent, n) =>
@@ -203,19 +326,7 @@ describe("U Pull R Parts through the ingestion proxy", () => {
         streamUpullRPartsInventory({
           loadState: async () => undefined,
           onBatch: () => Effect.void,
-        }).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              Layer.succeed(Config, {
-                betterStackHeartbeatUrl: undefined,
-                hyperbrowserApiKey: "",
-                kernelApiKey: undefined,
-                ingestionProxyUrl,
-              }),
-              Layer.succeed(Database, null),
-            ),
-          ),
-        ),
+        }).pipe(Effect.provide(configWithProxy(ingestionProxyUrl))),
       );
       return BrowserProfiles.currentSessionId();
     });
