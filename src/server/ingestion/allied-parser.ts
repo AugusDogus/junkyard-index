@@ -202,6 +202,37 @@ function cards(html: string, context: AlliedContext): AlliedPage {
   });
   return { context, records, nativeEmpty, hash: alliedHash(records) };
 }
+/** Heading and menu spellings differ: "%28FWD%29", "PASS/", "-and", a repeated
+ * or dropped make. Compare letters and digits with the make removed. */
+const headingKey = (value: string) =>
+  value
+    .replace(/%28/g, "(")
+    .replace(/%29/g, ")")
+    .replace(/-and\b|&/g, "and")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+
+/** An empty page carries no donor to identify it, so its heading must. */
+function assertEmptyModelHeading(
+  html: string,
+  make: AlliedControl,
+  model: AlliedControl,
+) {
+  const makeKey = headingKey(make.label);
+  const expected = headingKey(model.label).replaceAll(makeKey, "");
+  const bound = alliedElements(html, "h1").some((element) => {
+    const name = /^Used (.+) [–-] Allied Auto Wrecking$/.exec(
+      alliedText(element.body),
+    )?.[1];
+    const key = headingKey(name ?? "");
+    return key.startsWith(makeKey) && key.replaceAll(makeKey, "") === expected;
+  });
+  if (!bound)
+    throw new Error(
+      `Empty model page heading does not name ${make.label} ${model.label}; nothing is published. Check that the route still serves this model`,
+    );
+}
+
 export function parseAlliedModel(
   raw: string,
   context: { make: AlliedControl; model: AlliedControl },
@@ -209,7 +240,10 @@ export function parseAlliedModel(
   return AlliedResult.boundary("model " + context.model.path, () => {
     const document = alliedDocument(raw);
     terminal(document);
-    return cards(region(document), { kind: "model", ...context });
+    const page = cards(region(document), { kind: "model", ...context });
+    if (page.nativeEmpty)
+      assertEmptyModelHeading(document, context.make, context.model);
+    return page;
   });
 }
 export function parseAlliedArrivals(raw: string) {
