@@ -545,24 +545,24 @@ const findPullersForBounty = Effect.fnUntraced(function* (bountyId: string) {
     shippingCents: bountyRow.shipping_cents,
   };
 
-  const base = yield* bountyVehicleSelection({
-    yearMin: bounty.yearMin,
-    yearMax: bounty.yearMax,
-    make: bounty.make,
-    model: bounty.model,
-  });
+  // A failed read costs the donor yards, and pullers near the destination are still told.
+  const readDonorYards = Effect.gen(function* () {
+    const base = yield* bountyVehicleSelection({
+      yearMin: bounty.yearMin,
+      yearMax: bounty.yearMax,
+      make: bounty.make,
+      model: bounty.model,
+    });
 
-  const where = base.filtered
-    ? sql`${base.where} AND (card->>'isMissing')::boolean IS NOT TRUE`
-    : sql`WHERE (card->>'isMissing')::boolean IS NOT TRUE`;
+    const where = base.filtered
+      ? sql`${base.where} AND (card->>'isMissing')::boolean IS NOT TRUE`
+      : sql`WHERE (card->>'isMissing')::boolean IS NOT TRUE`;
 
-  const destState = bounty.destinationState?.trim().toUpperCase() || null;
+    const destState = bounty.destinationState?.trim().toUpperCase() || null;
 
-  // The cosine of the central angle is largest for the nearest yard.
-  const [yardRows, pullerRows] = yield* Effect.all(
-    [
-      Schema.decodeUnknownEffect(Schema.Array(LiveDonorYardRow))(
-        yield* sql`SELECT * FROM (
+    // The cosine of the central angle is largest for the nearest yard.
+    return yield* Schema.decodeUnknownEffect(Schema.Array(LiveDonorYardRow))(
+      yield* sql`SELECT * FROM (
           SELECT
             coalesce(card->>'locationName', '') AS location_name,
             coalesce(card->>'locationCity', '') AS location_city,
@@ -581,7 +581,20 @@ const findPullersForBounty = Effect.fnUntraced(function* (bountyId: string) {
           (upper(trim(state_abbr)) = ${destState}::text) DESC,
           vehicle_count DESC, location_name ASC, location_city, state_abbr, lat, lng
         LIMIT 1000`,
-      ).pipe(Effect.orElseSucceed(() => [])),
+    );
+  }).pipe(
+    Effect.tapError((error) =>
+      Effect.logWarning("Could not read donor yards for puller alerts", {
+        bountyId,
+        error: String(error),
+      }),
+    ),
+    Effect.orElseSucceed(() => []),
+  );
+
+  const [yardRows, pullerRows] = yield* Effect.all(
+    [
+      readDonorYards,
       Schema.decodeUnknownEffect(Schema.Array(PullerCandidateRow))(
         yield* sql`SELECT
           p.user_id,

@@ -2,13 +2,18 @@ import { describe, expect, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
 import type { SavedSearchRow } from "@junkyard-index/search/saved-search";
 import { createYardPoints } from "@junkyard-index/search/yard-point";
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
 import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
 import { createBountyProblems } from "../migrations/bounty-problem.ts";
 import { createPullerAlerts } from "../migrations/bounty-puller-alert.ts";
+import {
+  createVisibility,
+  hideSources,
+  publishEverySource,
+} from "../search-visibility-fixtures.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { addPullerEmailAlerts } from "../migrations/puller-email-alerts.ts";
 import { createSearch } from "../migrations/search.ts";
@@ -551,7 +556,9 @@ const seedCivicScenario = Effect.fnUntraced(function* (
   const sql = yield* SqlClient.SqlClient;
   yield* createAuth;
   yield* createInventory;
+  yield* createVisibility;
   yield* createSearch;
+  yield* createYardPoints;
   yield* createBountyBoard;
   yield* addPullerEmailAlerts;
   yield* createPullerAlerts;
@@ -575,15 +582,15 @@ const seedCivicScenario = Effect.fnUntraced(function* (
   for (const yard of yards) {
     const { locationCity: city, locationName: name, stateAbbr: state, lat, lng } = yard;
     yield* sql`INSERT INTO inventory.yard (source, code, name, city, state, lat, lng, updated_at)
-      VALUES ('fixture', ${city}, ${name}, ${city}, ${state}, ${lat}, ${lng}, 1)`;
+      VALUES ('row52', ${city}, ${name}, ${city}, ${state}, ${lat}, ${lng}, 1)`;
     yield* sql`INSERT INTO inventory.vehicle (
         vin, source, year, make, model, location_code, location_name, state, state_abbr,
         lat, lng, first_seen_at, last_seen_at
-      ) VALUES (${city}, 'fixture', 2003, 'Honda', 'Civic', ${city}, ${name}, ${state}, ${state}, ${lat}, ${lng}, 1, 1)`;
+      ) VALUES (${city}, 'row52', 2003, 'Honda', 'Civic', ${city}, ${name}, ${state}, ${state}, ${lat}, ${lng}, 1, 1)`;
     yield* sql`INSERT INTO search.vehicle (
         vin, search_vin, source, location_code, service, make, make_aliases, year, known,
         arrival_ts, first_seen, alert_eligible, vin_tokens, search_tokens, words, card
-      ) VALUES (${city}, ${city}, 'fixture', ${city}, 'self_service', 'Honda', ARRAY['honda'], 2003,
+      ) VALUES (${city}, ${city}, 'row52', ${city}, 'self_service', 'Honda', ARRAY['honda'], 2003,
         1, 1, 1, true, ARRAY[]::text[], ARRAY['honda', 'civic'], to_tsvector('simple', 'Honda Civic'),
         ${JSON.stringify({ objectID: city, model: "Civic", locationName: name, stateAbbr: state, _geoloc: { lat, lng } })}::jsonb)`;
   }
@@ -698,6 +705,54 @@ describe("PGlite puller alerts & saved-search discovery integration", () => {
     );
   });
 
+  test("a failed visibility read still emails pullers near the destination, with no yard", async () => {
+    const messages = new Map<string, string>();
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* seedCivics;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`DELETE FROM inventory.search_visibility`;
+        yield* notifyMatchingPullersForNewBounty(vegasPickup.id, ({ to, text }) =>
+          Effect.sync(() => {
+            messages.set(to, text);
+          }),
+        );
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+
+    expect([...messages.keys()]).toEqual([pullerAt(vegasYard).email]);
+    expect(messages.get(pullerAt(vegasYard).email)).not.toContain("Live matching donors");
+  });
+
+  test("an alert lists the visible yard and leaves out the hidden one beside it", async () => {
+    const henderson = civicYard("Henderson", "NV", 36.04, -114.98);
+    const messages = new Map<string, string>();
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* seedCivicScenario([vegasYard, henderson], [vegasYard]);
+        const sql = yield* SqlClient.SqlClient;
+        // Henderson goes stale beside a fresh yard of the same source.
+        const now = yield* Clock.currentTimeMillis;
+        yield* sql`INSERT INTO search.yard_point(source, location_code, service, lat, lng, vehicles)
+          SELECT source, code, 'self_service', lat, lng, 1 FROM inventory.yard
+          ON CONFLICT (source, location_code, service, lat, lng) DO NOTHING`;
+        yield* sql`UPDATE inventory.yard SET updated_at = ${now} WHERE code <> 'Henderson'`;
+        yield* publishEverySource(now);
+        yield* notifyMatchingPullersForNewBounty(vegasPickup.id, ({ to, text }) =>
+          Effect.sync(() => {
+            messages.set(to, text);
+          }),
+        );
+      }).pipe(Effect.provide(PgliteClient.layer({}))),
+    );
+
+    const text = messages.get(pullerAt(vegasYard).email);
+    expect(text).toContain("1 car at " + vegasYard.locationName);
+    expect(text).not.toContain(henderson.locationName);
+  });
+
   test("persists email_alerts_enabled, isolates send failures, and surfaces nearby bounties for saved searches", async () => {
     const delivered: { readonly to: string; readonly subject: string; readonly text: string }[] =
       [];
@@ -706,6 +761,7 @@ describe("PGlite puller alerts & saved-search discovery integration", () => {
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* createInventory;
+        yield* createVisibility;
         yield* createSearch;
         yield* createYardPoints;
         yield* createAuth;
@@ -849,6 +905,16 @@ describe("PGlite puller alerts & saved-search discovery integration", () => {
 
           return Effect.void;
         });
+
+        // The same request finds no puller through a hidden yard.
+        yield* hideSources(["wrenchapart"]);
+
+        const hiddenFanout = yield* notifyMatchingPullersForNewBounty(created.id, () =>
+          Effect.die("A hidden yard must not be emailed about"),
+        );
+
+        expect(hiddenFanout).toEqual({ attempted: 0, sent: 0, failed: 0 });
+        yield* hideSources([]);
 
         // Saved-search discovery for Sam (Austin) vs buyer (excluded from own bounty)
         const forSam = yield* findNearbyBountiesForSavedSearches("puller-ok", [

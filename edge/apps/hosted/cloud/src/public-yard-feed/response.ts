@@ -6,6 +6,7 @@ import { compileQueryWords } from "@junkyard-index/search/saved-search";
 import { Clock, Effect, Match, Option, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
+import { readSearchVisibility } from "../search-visibility.ts";
 import { StoredYardContext } from "../yard/stored-context.ts";
 import { PublicYardMakeCount, type PublicYardFeed, type PublicYardVehicle } from "./contract.ts";
 
@@ -178,18 +179,23 @@ export const readPublicYardFeed = Effect.fnUntraced(function* (
 
   const found = contextRows[0];
 
-  if (!found) {
-    return yield* HttpServerResponse.json(
-      { error: "Yard not found" },
-      {
-        status: 404,
-        headers: {
-          ...PUBLIC_YARD_FEED_CORS_HEADERS,
-          "cache-control": "public, max-age=60",
-        },
+  const notFound = HttpServerResponse.json(
+    { error: "Yard not found" },
+    {
+      status: 404,
+      headers: {
+        ...PUBLIC_YARD_FEED_CORS_HEADERS,
+        "cache-control": "public, max-age=60",
       },
-    );
-  }
+    },
+  );
+
+  // An unknown slug costs no visibility read.
+  if (!found) return yield* notFound;
+
+  const visibility = yield* readSearchVisibility(yield* Clock.currentTimeMillis);
+
+  if (visibility.isYardHidden(found.source, found.code)) return yield* notFound;
 
   const yardCtx = found.context.yard;
   const source = found.source;

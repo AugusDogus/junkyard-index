@@ -1,8 +1,9 @@
 import { milesBetween } from "@junkyard-index/inventory/distance";
 import type { LocalYardBounty } from "@junkyard-index/marketing/yard-view";
-import { Effect, Option, Schema } from "effect";
+import { Clock, Effect, Option, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
+import { readSearchVisibility } from "../search-visibility.ts";
 import { bountyMatchesVehicle } from "./bounty-search.ts";
 import { ROUGH_ERROR_MILES, roughDegrees } from "./destination.ts";
 
@@ -235,7 +236,12 @@ export const readYardLocalBountiesResponse = Effect.fnUntraced(function* (slug: 
     );
   }
 
-  const openBounties = yield* readOpenBountyCandidates;
+  const visibility = yield* readSearchVisibility(yield* Clock.currentTimeMillis);
+
+  // A hidden yard offers no requests, not even the ones whose destination is near it.
+  const openBounties = visibility.isYardHidden(yard.source, yard.code)
+    ? []
+    : yield* readOpenBountyCandidates;
 
   const vehicles =
     openBounties.length > 0

@@ -307,5 +307,7 @@ export const readSearchVisibility = (now: number) =>
     };
   });
 
+export type SearchVisibility = Effect.Success<ReturnType<typeof readSearchVisibility>>;
+
 export const readHiddenSources = (now: number) =>
   readSearchVisibility(now).pipe(Effect.map((visibility) => visibility.hiddenSources));

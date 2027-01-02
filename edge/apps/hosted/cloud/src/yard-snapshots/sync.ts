@@ -276,6 +276,18 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
         onSome: (known): readonly string[] => known.hiddenSources,
       });
 
+      // A yard can become hidden with no publication, and its stored cars must go with it.
+      const hidden = Option.match(visibility, {
+        onNone: () => prior?.matches?.hidden,
+        onSome: (known) =>
+          JSON.stringify([
+            known.hiddenSources,
+            known.hiddenYards.map(({ source, code }) => `${source}:${code}`).sort(),
+          ]),
+      });
+
+      const hiddenChanged = prior?.matches?.hidden !== hidden;
+
       const sitemapsEtag = yield* store.head(YardSnapshotFormat.sitemapsKey);
 
       const filtersReadable = yield* readDecoded(
@@ -302,6 +314,7 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
       const matchesFresh =
         scope !== "all" &&
         prior?.matches !== undefined &&
+        !hiddenChanged &&
         (prior.matches.revision === revision || now - prior.matches.readAt < MATCHES_EVERY_MS);
 
       const lastMatch = (target: string) =>
@@ -592,15 +605,16 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
 
         const matchOne = Effect.fnUntraced(function* (target: (typeof targets.value)[number]) {
           const key = targetKey(target);
-          const { places, ...newest } = yield* readCarMatches(target);
-          const shipping = yield* readShippingYards(target);
-          const known = prior?.matches?.places[key] ?? null;
+          const known = Option.getOrUndefined(visibility);
+          const { places, ...newest } = yield* readCarMatches(target, known);
+          const shipping = yield* readShippingYards(target, known);
+          const file = prior?.matches?.places[key] ?? null;
 
           const stored = yield* put(
             "matches",
             JSON.stringify({ places, shipping }),
             // A file that was lost is written again.
-            known !== null && (yield* store.head(known)) !== null ? known : null,
+            file !== null && (yield* store.head(file)) !== null ? file : null,
           );
 
           return { target: key, ...newest, places: stored };
@@ -622,7 +636,10 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
               return Effect.logError("A part request could not be matched to cars", {
                 target: key,
                 cause: Cause.pretty(cause).slice(0, 1_000),
-              }).pipe(Effect.as(lastMatch(key)));
+              }).pipe(
+                // A version from before the change may list a hidden yard. Readers ask the database.
+                Effect.as(hiddenChanged ? [] : lastMatch(key)),
+              );
             }),
           );
         })).flat();
@@ -650,6 +667,7 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
               : // Read at no revision, so the next try, in 10 minutes, matches all of them again.
                 { revision: "", readAt: now - (MATCHES_EVERY_MS - RETRY_STUCK_MS) }),
           places: Object.fromEntries(matched.map(({ target, places }) => [target, places])),
+          ...(hidden === undefined ? undefined : { hidden }),
         };
       });
 

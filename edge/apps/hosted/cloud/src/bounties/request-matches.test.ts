@@ -1,7 +1,9 @@
 import { afterAll, expect, test } from "bun:test";
-import { Clock, Effect, Tracer } from "effect";
+import { Clock, Effect, Schema, Tracer } from "effect";
+import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
+import { hideSources, publishEverySource } from "../search-visibility-fixtures.ts";
 import { projectSearchRows } from "../search/publish.ts";
 import { readSnapshotHealth } from "../status/snapshots.ts";
 import { publish, snapshotDatabase } from "../yard-snapshots/fixtures.ts";
@@ -12,6 +14,7 @@ import { syncYardSnapshots } from "../yard-snapshots/sync.ts";
 import { readNearbyOpenBounties } from "./nearby.ts";
 import { liveMatches, storedMatches } from "./request-matches.ts";
 import { listBountyBoard } from "./store.ts";
+import { readYardLocalBountiesResponse } from "./yard-match.ts";
 
 const { run, dispose } = snapshotDatabase();
 
@@ -112,6 +115,85 @@ test(
   30_000,
 );
 
+/** Only the read that says which yards are hidden has this. */
+const visibilityReads = (statements: readonly string[]) =>
+  statements.filter((text) => text.includes("source_census_latest")).length;
+
+test(
+  "matching every request, and a view asking the database, read what is hidden once",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store } = memorySnapshotStore();
+        yield* fill;
+        expect(visibilityReads(yield* statementsOf(syncYardSnapshots(store)))).toBe(1);
+
+        yield* store.remove([YardSnapshotFormat.matchesKey]);
+        expect(visibilityReads(yield* statementsOf(views(store)))).toBe(1);
+      }),
+    ),
+  30_000,
+);
+
+/** The makes of the requests a yard page offers its pullers. */
+const yardBounties = Effect.fnUntraced(function* (code: string) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const [{ slug }] = yield* Schema.decodeUnknownEffect(
+    Schema.Tuple([Schema.Struct({ slug: Schema.String })]),
+  )(
+    yield* sql`SELECT context->'yard'->'path'->>'slug' AS slug
+      FROM inventory.native_yard_context WHERE code = ${code}`,
+  );
+
+  const response = HttpServerResponse.toWeb(yield* readYardLocalBountiesResponse(slug));
+
+  const body = Schema.decodeUnknownSync(
+    Schema.Struct({ bounties: Schema.Array(Schema.Struct({ make: Schema.String })) }),
+  )(yield* Effect.promise(() => response.json()));
+
+  return body.bounties.map(({ make }) => make).sort();
+});
+
+test(
+  "a yard hidden with no publication leaves the stored matches and its own page's requests",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const { store } = memorySnapshotStore();
+        const sql = yield* SqlClient.SqlClient;
+        yield* fill;
+        yield* syncYardSnapshots(store);
+        expect(yield* yardBounties("2")).toEqual(["Ford", "Honda", "Tesla"]);
+
+        // Yard 2 goes stale beside the fresh yard 1.
+        yield* sql`INSERT INTO search.yard_point(source, location_code, service, lat, lng, vehicles)
+          SELECT source, code, 'self_service', lat, lng, 1 FROM inventory.yard
+          ON CONFLICT (source, location_code, service, lat, lng) DO NOTHING`;
+        yield* TestClock.adjust("60 days");
+        const now = yield* Clock.currentTimeMillis;
+        yield* publishEverySource(now);
+        yield* sql`UPDATE inventory.yard SET updated_at = ${now} WHERE code = '1'`;
+
+        expect(yield* syncYardSnapshots(store)).toMatchObject({ status: "published" });
+        const stored = yield* views(store);
+        expect(stored).toEqual(yield* views(null));
+        expect(countsOf(stored.guest)).toEqual({ Ford: 2, Honda: 1, Tesla: 0 });
+        expect(stored.nearby.count).toBe(0);
+        expect(yield* yardBounties("2")).toEqual([]);
+        expect(yield* yardBounties("1")).toEqual(["Ford", "Honda", "Tesla"]);
+        expect(yield* syncYardSnapshots(store)).toEqual({ status: "current" });
+
+        // The owner hides the whole source.
+        yield* hideSources(["pyp"]);
+        yield* syncYardSnapshots(store);
+        expect(countsOf((yield* views(store)).guest)).toEqual({ Ford: 0, Honda: 0, Tesla: 0 });
+        expect(yield* yardBounties("1")).toEqual([]);
+      }),
+    ),
+  30_000,
+);
+
 test(
   "a new request and a damaged list ask the database until the next sync",
   () =>
@@ -200,8 +282,8 @@ const moveToShippingYard = Effect.fnUntraced(function* (model: string) {
     WHERE card->>'model' = ${model}`;
 });
 
-/** Runs `work` and counts the searches for cars and for yards that ship. */
-const countReads = Effect.fnUntraced(function* <A, E, R>(work: Effect.Effect<A, E, R>) {
+/** Runs `work` and returns the SQL it ran. */
+const statementsOf = Effect.fnUntraced(function* <A, E, R>(work: Effect.Effect<A, E, R>) {
   const statements: string[] = [];
   const outer = yield* Effect.tracer;
 
@@ -223,6 +305,13 @@ const countReads = Effect.fnUntraced(function* <A, E, R>(work: Effect.Effect<A, 
       }),
     ),
   );
+
+  return statements;
+});
+
+/** Runs `work` and counts the searches for cars and for yards that ship. */
+const countReads = Effect.fnUntraced(function* <A, E, R>(work: Effect.Effect<A, E, R>) {
+  const statements = yield* statementsOf(work);
 
   return {
     cars: statements.filter((text) => text.includes("place_rank")).length,

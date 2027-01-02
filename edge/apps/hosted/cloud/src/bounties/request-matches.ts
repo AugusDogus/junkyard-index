@@ -1,5 +1,6 @@
 import { type Cause, Clock, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { readSearchVisibility, type SearchVisibility } from "../search-visibility.ts";
 import { reportFailure } from "../telemetry/sentry.ts";
 import { readDecoded, type SnapshotReader } from "../yard-snapshots/stored-object.ts";
 import { bountyVehicleSelection, type BountyVehicleTarget } from "./bounty-search.ts";
@@ -60,9 +61,12 @@ export const readRequestTargets = Effect.gen(function* () {
   );
 });
 
-export const readCarMatches = Effect.fnUntraced(function* (target: BountyVehicleTarget) {
+export const readCarMatches = Effect.fnUntraced(function* (
+  target: BountyVehicleTarget,
+  visibility?: SearchVisibility,
+) {
   const sql = yield* SqlClient.SqlClient;
-  const { where } = yield* bountyVehicleSelection(target);
+  const { where } = yield* bountyVehicleSelection(target, visibility);
 
   // Ranked without the card, which is large, and then read for the few cars that are kept.
   const rows = yield* Schema.decodeUnknownEffect(RankedRows)(
@@ -189,7 +193,17 @@ const unreadable = Effect.fnUntraced(function* (cause: Cause.Cause<unknown>) {
  * read, and views must not share a read.
  */
 export const storedMatches = Effect.fnUntraced(function* (reader: SnapshotReader) {
-  const cars = once(readCarMatches);
+  // Read at most once for a view, and only if it has to ask the database.
+  const visibility = yield* Effect.cached(
+    Effect.flatMap(Clock.currentTimeMillis, readSearchVisibility),
+  );
+
+  const cars = once((target) =>
+    Effect.flatMap(visibility, (known) => readCarMatches(target, known)),
+  );
+
+  const ships = (target: BountyVehicleTarget) =>
+    Effect.flatMap(visibility, (known) => readShippingYards(target, known));
 
   const list = yield* Effect.cached(
     readDecoded(reader, RequestMatchFormat.key, RequestMatchFormat.decode).pipe(
@@ -222,7 +236,7 @@ export const storedMatches = Effect.fnUntraced(function* (reader: SnapshotReader
       return ((yield* file(target)) ?? (yield* cars(target))).places;
     }),
     shipping: Effect.fnUntraced(function* (target) {
-      return (yield* file(target))?.shipping ?? (yield* readShippingYards(target));
+      return (yield* file(target))?.shipping ?? (yield* ships(target));
     }),
   };
 

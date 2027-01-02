@@ -2,13 +2,18 @@ import { BountyShippingYard } from "@junkyard-index/hosted-cloud-web/bounties";
 import { PgliteClient } from "@effect/sql-pglite";
 import { describe, expect, test } from "bun:test";
 import { createYardPoints } from "@junkyard-index/search/yard-point";
-import { Effect, Schema } from "effect";
+import { Clock, Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { createAuth } from "../migrations/auth.ts";
 import { createBountyBoard } from "../migrations/bounty-board.ts";
 import { addOfferDeliveryMethod } from "../migrations/bounty-offer-delivery-method.ts";
 import { createBountyProblems } from "../migrations/bounty-problem.ts";
+import {
+  createVisibility,
+  hideSources,
+  publishEverySource,
+} from "../search-visibility-fixtures.ts";
 import { createInventory } from "../migrations/inventory.ts";
 import { createSearch } from "../migrations/search.ts";
 import { indexRecord } from "../search/index-record.ts";
@@ -43,6 +48,7 @@ describe("findMatchingShippingYards and shippingYardsResponse", () => {
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* createInventory;
+        yield* createVisibility;
         yield* createSearch;
         yield* createYardPoints;
         yield* createAuth;
@@ -324,6 +330,35 @@ describe("findMatchingShippingYards and shippingYardsResponse", () => {
         const guestBounty = guestBoard.bounties.find((b) => b.id === created.id);
 
         expect(guestBounty?.shippingYards).toEqual([]);
+
+        yield* sql`INSERT INTO search.yard_point(source, location_code, service, lat, lng, vehicles)
+          SELECT source, code, 'full_service', lat, lng, 1 FROM inventory.yard
+          ON CONFLICT (source, location_code, service, lat, lng) DO NOTHING`;
+
+        const shippers = () =>
+          Effect.map(
+            findMatchingShippingYards(
+              { make: "Mercedes", model: "C230", yearMin: 2007, yearMax: 2007 },
+              { lat: 39.95, lng: -75.16 },
+              10,
+            ),
+            (found) => found.map((yard) => yard.yardName).sort(),
+          );
+
+        // An owner-hidden source is never suggested.
+        yield* hideSources(["urgiis"]);
+        expect(yield* shippers()).toEqual([
+          "Ace Auto Wreckers",
+          "Aviation Auto Salvage",
+          "Terryville Auto",
+        ]);
+
+        // Neither is one stale yard beside a fresh yard of the same source.
+        const now = yield* Clock.currentTimeMillis;
+        yield* sql`UPDATE inventory.yard SET updated_at = ${now}`;
+        yield* sql`UPDATE inventory.yard SET updated_at = ${now - 60 * 86_400_000} WHERE code = 'terryvilleauto'`;
+        yield* publishEverySource(now);
+        expect(yield* shippers()).toEqual(["Ace Auto Wreckers", "Aviation Auto Salvage"]);
       }).pipe(Effect.provide(PgliteClient.layer({}))),
     );
   });
@@ -333,6 +368,7 @@ describe("findMatchingShippingYards and shippingYardsResponse", () => {
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* createInventory;
+        yield* createVisibility;
         yield* createSearch;
         yield* createYardPoints;
 
