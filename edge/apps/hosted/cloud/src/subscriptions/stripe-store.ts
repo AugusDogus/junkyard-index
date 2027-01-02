@@ -45,6 +45,66 @@ const readStripeSnapshot = Effect.fnUntraced(function* (billing: StripeBilling, 
   return yield* stripeSnapshot(subscriptions.data, customer, billing.prices);
 });
 
+const PREPAID_MARK = "prepaid_trial_refused";
+
+// A card we cannot read must not keep a buyer out, so the trial starts as usual.
+const cardFunding = Effect.fnUntraced(function* (billing: StripeBilling, paymentMethod: string) {
+  return yield* stripeRequest(billing, "payment_methods/" + paymentMethod).pipe(
+    Effect.flatMap(
+      Schema.decodeUnknownEffect(
+        Schema.Struct({
+          card: Schema.optionalKey(Schema.NullOr(Schema.Struct({ funding: Schema.String }))),
+        }),
+      ),
+    ),
+    Effect.map(({ card }) => card?.funding ?? null),
+    Effect.catch(() =>
+      Effect.logWarning("Could not read a new trial's card, so prepaid was not checked").pipe(
+        Effect.as(null),
+      ),
+    ),
+  );
+});
+
+// Checkout refuses prepaid cards, but Apple Pay can still offer one. Mark the trial
+// before cancelling it, so an interrupted refusal resumes and never uses up the trial.
+const refusePrepaidTrial = Effect.fnUntraced(function* (billing: StripeBilling, id: string) {
+  const path = "subscriptions/" + id;
+
+  const trial = yield* Schema.decodeUnknownEffect(
+    Schema.Struct({
+      status: Schema.String,
+      metadata: Schema.Record(Schema.String, Schema.String),
+      default_payment_method: Schema.NullOr(Schema.NonEmptyString),
+    }),
+  )(yield* stripeRequest(billing, path));
+
+  if (trial.status !== "trialing") return false;
+
+  const prepaid =
+    trial.metadata[PREPAID_MARK] === "true" ||
+    (trial.default_payment_method !== null &&
+      (yield* cardFunding(billing, trial.default_payment_method)) === "prepaid");
+
+  if (!prepaid) return false;
+
+  yield* Schema.decodeUnknownEffect(
+    Schema.Struct({ id: Schema.Literal(id), status: Schema.Literal("trialing") }),
+  )(
+    yield* stripeRequest(
+      billing,
+      path,
+      new URLSearchParams({ ["metadata[" + PREPAID_MARK + "]"]: "true" }),
+    ),
+  );
+
+  yield* Schema.decodeUnknownEffect(
+    Schema.Struct({ id: Schema.Literal(id), status: Schema.Literal("canceled") }),
+  )(yield* stripeRequest(billing, path, "DELETE"));
+
+  return true;
+});
+
 // With remember, the alerts that were on come back once a payment succeeds.
 // Without it, any earlier memory is dropped too.
 const stopAlerts = Effect.fnUntraced(function* (userId: string, remember: boolean) {
@@ -109,13 +169,24 @@ export const syncStripeCustomer = Effect.fnUntraced(function* (
 
       if (!binding) return null;
 
-      const snapshot = yield* readStripeSnapshot(billing, customerId);
+      const current = yield* readStripeSnapshot(billing, customerId);
+
+      // Only a trial's first sync checks its card, so a later card change never ends a trial.
+      const refused =
+        binding.overview === "none" &&
+        current.subscription?.status === "trialing" &&
+        (yield* refusePrepaidTrial(billing, current.subscription.id));
+
+      const snapshot = refused ? ({ overview: "none", subscription: null } as const) : current;
       const { overview, subscription } = snapshot;
 
       const until =
         overview === "active-full" || overview === "active-lite"
           ? subscription.items.data[0].current_period_end
           : null;
+
+      // A refused trial used up its Checkout session.
+      const keepClaim = overview === "none" && !refused;
 
       const digest = createHash("sha256")
         .update(JSON.stringify({ customerId, snapshot }))
@@ -124,9 +195,9 @@ export const syncStripeCustomer = Effect.fnUntraced(function* (
       yield* sql`UPDATE billing.stripe_customer SET overview=${overview},
       subscription=${subscription ? JSON.stringify(subscription) : null}::jsonb,
       paid_until=to_timestamp(${until}::double precision), digest=${digest}, synced_at=clock_timestamp(),
-      checkout_price=CASE WHEN ${overview}='none' THEN checkout_price END,
-      checkout_key=CASE WHEN ${overview}='none' THEN checkout_key END,
-      checkout_expires_at=CASE WHEN ${overview}='none' THEN checkout_expires_at END
+      checkout_price=CASE WHEN ${keepClaim}::boolean THEN checkout_price END,
+      checkout_key=CASE WHEN ${keepClaim}::boolean THEN checkout_key END,
+      checkout_expires_at=CASE WHEN ${keepClaim}::boolean THEN checkout_expires_at END
       WHERE customer_id=${customerId}`;
 
       if (overview === "active-full") {
@@ -199,20 +270,37 @@ export const stopStripeForDeletion = Effect.fnUntraced(function* (userId: string
 
 const FULL_TRIAL_DAYS = 7;
 
-export const hasPriorStripeSubscription = Effect.fnUntraced(function* (
+const History = Schema.Struct({
+  has_more: Schema.Boolean,
+  data: Schema.Array(
+    Schema.Struct({
+      status: Schema.String,
+      created: Schema.Natural,
+      metadata: Schema.Record(Schema.String, Schema.String),
+    }),
+  ),
+});
+
+// A trial refused for its prepaid card does not count as a prior subscription.
+export const stripeHistory = Effect.fnUntraced(function* (
   billing: StripeBilling,
   customer: string,
 ) {
-  const history = yield* Schema.decodeUnknownEffect(
-    Schema.Struct({ data: Schema.Array(Schema.Unknown) }),
-  )(
+  const { data, has_more } = yield* Schema.decodeUnknownEffect(History)(
     yield* stripeRequest(
       billing,
-      "subscriptions?" + new URLSearchParams({ customer, status: "all", limit: "1" }),
+      "subscriptions?" + new URLSearchParams({ customer, status: "all", limit: "100" }),
     ),
   );
 
-  return history.data.length > 0;
+  const refused = data.filter(
+    ({ status, metadata }) => status === "canceled" && metadata[PREPAID_MARK] === "true",
+  );
+
+  return {
+    prior: has_more || refused.length < data.length,
+    refusedAt: refused.length ? Math.max(...refused.map(({ created }) => created)) : null,
+  };
 });
 
 export const startStripeCheckout = Effect.fnUntraced(function* (
@@ -262,24 +350,31 @@ export const startStripeCheckout = Effect.fnUntraced(function* (
 
   if ((yield* syncStripeCustomer(billing, id)) !== "none") return null;
 
+  const history = plan.tier === "full" ? yield* stripeHistory(billing, id) : null;
+
+  // A claim opened before the last refusal belongs to a completed session, even if
+  // the sync that refused it never committed.
+  const spent = sql`greatest(now(),
+    to_timestamp(${history?.refusedAt ?? null}::double precision) + interval '1 hour')`;
+
   // Persist before calling Checkout. Concurrent attempts and ambiguous network
   // failures reuse the same key and expiry, even if the first response was lost.
+  // UUID version 8 marks claims that block prepaid cards. Older version 4 claims
+  // must keep sending the fields they were opened with.
   const [claim] = yield* sql<{ key: string; expires: number }>`
     UPDATE billing.stripe_customer SET
       checkout_price=${price},
-      checkout_key=CASE WHEN checkout_expires_at > now() THEN checkout_key ELSE gen_random_uuid() END,
-      checkout_expires_at=CASE WHEN checkout_expires_at > now() THEN checkout_expires_at
+      checkout_key=CASE WHEN checkout_expires_at > ${spent} THEN checkout_key
+        ELSE overlay(gen_random_uuid()::text placing '8' from 15 for 1)::uuid END,
+      checkout_expires_at=CASE WHEN checkout_expires_at > ${spent} THEN checkout_expires_at
         ELSE date_trunc('second',now()) + interval '1 hour' END
     WHERE customer_id=${id} AND overview='none'
-      AND (checkout_expires_at IS NULL OR checkout_expires_at <= now() OR checkout_price=${price})
+      AND (checkout_expires_at IS NULL OR checkout_expires_at <= ${spent} OR checkout_price=${price})
     RETURNING checkout_key::text AS key, extract(epoch FROM checkout_expires_at)::int AS expires`;
 
   if (!claim) return null;
 
-  const grantTrial =
-    plan.tier === "full" &&
-    !options?.priorSubscription &&
-    !(yield* hasPriorStripeSubscription(billing, id));
+  const grantTrial = history !== null && !options?.priorSubscription && !history.prior;
 
   // Everything here must stay identical while the claim keeps its key, or Stripe
   // rejects the retry. The return path is remembered in a cookie instead.
@@ -300,6 +395,9 @@ export const startStripeCheckout = Effect.fnUntraced(function* (
   });
 
   if (grantTrial) fields.set("subscription_data[trial_period_days]", String(FULL_TRIAL_DAYS));
+
+  if (claim.key[14] === "8")
+    fields.set("payment_method_options[card][restrictions][funding_types_blocked][0]", "prepaid");
 
   const session = yield* Schema.decodeUnknownEffect(
     Schema.Struct({

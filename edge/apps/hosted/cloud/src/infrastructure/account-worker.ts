@@ -89,7 +89,9 @@ export type ViewerService = {
     body: ArrayBuffer,
     signature: string,
   ) => Effect.Effect<number, RpcCallError>;
-  readonly checkoutReturn: (cookie: string) => Effect.Effect<boolean | null, RpcCallError>;
+  readonly checkoutReturn: (
+    cookie: string,
+  ) => Effect.Effect<boolean | "prepaid-refused" | null, RpcCallError>;
   readonly createCheckout: (
     cookie: string,
     tier: "lite" | "full",

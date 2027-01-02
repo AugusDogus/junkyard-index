@@ -5,9 +5,9 @@ import { emitOpsWebhook } from "../telemetry/ops-webhook.ts";
 import { createBillingCheckout, createBillingPortal, polarOverview } from "./billing-overview.ts";
 import { type StripeBilling, stripeRequest, stripeSettings, verifyStripeEvent } from "./stripe.ts";
 import {
-  hasPriorStripeSubscription,
   startStripeCheckout,
   stripeCustomer,
+  stripeHistory,
   syncStripeCustomer,
 } from "./stripe-store.ts";
 
@@ -89,9 +89,7 @@ export const fullTrialEligible = (userId: string) =>
 
     if (billing.live !== customer.live) return null;
 
-    const priorStripe = yield* hasPriorStripeSubscription(billing, customer.customer_id);
-
-    return !priorStripe;
+    return !(yield* stripeHistory(billing, customer.customer_id)).prior;
   }).pipe(Effect.catch(() => Effect.succeed(null)));
 
 export const checkout = Effect.fnUntraced(function* (
@@ -171,7 +169,14 @@ export const checkoutReturn = Effect.fnUntraced(function* (userId: string) {
 
   const overview = yield* syncStripeCustomer(billing, customer.customer_id);
 
-  return overview === "active-full" || overview === "active-lite";
+  if (overview === "active-full" || overview === "active-lite") return true;
+
+  if (overview !== "none") return false;
+
+  // The webhook may have refused the trial before the buyer got back here.
+  const { refusedAt } = yield* stripeHistory(billing, customer.customer_id);
+
+  return refusedAt === null ? false : "prepaid-refused";
 });
 
 export const receiveStripeWebhook = Effect.fnUntraced(function* (

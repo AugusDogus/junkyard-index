@@ -690,6 +690,40 @@ test("yard-os live, invite, and demo routes SSR cleanly", async () => {
   expect(route14Html).toContain("Woodstock");
 });
 
+test("/subscribe explains a refused prepaid card and still offers the trial", async () => {
+  const message =
+    "Prepaid cards do not work for subscriptions. You were not charged. Use a debit or credit card.";
+
+  const render = async (query: string) => {
+    const response = await server.fetch(
+      new Request("https://example.test/subscribe?tier=full&interval=monthly" + query, {
+        headers: {
+          "user-agent": "Mozilla/5.0",
+          "x-jyi-billing-overview": "stripe-checkout",
+          "x-jyi-trial-eligible": "true",
+        },
+      }),
+      {
+        context: {
+          apiFetch: async () => {
+            throw new Error("Unexpected document API read");
+          },
+        },
+      },
+    );
+
+    expect(response.status).toBe(200);
+
+    return response.text();
+  };
+
+  const declined = await render("&declined=prepaid");
+  expect(declined).toContain(message);
+  expect(declined).toContain("Start 7\u2011day free trial");
+  expect(await render("")).not.toContain(message);
+  expect(await render("&declined=other")).not.toContain(message);
+});
+
 test("/subscribe renders trial copy only when server confirms trial eligibility", async () => {
   const noApiFetch: DocumentContext["apiFetch"] = async () => {
     throw new Error("Unexpected document API read");
