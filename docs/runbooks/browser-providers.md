@@ -5,8 +5,10 @@ through a remote browser. Kernel (kernel.sh) is the long-term provider.
 Hyperbrowser's free credits were a one-time grant and will run out, so every
 live browser source opens Kernel browsers since November 23, 2026, 603
 since November 24, City Motors since November 25, Allied since December 9
-and URG's Ace St. Paul since December 10. Only the retired Michigan Truck is still set to
-Hyperbrowser, and it stays available as a one-line fallback for any source.
+and URG's Ace St. Paul since December 10. Only Michigan Truck is still set to
+Hyperbrowser, for runs without its
+[residential proxy](michigantruck-ingestion.md#transport), and it stays
+available as a one-line fallback for any source.
 
 | Provider     | Sessions module                                 | Key                               | Concurrency                                           | Lease group    |
 | ------------ | ----------------------------------------------- | --------------------------------- | ----------------------------------------------------- | -------------- |
@@ -42,7 +44,7 @@ those caps.
 | City Motors          | `DocumentTransport` (edge landing, then fetch)    | Kernel, metered                         |
 | Allied Auto Wrecking | `DocumentTransport` (edge landing, then fetch)    | Kernel, metered, user agent override    |
 | URG browser tenants  | `DocumentTransport` (edge landing, then fetch)    | Kernel, metered, user agent override    |
-| Michigan Truck Parts | `DocumentTransport` (retired: paused and hidden)  | Hyperbrowser                            |
+| Michigan Truck Parts | `DocumentTransport` (navigation)                  | Hyperbrowser, only without the proxy    |
 | U Pull R Parts       | its Turnstile minter (`upullrparts-turnstile.ts`) | Kernel, headful, stealth proxy, metered |
 
 The choice is typed (`BrowserProvider = "hyperbrowser" | "kernel"`) and is not
@@ -59,8 +61,8 @@ Cloudflare-blocked tenants were cut instead ([URG IIS](urgiis-ingestion.md)).
 
 `@hyperbrowser/sdk`, `HYPERBROWSER_API_KEY` (still required by `src/env.js`),
 `hyperbrowser-sessions.ts`, the Hyperbrowser half of `document-transport.ts`
-and the admin Hyperbrowser budget page remain for the fallback and the
-retired Michigan Truck; no live source is configured to use them.
+and the admin Hyperbrowser budget page remain for the fallback and for
+Michigan Truck without its proxy; no source normally uses them.
 
 ## Moving a source, or falling back
 
@@ -176,8 +178,8 @@ the credit, about $1.80 a month approved on December 9, 2026: about 145
 four-page chunks a day, each one browser billed 20 to 30 seconds (measured).
 URG's is paid usage too, for its eight yards behind a Cloudflare check, read
 by the [Kernel yard reader](kernel-yard-reader.md) since December 30, 2026 in one
-headful browser kept across chunks. Michigan Truck is retired (paused and hidden
-in `source_control`), stays on Hyperbrowser and has no Kernel cap.
+headful browser kept across chunks. Michigan Truck reads through the residential
+proxy, falls back to Hyperbrowser and has no Kernel cap.
 
 | Source         | Mode     | Daily cap | Monthly cap | Normal day                         |
 | -------------- | -------- | --------: | ----------: | ---------------------------------- |

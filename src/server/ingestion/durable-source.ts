@@ -389,7 +389,7 @@ export const DURABLE_SOURCE_DEFINITIONS: DurableSourceRegistry = {
   },
   michigantruck: {
     initialCursor: MichigantruckCursor.initial,
-    maxPagesPerChunk: 8,
+    maxPagesPerChunk: 25,
     terminal: COMPLETE_PHASE,
   },
   joliet: {

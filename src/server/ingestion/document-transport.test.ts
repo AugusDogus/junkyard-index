@@ -940,7 +940,7 @@ test.each([
     "Michigan Truck with an invalid budget",
     (sessions: BrowserSessions) =>
       streamMichigantruckInventory(
-        { maxPages: 9, onBatch: ignore },
+        { maxPages: 26, onBatch: ignore },
         sessions,
       ).pipe(Effect.asVoid),
   ],

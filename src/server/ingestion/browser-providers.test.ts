@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BROWSER_PROVIDERS } from "./browser-providers";
 
-test("every live browser source opens Kernel browsers; the retired Michigan Truck stays on Hyperbrowser", () => {
+test("every live browser source opens Kernel browsers; Michigan Truck's fallback stays on Hyperbrowser", () => {
   expect(BROWSER_PROVIDERS).toEqual({
     bigd: "kernel",
     northwest: "kernel",

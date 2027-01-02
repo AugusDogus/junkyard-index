@@ -32,8 +32,8 @@ export type BrowserSource =
 /**
  * Which provider opens each source's browsers. Moving a source is this one
  * line: the lease, key and capacity refusal follow the provider, and cursors
- * do not depend on it. Kernel is the long-term provider; Michigan Truck is
- * retired (paused and hidden in source_control) and stays where it was. See
+ * do not depend on it. Kernel is the long-term provider; Michigan Truck
+ * reads through the residential proxy and opens Hyperbrowser only without it. See
  * docs/runbooks/browser-providers.md before moving one.
  */
 export const BROWSER_PROVIDERS: Readonly<

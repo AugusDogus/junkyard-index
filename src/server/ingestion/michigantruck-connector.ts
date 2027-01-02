@@ -3,6 +3,7 @@ import { Effect, RateLimiter } from "effect";
 import {
   acquireMichigantruckBrowser,
   fetchMichigantruckPage,
+  michigantruckProxyTransport,
   MichigantruckProviderError,
 } from "./michigantruck-client";
 import {
@@ -60,6 +61,11 @@ export type MichigantruckStreamResult = ConnectorChunkResult<
   "michigantruck",
   MichigantruckCursor
 >;
+/** The most one chunk can send: contact, every catalog page, the same pages
+ * again for terminal verification, the active detail and the Salvage selector.
+ * A resumed chunk rereads its prefix instead of reading those pages anew, so
+ * it needs no more. */
+const MICHIGANTRUCK_MAX_REQUESTS = 2 * MICHIGANTRUCK_MAX_PAGES + 3;
 const failure = (operation: string, cause: unknown) =>
   new MichigantruckProviderError({ operation, cause });
 const attempt = <A>(operation: string, run: () => A) =>
@@ -90,7 +96,7 @@ export function streamMichigantruckInventoryWithRequestGate<E, R>(
     )
       return yield* failure(
         "checkpoint",
-        "Use a validated cursor and a 1-8 new catalog page budget",
+        `Use a validated cursor and a 1-${MICHIGANTRUCK_MAX_PAGES} new catalog page budget`,
       );
     let cursor: MichigantruckCursor = parsed.data;
     const summary: MichigantruckStreamResult = {
@@ -113,10 +119,10 @@ export function streamMichigantruckInventoryWithRequestGate<E, R>(
     let requests = 0;
     const fetchPage = (url: string) =>
       Effect.gen(function* () {
-        if (++requests > 32)
+        if (++requests > MICHIGANTRUCK_MAX_REQUESTS)
           return yield* failure(
             "request budget",
-            "The 32-request chunk limit was reached; no advanced checkpoint returned",
+            `The ${MICHIGANTRUCK_MAX_REQUESTS}-request chunk limit was reached; no advanced checkpoint returned`,
           );
         const documents = yield* transport.open;
         return yield* fetchMichigantruckPage(url, gate, documents);
@@ -287,32 +293,37 @@ export function streamMichigantruckInventoryWithRequestGate<E, R>(
   }).pipe(
     // Waiting for the browser session lease is not provider work.
     ProviderChunkClock.deadline({
-      duration: "3 minutes",
+      duration: "5 minutes",
       onTimeout: () =>
         failure(
           "chunk budget",
-          "Three-minute limit exceeded; no advanced checkpoint returned",
+          "Five-minute limit exceeded; no advanced checkpoint returned",
         ),
     }),
   );
 }
-/** At most one browser session per chunk, opened by the first request under
- * its provider's session lease and stopped when the chunk ends. `sessions`
- * defaults to Michigan Truck's provider in `BROWSER_PROVIDERS`. */
+/** Routes through the opt-in residential HTTP proxy when `INGESTION_PROXY_URL`
+ * is configured and no explicit browser `sessions` are injected (zero remote
+ * browser sessions). Otherwise acquires at most one browser session per chunk
+ * from `sessions` or Michigan Truck's provider in `BROWSER_PROVIDERS`. */
 export function streamMichigantruckInventory<E, R>(
   options: MichigantruckOptions<E, R>,
   sessions?: BrowserSessions,
 ) {
   return Effect.scoped(
     Effect.gen(function* () {
-      const transport = yield* acquireMichigantruckBrowser(
-        sessions ??
-          DocumentTransport.sourceSessions(
-            "michigantruck",
-            yield* Config,
-            "page",
-          ),
-      );
+      const config = yield* Config;
+      const transport =
+        sessions === undefined && config.ingestionProxyUrl
+          ? michigantruckProxyTransport(config.ingestionProxyUrl)
+          : yield* acquireMichigantruckBrowser(
+              sessions ??
+                DocumentTransport.sourceSessions(
+                  "michigantruck",
+                  config,
+                  "page",
+                ),
+            );
       const gate = yield* RateLimiter.make({
         limit: 1,
         interval: "1600 millis",
