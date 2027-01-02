@@ -1,6 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { Effect } from "effect";
-import { streamMichigantruckInventoryWithRequestGate } from "./michigantruck-connector";
+import { Effect, Layer } from "effect";
+import { Config } from "./context";
+import {
+  streamMichigantruckInventory,
+  streamMichigantruckInventoryWithRequestGate,
+} from "./michigantruck-connector";
 import { MichigantruckCursorSchema } from "./michigantruck-cursor";
 import {
   michigantruckTestDetail,
@@ -37,21 +41,27 @@ function mockSource(
   ) => body,
 ) {
   const calls: string[] = [];
+  const inits: (RequestInit | undefined)[] = [];
   const bodies = new Map<string, string>([
     [
       MICHIGANTRUCK_ORIGIN + "/contact/",
       `<html><body>${michigantruckTestOwnership}</body></html>`,
     ],
     [MICHIGANTRUCK_CATALOG, michigantruckTestPage(rows, 1)],
-    [MICHIGANTRUCK_CATALOG + "?page_number=2", michigantruckTestPage(rows, 2)],
     [MICHIGANTRUCK_SALVAGE, michigantruckTestPage(rows, 1, true)],
   ]);
+  for (let page = 2; page <= Math.ceil(rows.length / 25); page++)
+    bodies.set(
+      `${MICHIGANTRUCK_CATALOG}?page_number=${page}`,
+      michigantruckTestPage(rows, page),
+    );
   const control = rows.find((row) => row.condition === "Salvage");
   if (control) bodies.set(control.detailsUrl, michigantruckTestDetail(control));
   globalThis.fetch = Object.assign(
-    async (input: RequestInfo | URL) => {
+    async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = input instanceof Request ? input.url : String(input);
       calls.push(url);
+      inits.push(init);
       const body = bodies.get(url);
       if (body === undefined)
         throw new Error("Unexpected native request " + url);
@@ -62,7 +72,7 @@ function mockSource(
     },
     { preconnect: originalFetch.preconnect },
   );
-  return { calls, bodies };
+  return { calls, bodies, inits };
 }
 
 test("Michigan Truck completes actual Next traversal with native controls and separate retail/reject accounting", async () => {
@@ -283,7 +293,7 @@ test("Michigan Truck invalid budgets make no requests and HTTP denial is never r
         gate,
       ),
     ),
-  ).rejects.toThrow("1-8");
+  ).rejects.toThrow("1-25");
   expect(mocked.calls).toEqual([]);
   let calls = 0;
   globalThis.fetch = Object.assign(
@@ -304,8 +314,110 @@ test("Michigan Truck invalid budgets make no requests and HTTP denial is never r
   expect(calls).toBe(1);
 });
 
-test("Michigan Truck reads the whole native catalog in one chunk, so a run opens one browser session", () => {
+test("Michigan Truck reads the whole native catalog in one chunk, so a run needs one chunk", () => {
   expect(DURABLE_SOURCE_DEFINITIONS.michigantruck.maxPagesPerChunk).toBe(
     MICHIGANTRUCK_MAX_PAGES,
   );
 });
+
+const catalogOf = (length: number) =>
+  Array.from({ length }, (_, index) => michigantruckTestRecord(index + 1));
+
+test("Michigan Truck reads past the old eight-page cap up to the 25-page cap in one chunk", async () => {
+  for (const [total, pages] of [
+    [201, 9],
+    [MICHIGANTRUCK_MAX_PAGES * 25, MICHIGANTRUCK_MAX_PAGES],
+  ] as const) {
+    const mocked = mockSource(catalogOf(total));
+    const result = await Effect.runPromise(
+      streamMichigantruckInventoryWithRequestGate(
+        { maxPages: MICHIGANTRUCK_MAX_PAGES, onBatch: () => Effect.void },
+        gate,
+      ),
+    );
+    expect(result).toMatchObject({
+      status: "complete",
+      count: total,
+      pagesProcessed: pages,
+    });
+    expect(mocked.calls).toHaveLength(2 * pages + 3);
+  }
+});
+
+test("Michigan Truck resumes from its largest checkpoint within the request limit", async () => {
+  const mocked = mockSource(catalogOf(MICHIGANTRUCK_MAX_PAGES * 25));
+  const first = await Effect.runPromise(
+    streamMichigantruckInventoryWithRequestGate(
+      { maxPages: MICHIGANTRUCK_MAX_PAGES - 1, onBatch: () => Effect.void },
+      gate,
+    ),
+  );
+  expect(first.status).toBe("paused");
+  const firstCalls = mocked.calls.length;
+  const last = await Effect.runPromise(
+    streamMichigantruckInventoryWithRequestGate(
+      {
+        startCursor: MichigantruckCursorSchema.parse(
+          JSON.parse(JSON.stringify(first.cursor)),
+        ),
+        onBatch: () => Effect.void,
+      },
+      gate,
+    ),
+  );
+  expect(last).toMatchObject({ status: "complete", count: 25 });
+  expect(mocked.calls.length - firstCalls).toBe(
+    2 * MICHIGANTRUCK_MAX_PAGES + 3,
+  );
+});
+
+test("Michigan Truck stops at the first page of a catalog beyond the 25-page cap", async () => {
+  const mocked = mockSource(catalogOf(MICHIGANTRUCK_MAX_PAGES * 25 + 1));
+  let batches = 0;
+  await expect(
+    Effect.runPromise(
+      streamMichigantruckInventoryWithRequestGate(
+        {
+          maxPages: MICHIGANTRUCK_MAX_PAGES,
+          onBatch: () =>
+            Effect.sync(() => {
+              batches++;
+            }),
+        },
+        gate,
+      ),
+    ),
+  ).rejects.toThrow("exceeded its budget");
+  expect(batches).toBe(0);
+  expect(mocked.calls).toEqual([
+    MICHIGANTRUCK_ORIGIN + "/contact/",
+    MICHIGANTRUCK_CATALOG,
+  ]);
+});
+
+test("Michigan Truck reads through the residential proxy as JunkyardIndex/1.0 without a browser session", async () => {
+  const proxy =
+    "http://user_proxy:secretPass99@core-residential.evomi.com:1000";
+  const mocked = mockSource(catalogOf(1));
+  // Without browser keys, opening a remote session would fail this chunk.
+  const result = await Effect.runPromise(
+    streamMichigantruckInventory({ onBatch: () => Effect.void }).pipe(
+      Effect.provide(
+        Layer.succeed(Config, {
+          betterStackHeartbeatUrl: undefined,
+          hyperbrowserApiKey: "",
+          kernelApiKey: undefined,
+          ingestionProxyUrl: proxy,
+        }),
+      ),
+    ),
+  );
+  expect(result).toMatchObject({ status: "complete", count: 1 });
+  expect(mocked.calls).toHaveLength(5);
+  for (const init of mocked.inits) {
+    expect(init).toMatchObject({ proxy, redirect: "manual" });
+    expect(new Headers(init?.headers).get("user-agent")).toBe(
+      "JunkyardIndex/1.0",
+    );
+  }
+}, 15_000);

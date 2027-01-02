@@ -19,7 +19,9 @@ import {
 } from "./michigantruck-yard-metadata";
 
 export const MICHIGANTRUCK_PAGE_SIZE = 25;
-export const MICHIGANTRUCK_MAX_PAGES = 8;
+/** Bounds a runaway traversal at 625 vehicles. The live catalog had 194 on
+ * eight pages on January 1, 2027. */
+export const MICHIGANTRUCK_MAX_PAGES = 25;
 export interface MichigantruckPage {
   page: number;
   total: number;
@@ -202,7 +204,7 @@ export function parseMichigantruckPage(
       lastPage = Math.ceil(declared / 25);
     if (
       declared < 1 ||
-      declared > MICHIGANTRUCK_MAX_PAGES * 25 ||
+      declared > MICHIGANTRUCK_MAX_PAGES * MICHIGANTRUCK_PAGE_SIZE ||
       (total !== 0 && declared !== total) ||
       Number(range[1]) !== (requestedPage - 1) * 25 + 1 ||
       Number(range[2]) !== Math.min(requestedPage * 25, declared) ||

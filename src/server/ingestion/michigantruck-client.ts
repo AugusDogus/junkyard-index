@@ -1,4 +1,6 @@
 import { Data, Effect } from "effect";
+import { BrowserProfiles } from "./browser-profiles";
+import { IngestionProxy } from "./ingestion-proxy";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import type { ProviderRequestGate } from "./provider-http-client";
 import { DocumentTransport, type BrowserSessions } from "./document-transport";
@@ -112,7 +114,18 @@ export function fetchMichigantruckPage(
   );
 }
 
-/** Cloudflare refuses native requests from Vercel, so a browser session loads
- * every document by top-level navigation, as for Big D. */
+/** Opt-in residential HTTP proxy transport, pinned to the chunk's sticky
+ * session. Requests keep the `JunkyardIndex/1.0` user agent: on January 1,
+ * 2027 Cloudflare served it through the proxy and refused a Chrome one. */
+export const michigantruckProxyTransport = (proxyUrl: string) =>
+  DocumentTransport.proxiedLazy(
+    IngestionProxy.withStickySession(
+      proxyUrl,
+      BrowserProfiles.currentSessionId(),
+    ),
+  );
+
+/** Fallback without a proxy: a browser session loads every document by
+ * top-level navigation, as for Big D. */
 export const acquireMichigantruckBrowser = (sessions: BrowserSessions) =>
   DocumentTransport.acquireBrowser(sessions, "navigation");

@@ -1,8 +1,9 @@
 # Hyperbrowser sessions
 
-Only the retired Michigan Truck Parts still loads documents through
-Hyperbrowser sessions, when resumed. Big D, Northwest, Vander Haags and U Pull
-It Davie moved to Kernel on November 23, 2026, and 603 Auto Salvage on
+No source normally opens a Hyperbrowser session. Michigan Truck Parts would,
+but only without `INGESTION_PROXY_URL`
+([its transport](michigantruck-ingestion.md#transport)). Big D, Northwest,
+Vander Haags and U Pull It Davie moved to Kernel on November 23, 2026, and 603 Auto Salvage on
 November 24; Kernel is the long-term provider and Hyperbrowser remains a
 one-line fallback
 ([browser providers](browser-providers.md)). `HYPERBROWSER_SOURCES` in
