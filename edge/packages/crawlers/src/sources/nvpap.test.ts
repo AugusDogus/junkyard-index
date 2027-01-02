@@ -28,7 +28,7 @@ const CONTACT_HTML = `<!doctype html><html><head><script type="application/ld+js
           streetAddress: "110 W. Rolly Str.",
           addressLocality: "Henderson",
           addressRegion: "NV",
-          postalCode: "89011",
+          postalCode: "89015",
           addressCountry: "US",
         },
       },
@@ -119,6 +119,8 @@ describe("nvpap unified-engine source", () => {
       );
 
       expect(floors).toEqual({ "1074": 727, "1075": 365 });
+
+      expect(NVPAP_SOURCE.yards.yards.find((y) => y.code === "1075")?.postalCode).toBe("89015");
     }
 
     const lvRow = {
