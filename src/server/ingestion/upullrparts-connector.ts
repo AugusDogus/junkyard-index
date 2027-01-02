@@ -7,6 +7,7 @@ import {
   type Scope,
 } from "effect";
 import type { ConnectorChunkResult } from "./connector-chunk";
+import { BrowserProfiles } from "./browser-profiles";
 import { BROWSER_PROVIDERS } from "./browser-providers";
 import { Config, Database } from "./context";
 import {
@@ -15,6 +16,7 @@ import {
   type BrowserProviderKeys,
   type BrowserSessions,
 } from "./document-transport";
+import { IngestionProxy } from "./ingestion-proxy";
 import { KernelUsage, type KernelUsageBacking } from "./kernel-usage";
 import { normalizeCanonicalMake } from "./normalization";
 import {
@@ -143,6 +145,8 @@ export interface UpullRPartsChunkDeps<S> {
   /** Yesterday's published snapshot. */
   loadHistory: Effect.Effect<UpullRPartsHistory, UpullRPartsStreamError>;
   decodeVins: UpullRPartsVinMakes;
+  /** Sends the chunk's directory and photo requests; unset sends directly. */
+  proxy?: string;
   now?: () => number;
 }
 
@@ -222,10 +226,11 @@ function waitForBlock(
 export function makeUpullRPartsTokenSearch(
   tokens: UpullRPartsTokens,
   pace: ProviderRequestGate,
+  proxy?: string,
 ): UpullRPartsSearch<SearchError> {
   return (params) =>
     Effect.flatMap(tokens.take, (token) =>
-      pace(fetchUpullRPartsVehicles(params, token)),
+      pace(fetchUpullRPartsVehicles(params, token, proxy)),
     ).pipe(
       Effect.retry({
         times: 1,
@@ -307,9 +312,10 @@ function directoryChunk<E, R>(
   options: UpullRPartsStreamOptions<E, R>,
   requestGate: ProviderRequestGate,
   now: () => number,
+  proxy: string | undefined,
 ) {
   return Effect.gen(function* () {
-    const directory = yield* UpullRPartsDirectory.load(requestGate);
+    const directory = yield* UpullRPartsDirectory.load(requestGate, proxy);
     if (options.onYards) yield* options.onYards([...UPULLRPARTS_YARDS]);
     const today = UpullRPartsDay.of(now());
     const result: UpullRPartsStreamResult = {
@@ -608,7 +614,7 @@ function searchChunk<E, R, S>(
         known.stockNumber === vehicle.stockNumber
       );
     });
-    const images = yield* loadUpullRPartsImages(lookups);
+    const images = yield* loadUpullRPartsImages(lookups, deps.proxy);
     for (const vehicle of vehicles) {
       const known = history.known.get(vehicle.vin);
       vehicle.imageUrl =
@@ -667,7 +673,7 @@ export function streamUpullRPartsInventoryWithSearch<E, R, S>(
     const cursor = options.startCursor ?? UpullRPartsCursor.initial;
     if (cursor.phase === "complete") return emptyResult(cursor);
     if (cursor.phase === "directory")
-      return yield* directoryChunk(options, deps.requestGate, now);
+      return yield* directoryChunk(options, deps.requestGate, now, deps.proxy);
     const directory = yield* loadDirectory(cursor, options.loadState);
     return yield* Effect.scoped(
       searchChunk(cursor, directory, options, deps, now),
@@ -770,8 +776,9 @@ export const decodeUpullRPartsVinMakes: UpullRPartsVinMakes = (vehicles) =>
   );
 
 /**
- * Searches are sent natively from this process. Only Turnstile needs a
- * browser: a remote browser session under its provider's session lease mints
+ * Requests are sent from this process, through `ingestionProxyUrl` when it is
+ * set. One sticky address serves the whole chunk, so its canaries vouch for
+ * the address its searches used. Only Turnstile needs a browser: a remote browser session under its provider's session lease mints
  * the chunk's tokens, opened by its first search and stopped once they are
  * minted or the chunk ends. `sessions` defaults to `upullRPartsBrowsers`.
  * `loadHistory` defaults to the published snapshot in `Database`.
@@ -788,7 +795,12 @@ export function streamUpullRPartsInventory<E, R>(
 > {
   return Effect.gen(function* () {
     const database = yield* Database;
-    const browsers = sessions ?? upullRPartsBrowsers(yield* Config, database);
+    const config = yield* Config;
+    const browsers = sessions ?? upullRPartsBrowsers(config, database);
+    const proxy = IngestionProxy.withStickySession(
+      config.ingestionProxyUrl,
+      BrowserProfiles.currentSessionId(),
+    );
     const loadHistory =
       options.loadHistory ??
       (() =>
@@ -798,6 +810,7 @@ export function streamUpullRPartsInventory<E, R>(
     const requestGate = yield* makeUpullRPartsRequestGate;
     return yield* streamUpullRPartsInventoryWithSearch(options, {
       requestGate,
+      proxy,
       openSearch: (tokens) =>
         Effect.gen(function* () {
           const pace = yield* makeUpullRPartsSearchGate;
@@ -805,7 +818,7 @@ export function streamUpullRPartsInventory<E, R>(
             UpullRPartsTurnstile.open(browsers, TOKEN_TABS),
             tokens,
           );
-          return makeUpullRPartsTokenSearch(minted, pace);
+          return makeUpullRPartsTokenSearch(minted, pace, proxy);
         }),
       checkSpend: checkUpullRPartsKernelSpend(database),
       loadHistory: Effect.tryPromise({

@@ -9,7 +9,16 @@ validation and the manual-search destination contract.
 
 POST `https://upullrparts.com/wp-admin/admin-ajax.php`, URL-encoded, with
 `action=doAaaApiCall` and `User-Agent: JunkyardIndex/1.0`. The old shared Chrome
-user-agent received HTTP 403 during verification. The
+user-agent received HTTP 403 during verification, and on January 1, 2027 a
+Chrome user-agent through the residential proxy had its connection reset while
+`JunkyardIndex/1.0` was answered.
+
+When `INGESTION_PROXY_URL` is set, every request (directory, searches and
+photos) goes through it. One sticky address serves a whole chunk, so the
+chunk's canaries vouch for the address its searches used. A search is sent
+once per token: unlike token-free requests, it is never resent on a broken
+tunnel, since the token may already be spent and would return `[]`. It goes
+again with a new token instead. The
 [public inventory form](https://upullrparts.com/inventory/) and its
 `wp-content/plugins/V5.0/vehicle-search.js` script define these requests.
 
@@ -66,9 +75,14 @@ empty and failed the coverage check. Tokens were never being rejected.
 
 A Kernel browser opens two inventory tabs, one after the other, that click the
 widget and read `getTurnstileToken()`. Its profile (`KERNEL_BROWSER_PROFILES`
-in `kernel-sessions.ts`) is headful on Kernel's stealth proxy; every other
-Kernel source runs headless with direct egress
+in `kernel-sessions.ts`) is headful, as Kernel's macOS Chrome, on Kernel's
+stealth proxy; most other Kernel sources run headless with direct egress
 ([browser providers](browser-providers.md)):
+
+- macOS, because Turnstile issues Kernel's Linux identity no token. On January
+  1, 2027 the same code got no token in 45 s as Linux, and as macOS got five in
+  a row from one tab, each about 2.1 s after the last; all five returned 100
+  rows through the residential proxy. Keep the browser's own user agent.
 
 - Headful, because in a headless stealth browser the widget crashes
   (Cloudflare error `300031`) in most tabs and issues no token.
@@ -81,8 +95,8 @@ Kernel source runs headless with direct egress
 
 The browser takes the source's place in the `kernel` lease group and opens on
 the chunk's first search. It mints the chunk's tokens ahead of use, then is
-deleted, usually within about 75 s; searches spend them from the Vercel
-function as they come. Tokens older than 270 s are dropped. A search that
+deleted, usually within about 75 s; searches spend them from the crawler
+container as they come. Tokens older than 270 s are dropped. A search that
 fails in transit is sent once more with another token; a token is never
 resent. A create that Kernel refuses for its plan, capacity or credit defers
 the chunk, as for every Kernel source, and so does a create once the source's
@@ -213,6 +227,30 @@ cards also provide **Copy VIN**.
   drift, rejection, and duplicate checks. Unknown yard IDs produce warnings and
   observed VINs.
 
+### January 1, 2027 rehearsal
+
+A full count-only crawl from a workstation through the production chunk path,
+with macOS Kernel browsers, every site request through the residential proxy,
+and windows planned from the published snapshot of December 22, 2026. Nothing
+was published.
+
+| Chunk | Location  | Searches | Tokens | Vehicles | Seconds | Browser-seconds |
+| ----- | --------- | -------: | -----: | -------: | ------: | --------------: |
+| 1     | directory |        0 |      0 |        0 |      85 |               0 |
+| 2     | 1         |       31 |     34 |    1,122 |     262 |            75.2 |
+| 3     | 1         |       25 |     32 |    1,142 |     200 |           171.1 |
+| 4     | 3         |       16 |     23 |      881 |     141 |            85.4 |
+
+**3,145 vehicles** (UPRRP-1 1,138, UPRRP-2 1,126, UPRRP-3 881), newest arrival
+December 31 at every yard, no duplicates, 1 of 3,146 rows rejected and none
+under Other. 72 searches, none refused, at least 7.5 s apart. Three browsers,
+**331.7 headful seconds, $0.044**, all deleted. The site's replies were about
+2 MB in all.
+
+Token speed depends on the browser Kernel gives: two others that day minted 30
+tokens in 48.8 s on two tabs, and 14 in 140 s on one tab (about 9 s each, after
+a second click). Two tabs keep a slow browser ahead of the 7.5 s search pace.
+
 ### November 24 date-crawl soak
 
 A full read-only soak of the date crawl, planned from the production snapshot
@@ -292,9 +330,8 @@ source, with the usual three scheduled attempts a day. It goes stale after
 the shared 36 hours (`SOURCE_STALE_AFTER_HOURS`), and its yards follow the
 same three-day inventory date as every other source. Cost is cut by crawling
 smarter, not less often: a day's crawl is about 60 searches in 3 search chunks
-and the directory chunk, which opens no browser, about $0.02 to $0.03 of Kernel
-time (74 searches and about $0.03 after the stale November 11 snapshot,
-measured above).
+and the directory chunk, which opens no browser, about $0.02 to $0.05 of Kernel
+time (72 searches and $0.044 after an 11-day-old snapshot, measured above).
 
 ### Kernel spend
 
@@ -311,7 +348,7 @@ up Kernel refuses every browser with HTTP 403, so all of them stop.
   reads the snapshot) and again before every create; reaching either defers
   the chunk without opening a browser, with a message naming the cap, the
   spend and when it resets:
-  - **$0.25 a UTC day** (`KERNEL_DAILY_BUDGET_USD`), about ten healthy
+  - **$0.25 a UTC day** (`KERNEL_DAILY_BUDGET_USD`), at least five healthy
     crawls, so a day of failing retries stops long before it can eat the
     month. It resets at 00:00 UTC.
   - **$1.80 a UTC month** (`KERNEL_MONTHLY_BUDGET_USD`; $3.50 until November 24, 2026, when 603 took its own caps, and $3.30 until November 25, when City Motors took its own), so the other Kernel
@@ -325,8 +362,8 @@ up Kernel refuses every browser with HTTP 403, so all of them stop.
   | Case                                              | Cost                                  |
   | ------------------------------------------------- | ------------------------------------- |
   | One browser, at most (360 s chunk + 60 s timeout) | $0.056                                |
-  | A healthy day (3 search chunks, measured below)   | about $0.02 to $0.03                  |
-  | A healthy month (30 or 31 days)                   | about $0.60 to $0.95                  |
+  | A healthy day (3 search chunks, about 73 tokens)  | about $0.02 to $0.05                  |
+  | A healthy month (31 days)                         | about $1.15, $0.50 to $1.45           |
   | Any day, with the daily cap                       | $0.25 plus at most one browser: $0.31 |
   | A month that fails every day, with both caps      | $1.80 plus at most one browser: $1.86 |
 

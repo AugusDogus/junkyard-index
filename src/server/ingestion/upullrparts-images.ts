@@ -21,7 +21,11 @@ function photoRank(fileName: string): number {
   return rank < 0 ? photoOrder.length : rank;
 }
 
-export function fetchUpullRPartsImage(stock: string, yard?: string) {
+export function fetchUpullRPartsImage(
+  stock: string,
+  yard?: string,
+  proxy?: string,
+) {
   const image = Schema.Struct({
     fileName: Schema.String,
     url: Schema.String,
@@ -36,6 +40,7 @@ export function fetchUpullRPartsImage(stock: string, yard?: string) {
   return fetchProviderJson({
     url: UPULLRPARTS_API_URL,
     yard,
+    proxy,
     context: `U Pull R Parts getVehicleImages stock ${stock}`,
     method: "POST",
     headers: {
@@ -107,6 +112,7 @@ export function loadUpullRPartsImages(
     | null
     | { stockNumber: string | null; locationCode: string }
   )[],
+  proxy?: string,
 ) {
   const yards = new Map<string, string | undefined>();
   for (const vehicle of vehicles) {
@@ -122,7 +128,7 @@ export function loadUpullRPartsImages(
   return Effect.forEach(
     yards,
     ([stock, yard]) =>
-      fetchUpullRPartsImage(stock, yard).pipe(
+      fetchUpullRPartsImage(stock, yard, proxy).pipe(
         Effect.map((url) => [stock, url] as const),
       ),
     { concurrency: UPULLRPARTS_IMAGE_CONCURRENCY },

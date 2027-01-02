@@ -44,15 +44,18 @@ export function upullRPartsModelLabel(value: string | null | undefined) {
 export const UpullRPartsDirectory = {
   load(
     requestGate: ProviderRequestGate,
+    proxy?: string,
   ): Effect.Effect<
     UpullRPartsDirectory,
     UpullRPartsProviderError | ProviderChunkDeferral
   > {
     return Effect.gen(function* () {
-      const makes = [...(yield* fetchUpullRPartsMakes(requestGate))];
+      const makes = [...(yield* fetchUpullRPartsMakes(requestGate, proxy))];
       const models: Record<string, string[]> = {};
       for (const make of makes)
-        models[make] = [...(yield* fetchUpullRPartsModels(make, requestGate))];
+        models[make] = [
+          ...(yield* fetchUpullRPartsModels(make, requestGate, proxy)),
+        ];
       return { version: 1, makes, models } as const;
     });
   },

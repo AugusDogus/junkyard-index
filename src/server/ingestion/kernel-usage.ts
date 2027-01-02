@@ -95,8 +95,8 @@ export const KERNEL_USD_PER_SECOND: Readonly<
  * browsers, by source. The organization's $5 monthly credit is shared with
  * the unmetered Big D, Northwest, Vander Haags and U Pull It Davie (about
  * $0.94 a month together), so the metered budgets stay within about $4: U
- * Pull R Parts may spend at most $1.80 of it (a healthy month is $0.60 to
- * $0.95), 603 $0.60 (a warm month is about $0.30, and each cold census after
+ * Pull R Parts may spend at most $1.80 of it (a healthy month is $0.50 to
+ * $1.45), 603 $0.60 (a warm month is about $0.30, and each cold census after
  * a missed or failed run adds about $0.05) and City Motors $1.50 (a warm
  * census, reading only new, changed and swept donors, costs about $0.01, a
  * cold one reading all of them about $0.04, so even an all-cold 31-day month
@@ -124,7 +124,7 @@ export type MeteredKernelSource = keyof typeof KERNEL_MONTHLY_BUDGET_USD;
 /** What a normal day's crawl of each metered source costs on Kernel, named
  * in its daily cap's message. */
 const KERNEL_DAY_CRAWL_COST: Readonly<Record<MeteredKernelSource, string>> = {
-  upullrparts: "about $0.03",
+  upullrparts: "about $0.02 to $0.05",
   six03: "about $0.01, or about $0.05 for a cold census",
   citymotors: "about $0.01, or about $0.04 for a cold census",
   allied: "about $0.05 to $0.07",
@@ -133,7 +133,7 @@ const KERNEL_DAY_CRAWL_COST: Readonly<Record<MeteredKernelSource, string>> = {
 
 /**
  * UTC-day Kernel spend at which a source's chunks stop opening browsers. A
- * full U Pull R Parts crawl costs about $0.02 to $0.03, so $0.25 allows every
+ * full U Pull R Parts crawl costs about $0.02 to $0.05, so $0.25 allows every
  * retry a bad day needs, while a crawl stuck failing cannot spend the month's
  * budget in a few days. A warm 603 day costs about $0.01 and a cold census
  * (every donor article) about $0.05, so $0.15 fits a cold census with every

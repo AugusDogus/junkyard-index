@@ -1,5 +1,7 @@
 import { findUpullRPartsYard } from "./upullrparts-yard-metadata";
 import { Data, Schema } from "effect";
+import { withCrawlYard, type fetchCrawlDocument } from "./crawl-traffic";
+import { IngestionProxy } from "./ingestion-proxy";
 import {
   fetchProviderJson,
   type ProviderRequestGate,
@@ -51,15 +53,28 @@ export const UpullRPartsModelsSchema = Schema.Array(providerLabel).pipe(
   Schema.maxItems(500),
 );
 
+/** One send. The shared dispatch resends a request whose proxy tunnel broke,
+ * which would spend a search's token twice and return an empty list. */
+const sendOnce: typeof fetchCrawlDocument = (url, init, yard, proxy) =>
+  withCrawlYard(url, yard, () =>
+    fetch(url, IngestionProxy.requestInit(init, proxy)),
+  );
+
 function fetchUpullRPartsJson<A, I>(
   apiAction: "getMakes" | "getModels" | "getVehicles",
   params: Record<string, string>,
   schema: Schema.Schema<A, I>,
-  requestGate?: ProviderRequestGate,
-  retryLimit = 2,
+  options: {
+    proxy: string | undefined;
+    requestGate?: ProviderRequestGate;
+    retryLimit?: number;
+    dispatch?: typeof fetchCrawlDocument;
+  },
 ) {
   return fetchProviderJson({
     url: UPULLRPARTS_API_URL,
+    proxy: options.proxy,
+    dispatch: options.dispatch,
     // Native site 1 pools both Minnesota yards. Site 3 is exclusively Toledo.
     yard:
       apiAction === "getVehicles" && params.site === "3"
@@ -94,8 +109,12 @@ function fetchUpullRPartsJson<A, I>(
         );
       }
     },
-    requestGate,
-    retry: { retryLimit, retryNetworkErrors: false, jitter: false },
+    requestGate: options.requestGate,
+    retry: {
+      retryLimit: options.retryLimit ?? 2,
+      retryNetworkErrors: false,
+      jitter: false,
+    },
   }).pipe(
     ProviderChunkClock.wrapFailure(
       (cause) => new UpullRPartsProviderError({ cause }),
@@ -120,6 +139,7 @@ export function fetchUpullRPartsVehicles(
     makes?: string;
   }>,
   turnstileToken: string,
+  proxy?: string,
 ) {
   return fetchUpullRPartsJson(
     "getVehicles",
@@ -133,28 +153,29 @@ export function fetchUpullRPartsVehicles(
       turnstileToken,
     },
     Schema.Array(Schema.Unknown),
-    undefined,
-    0,
+    { proxy, retryLimit: 0, dispatch: sendOnce },
   );
 }
 
-export function fetchUpullRPartsMakes(requestGate: ProviderRequestGate) {
-  return fetchUpullRPartsJson(
-    "getMakes",
-    {},
-    UpullRPartsMakesSchema,
+export function fetchUpullRPartsMakes(
+  requestGate: ProviderRequestGate,
+  proxy?: string,
+) {
+  return fetchUpullRPartsJson("getMakes", {}, UpullRPartsMakesSchema, {
     requestGate,
-  );
+    proxy,
+  });
 }
 
 export function fetchUpullRPartsModels(
   make: string,
   requestGate: ProviderRequestGate,
+  proxy?: string,
 ) {
   return fetchUpullRPartsJson(
     "getModels",
     { Make: make, ModelYear: "0" },
     UpullRPartsModelsSchema,
-    requestGate,
+    { requestGate, proxy },
   );
 }

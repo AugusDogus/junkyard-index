@@ -91,13 +91,16 @@ const DEFAULT_BROWSER_PROFILE: KernelBrowserProfile = {
  *
  * upullrparts: headful, because in a headless stealth browser the Turnstile
  * widget crashes (Cloudflare error 300031) in most tabs and issues no token.
+ * macOS, because Kernel's Linux identity was issued no token in 45 s while
+ * its macOS one minted five in a row at about 2 s each (January 1, 2027).
  * Stealth proxy, because one live chunk's 32 tokens took 72 browser-seconds
- * through it and 124 with direct egress, with the same 195 vehicles either
- * way (November 23, 2026): minting takes about half as long.
+ * through it and 124 with direct egress (November 23, 2026).
  */
 const KERNEL_BROWSER_PROFILES: Partial<
   Record<KernelSource, KernelBrowserProfile>
-> = { upullrparts: { mode: "headful", egress: "stealthProxy" } };
+> = {
+  upullrparts: { mode: "headful", egress: "stealthProxy", identity: "macos" },
+};
 
 const WINDOWS_CHROME_142 =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
