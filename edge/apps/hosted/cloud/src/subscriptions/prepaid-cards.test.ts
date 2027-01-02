@@ -1,7 +1,7 @@
 import { PgliteClient } from "@effect/sql-pglite";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { plans } from "@junkyard-index/marketing/pricing-plans";
-import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { ConfigProvider, Effect, Logger, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAlertPreferences } from "../migrations/alert-preferences.ts";
@@ -229,24 +229,14 @@ const config = ConfigProvider.layer(
   }),
 );
 
-const mockedFetch = spyOn(globalThis, "fetch");
-
-afterEach(() => {
-  mockedFetch.mockReset();
-});
-
-afterAll(() => {
-  mockedFetch.mockRestore();
-});
-
-const withBuyer = (
+const withBuyer = async (
   program: (
     stripe: ReturnType<typeof fakeStripe>,
   ) => Effect.Effect<void, unknown, SqlClient.SqlClient>,
 ) => {
   const stripe = fakeStripe();
 
-  mockedFetch.mockImplementation(
+  const mockedFetch = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
       (input: RequestInfo | URL, init?: RequestInit) =>
         stripe.billing.transport(new URL(String(input)), init ?? {}),
@@ -254,20 +244,24 @@ const withBuyer = (
     ),
   );
 
-  return Effect.runPromise(
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* createAuth;
-      yield* createAlertPreferences;
-      yield* addSavedSearchAlertPause;
-      yield* sql`CREATE SCHEMA billing`;
-      yield* createStripeBilling;
-      yield* sql`CREATE TABLE billing.polar_subscription (user_id text NOT NULL)`;
-      yield* sql`INSERT INTO auth."user"(id,name,email) VALUES(${user.id},'Buyer',${user.email})`;
-      yield* sql`INSERT INTO billing.stripe_customer(user_id,customer_id,live) VALUES(${user.id},'cus_1',true)`;
-      yield* program(stripe);
-    }).pipe(Effect.provide(PgliteClient.layer()), Effect.provide(config)),
-  );
+  try {
+    return await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* createAuth;
+        yield* createAlertPreferences;
+        yield* addSavedSearchAlertPause;
+        yield* sql`CREATE SCHEMA billing`;
+        yield* createStripeBilling;
+        yield* sql`CREATE TABLE billing.polar_subscription (user_id text NOT NULL)`;
+        yield* sql`INSERT INTO auth."user"(id,name,email) VALUES(${user.id},'Buyer',${user.email})`;
+        yield* sql`INSERT INTO billing.stripe_customer(user_id,customer_id,live) VALUES(${user.id},'cus_1',true)`;
+        yield* program(stripe);
+      }).pipe(Effect.provide(PgliteClient.layer()), Effect.provide(config)),
+    );
+  } finally {
+    mockedFetch.mockRestore();
+  }
 };
 
 const claim = Effect.gen(function* () {

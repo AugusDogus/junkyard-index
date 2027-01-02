@@ -19,4 +19,8 @@ if (token) {
 
 const router = await hydrateStart();
 
+router.subscribe("onRendered", () => {
+  document.documentElement.dataset["jyiRouterRendered"] = "true";
+});
+
 hydrateRoot(document, <RouterProvider router={router} />);

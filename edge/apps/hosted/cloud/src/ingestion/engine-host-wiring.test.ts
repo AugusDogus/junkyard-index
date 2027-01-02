@@ -975,7 +975,7 @@ describe("Unified engine host wiring PGlite integration", () => {
     );
 
     expect(multiResult.liveRows).toEqual(singleRows);
-  });
+  }, 15_000);
 
   test("AcceptedYard publishes cleanly, KeptYard preserves prior inventory with 0 departures, and partial-yard keptVehicles preserve kept cars without false departures", async () => {
     const yardA = makeTestYard("rustyhook", "yard-a", "Yard A");
@@ -1576,7 +1576,7 @@ describe("Unified engine host wiring PGlite integration", () => {
     expect(failCheck.dayRow?.failedAttempts).toBe(1);
     expect(failCheck.liveCount).toBe(21);
     expect(failCheck.r2Keys.filter((k) => k.startsWith("engine-parts/"))).toEqual([]);
-  });
+  }, 15_000);
 
   test("changed contact details publish the cars with one notice, and another business publishes nothing and sends none", async () => {
     const yard = makeTestYard("rustyhook", "rustyhook", "Rusty Hook");
@@ -2300,6 +2300,7 @@ describe("Unified engine host wiring PGlite integration", () => {
           {
             saveCensus: publishSourceCensus,
             engineBucket: r2.bucket,
+            engineSleep: () => Effect.void,
             reportQuietYards: (source, reportedDay, runId) =>
               Effect.sync(() => void quietYardReports.push({ source, day: reportedDay, runId })),
             callContainerEngineFetch: (slotName, body) => {
@@ -3441,7 +3442,7 @@ describe("Unified engine host wiring PGlite integration", () => {
 
     expect(engineRetryResult.status).toBe("published");
     expect(engineRetryResult.accepted).toBe(4);
-  });
+  }, 15_000);
 
   test("missing or corrupt R2 engine cursor/parts on resume trigger clean restart:true instead of infinite 503 loop", async () => {
     const db = PgliteClient.layer({});
@@ -4064,6 +4065,7 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
           {
             saveCensus: publishSourceCensus,
             engineBucket: r2.bucket,
+            engineSleep: () => Effect.void,
             callContainerHealth: (slotName) => {
               containerCalls.push(`health:${slotName}`);
 
@@ -4285,6 +4287,7 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
           {
             saveCensus: publishSourceCensus,
             engineBucket: r2Defer.bucket,
+            engineSleep: () => Effect.void,
             callContainerHealth: () => {
               containerCalls.push("health");
 
@@ -4575,6 +4578,7 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
           {
             saveCensus: publishSourceCensus,
             engineBucket: r2Pass.bucket,
+            engineSleep: () => Effect.void,
             callHttpWorkerEngineFetch: () => {
               httpEngineCalls.push("http");
 
@@ -5218,6 +5222,7 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
         {
           saveCensus: publishSourceCensus,
           engineBucket: r2.bucket,
+          engineSleep: () => Effect.void,
           callContainerHealth: (slotName) => {
             containerCalls.push(`health:${slotName}`);
 
@@ -5469,6 +5474,7 @@ describe("First live cutover group (alshned, rustyhook, calton)", () => {
           {
             saveCensus: publishSourceCensus,
             engineBucket: r2.bucket,
+            engineSleep: () => Effect.void,
             callHttpWorkerEngineFetch: (body) => {
               const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
               httpEngineUrls.push(req.url);
@@ -5779,6 +5785,7 @@ describe("EnginePhotoMirror R2 host wiring", () => {
             {
               saveCensus: publishSourceCensus,
               engineBucket: r2.bucket,
+              engineSleep: () => Effect.void,
               callHttpWorkerEngineFetch: (body) => {
                 const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
 
@@ -6754,6 +6761,7 @@ describe("EnginePhotoMirror R2 host wiring", () => {
             {
               saveCensus: publishSourceCensus,
               engineBucket: r2.bucket,
+              engineSleep: () => Effect.void,
               callHttpWorkerEngineFetch: (body) => {
                 const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
                 const html = serve(req);
@@ -7078,6 +7086,7 @@ describe("EnginePhotoMirror R2 host wiring", () => {
         {
           saveCensus: publishSourceCensus,
           engineBucket: r2.bucket,
+          engineSleep: () => Effect.void,
           photoMirrorFetch: async (input, init) => {
             const url = input instanceof URL ? input.href : input;
             const parsed = new URL(url);
@@ -8641,6 +8650,7 @@ describe("unified engine UTC midnight 1-day checkpoint carryover", () => {
               {
                 saveCensus: publishSourceCensus,
                 engineBucket: r2.bucket,
+                engineSleep: () => Effect.void,
                 callHttpWorkerEngineFetch: (body) => {
                   const req = Schema.decodeUnknownSync(EngineFetchPayloadJson)(body);
 

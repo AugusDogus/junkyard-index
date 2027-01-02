@@ -1077,6 +1077,7 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
     ) => Effect.Effect<ChunkRunnerSendResult>;
     readonly isContainerUnifiedEngineSource?: (source: IngestionSource) => boolean;
     readonly callContainerHealth?: (slotName: string) => Effect.Effect<RemoteEngineFetchSendResult>;
+    readonly engineSleep?: (ms: number) => Effect.Effect<void>;
     readonly callHttpWorkerEngineFetch?: (
       body: string,
       authorization: string,
@@ -1430,6 +1431,9 @@ export const runDuePass = Effect.fnUntraced(function* <DbErr>(
                         maxCarryoverDays: resumeDaysForSource(source),
                         ...(photoMirror !== undefined ? { photoMirror } : undefined),
                         ...(warmContainer !== undefined ? { warmContainer } : undefined),
+                        ...(options?.engineSleep !== undefined
+                          ? { sleep: options.engineSleep }
+                          : undefined),
                         loadPriorRun: () =>
                           loadEnginePriorRunSnapshot(source).pipe(
                             Effect.provide(database),

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { PgliteClient } from "@effect/sql-pglite";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { DiscordLink } from "@junkyard-index/hosted-cloud-web/discord-link";
@@ -16,7 +16,7 @@ const origin = "https://junkyardindex.com";
 const settingsPage = "/settings/notifications";
 const secret = Redacted.make(crypto.randomUUID() + crypto.randomUUID());
 const db = ManagedRuntime.make(PgliteClient.layer());
-const networkFetch = globalThis.fetch;
+let networkFetch: typeof globalThis.fetch | null = null;
 
 const config: LiveAuthConfig = {
   previewMode: false,
@@ -181,7 +181,9 @@ beforeAll(
 beforeEach(async () => {
   profile = discordUser;
   directMessages = [];
-  globalThis.fetch = Object.assign(discordApi, { preconnect: networkFetch.preconnect });
+  const currentFetch = globalThis.fetch;
+  networkFetch = currentFetch;
+  globalThis.fetch = Object.assign(discordApi, { preconnect: currentFetch.preconnect });
   await db.runPromise(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -190,8 +192,19 @@ beforeEach(async () => {
   );
 });
 
+afterEach(() => {
+  if (networkFetch) {
+    globalThis.fetch = networkFetch;
+    networkFetch = null;
+  }
+});
+
 afterAll(async () => {
-  globalThis.fetch = networkFetch;
+  if (networkFetch) {
+    globalThis.fetch = networkFetch;
+    networkFetch = null;
+  }
+
   await db.dispose();
 });
 

@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { Stage } from "alchemy/Stage";
-import { ConfigProvider, Effect, Result } from "effect";
+import { ConfigProvider, Effect, Logger, Result } from "effect";
 import { telemetryBindings } from "../../alchemy.telemetry.ts";
 import { SqlError, StatementTimeoutError, UnknownError } from "effect/sql/SqlError";
 import { BountyStripeError } from "../bounties/stripe-connect.ts";
@@ -84,9 +84,9 @@ test("a Worker failure reaches the loopback Sentry envelope without request or e
         Effect.provide(environment),
       ),
     );
+    expect(envelopes).toHaveLength(2);
     expect(envelopes[1]).toContain("DashboardRenderFailed");
     expect(envelopes[1]).not.toContain("private response body");
-    expect(envelopes).toHaveLength(2);
     expect(envelopes[0]).toContain("api.search");
     expect(envelopes[0]).toContain("WorkerFailure");
     expect(envelopes[0]).toContain('"environment":"verification"');
@@ -157,6 +157,55 @@ test("a Worker failure reaches the loopback Sentry envelope without request or e
     expect(outbound.mock.calls.every(([, init]) => init?.redirect === "manual")).toBe(true);
   } finally {
     outbound.mockRestore();
+    await sink.stop(true);
+  }
+});
+
+test("reportFailure logs an export warning when the Sentry transport fails instead of silently succeeding", async () => {
+  const sink = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      return new Response("upstream down", { status: 503 });
+    },
+  });
+
+  const warnings: unknown[] = [];
+
+  const watch = Logger.layer([
+    Logger.make(({ logLevel, message }) => {
+      if (String(logLevel) === "Warn") warnings.push(message);
+    }),
+  ]);
+
+  try {
+    const binding = await Effect.runPromise(
+      telemetryBindings.pipe(
+        Effect.provideService(Stage, "verification"),
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({
+              JUNKYARD_TELEMETRY_ENABLED: "true",
+              JUNKYARD_TELEMETRY_RELEASE: "fixture",
+              JUNKYARD_TELEMETRY_LOCAL_PORT: String(sink.port),
+            }),
+          ),
+        ),
+      ),
+    );
+
+    const environment = ConfigProvider.layer(ConfigProvider.fromUnknown(binding));
+
+    await Effect.runPromise(
+      reportDashboardResponse(new Response("boom", { status: 500 })).pipe(
+        Effect.provide(environment),
+        Effect.provide(watch),
+      ),
+    );
+
+    expect(warnings).toHaveLength(1);
+    expect(JSON.stringify(warnings[0])).toContain("Worker error export failed");
+  } finally {
     await sink.stop(true);
   }
 });

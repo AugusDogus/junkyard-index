@@ -417,9 +417,28 @@ const FULL_SEARCH = {
 
 const STICKY_SCROLL_Y = 600;
 
+async function waitForRouterHydrated(page: Page) {
+  await page.waitForFunction(
+    () => document.documentElement.dataset["jyiRouterRendered"] === "true",
+    undefined,
+    { timeout: 10_000 },
+  );
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+  });
+}
+
 async function scrollResults(page: Page) {
-  await page.evaluate((y) => window.scrollTo(0, y), STICKY_SCROLL_Y);
-  await page.waitForTimeout(100);
+  await waitForRouterHydrated(page);
+  await page.evaluate(async (y) => {
+    window.scrollTo(0, y);
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+  }, STICKY_SCROLL_Y);
 }
 
 // Scrolled results must never show through between the sticky site header and the search toolbar.
@@ -2058,6 +2077,7 @@ async function runCase(
 
   try {
     await page.goto(ORIGIN + testCase.path, { waitUntil: "networkidle" });
+    await waitForRouterHydrated(page);
 
     if (testCase.interact) await testCase.interact(page);
 
