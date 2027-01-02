@@ -1201,7 +1201,7 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
               </div>
 
               {photoError && (
-                <p className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">
+                <p className="mt-2 text-xs font-medium text-red-700 dark:text-red-400">
                   {photoError}
                 </p>
               )}
@@ -1333,7 +1333,7 @@ export function YardOsDemo({ initialPreset }: YardOsDemoProps) {
                 className="flex items-start gap-2.5 rounded-xl border-2 border-red-600 bg-red-50 p-3.5 text-sm font-medium text-red-900 dark:bg-red-950/60 dark:text-red-200"
               >
                 <AlertCircle
-                  className="mt-0.5 size-4 shrink-0 text-red-600 dark:text-red-400"
+                  className="mt-0.5 size-4 shrink-0 text-red-700 dark:text-red-400"
                   aria-hidden="true"
                 />
                 <span>{submitError}</span>

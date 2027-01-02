@@ -1171,7 +1171,7 @@ export function YardOsLive() {
                 </div>
               </div>
               {newYardError && (
-                <p className="mt-3 text-xs font-semibold text-red-600 dark:text-red-400">
+                <p className="mt-3 text-xs font-semibold text-red-700 dark:text-red-400">
                   {newYardError}
                 </p>
               )}
@@ -1452,7 +1452,7 @@ export function YardOsLive() {
                   </div>
 
                   {photoError && (
-                    <p className="mt-2 text-xs font-semibold text-red-600 dark:text-red-400">
+                    <p className="mt-2 text-xs font-semibold text-red-700 dark:text-red-400">
                       {photoError}
                     </p>
                   )}
@@ -1912,7 +1912,7 @@ export function YardOsLive() {
                     </div>
 
                     {teamError && (
-                      <p className="mt-2.5 text-xs font-semibold text-red-600 dark:text-red-400">
+                      <p className="mt-2.5 text-xs font-semibold text-red-700 dark:text-red-400">
                         {teamError}
                       </p>
                     )}
@@ -2114,7 +2114,7 @@ export function YardOsLive() {
               <button
                 type="button"
                 onClick={() => void handleCrush(crushCandidate.id)}
-                className="yard-press min-h-12 flex-1 rounded-xl bg-red-600 text-sm font-bold text-white"
+                className="yard-press min-h-12 flex-1 rounded-xl bg-red-700 text-sm font-bold text-white"
               >
                 Confirm Crush
               </button>

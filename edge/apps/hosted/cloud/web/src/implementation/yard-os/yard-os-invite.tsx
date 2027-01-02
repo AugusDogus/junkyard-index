@@ -126,7 +126,7 @@ export function YardOsInvitePage({ token }: YardOsInvitePageProps) {
 
           {!loading && preview && preview.kind === "invalid" && (
             <div>
-              <AlertCircle className="size-7 text-red-600 dark:text-red-400" aria-hidden="true" />
+              <AlertCircle className="size-7 text-red-700 dark:text-red-400" aria-hidden="true" />
               <h1 className="mt-3 text-xl font-bold text-balance">Invite unavailable</h1>
               <p className="mt-2 text-sm leading-relaxed text-pretty text-zinc-600 dark:text-zinc-300">
                 {preview.reason}
