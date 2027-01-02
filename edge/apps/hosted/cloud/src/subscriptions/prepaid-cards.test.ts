@@ -431,7 +431,7 @@ test("a trial still starts when Stripe will not show its card", () =>
     }),
   ));
 
-test("a card read that fails for a moment is tried once more, and a refused read is not", () =>
+test("a card read that fails for a moment is retried within bounds, and a refused read is not", () =>
   withBuyer((stripe) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -446,8 +446,9 @@ test("a card read that fails for a moment is tried once more, and a refused read
       trial.funding = "credit";
       stripe.failOnce(card, () => Response.json({}, { status: 503 }));
       stripe.failOnce(card, () => Response.json({}, { status: 503 }));
+      stripe.failOnce(card, () => Response.json({}, { status: 503 }));
       expect(yield* syncStripeCustomer(stripe.billing, "cus_1")).toBe("active-full");
-      expect(cardReads()).toBe(3);
+      expect(cardReads()).toBe(4);
 
       for (const reply of [
         () => Response.json({}, { status: 503 }),
@@ -464,7 +465,7 @@ test("a card read that fails for a moment is tried once more, and a refused read
         delete trial.metadata.prepaid_trial_refused;
       }
 
-      expect(cardReads()).toBe(7);
+      expect(cardReads()).toBe(8);
     }),
   ));
 
@@ -552,9 +553,11 @@ test("the buyer still gets back to the site when the refusal check fails", () =>
       stripe.subscribe("prepaid");
       expect(yield* syncStripeCustomer(stripe.billing, "cus_1")).toBe("none");
 
-      stripe.failOnce("subscriptions?customer=cus_1&status=all&limit=100", () =>
-        Response.json({}, { status: 503 }),
-      );
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        stripe.failOnce("subscriptions?customer=cus_1&status=all&limit=100", () =>
+          Response.json({}, { status: 503 }),
+        );
+      }
 
       const paid = yield* checkoutReturn(user.id);
       expect(paid).toBe(false);

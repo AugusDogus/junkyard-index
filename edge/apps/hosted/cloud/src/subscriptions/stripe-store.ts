@@ -48,9 +48,6 @@ const readStripeSnapshot = Effect.fnUntraced(function* (billing: StripeBilling, 
 
 const PREPAID_MARK = "prepaid_trial_refused";
 
-const readWithRetry = (billing: StripeBilling, path: string) =>
-  stripeRequest(billing, path).pipe(Effect.retry({ times: 1, while: isTransientStripeError }));
-
 // A card we cannot read must not keep a buyer out, so the trial starts as usual.
 const trialCardFunding = Effect.fnUntraced(
   function* (billing: StripeBilling, customer: string, trialPaymentMethod: string | null) {
@@ -64,7 +61,7 @@ const trialCardFunding = Effect.fnUntraced(
             default_payment_method: Schema.NullOr(Schema.String),
           }),
         }),
-      )(yield* readWithRetry(billing, "customers/" + customer));
+      )(yield* stripeRequest(billing, "customers/" + customer));
 
       paymentMethod = invoice_settings.default_payment_method;
     }
@@ -74,7 +71,7 @@ const trialCardFunding = Effect.fnUntraced(
           Schema.Struct({
             card: Schema.optionalKey(Schema.NullOr(Schema.Struct({ funding: Schema.String }))),
           }),
-        )(yield* readWithRetry(billing, "payment_methods/" + paymentMethod))
+        )(yield* stripeRequest(billing, "payment_methods/" + paymentMethod))
       : { card: null };
 
     if (card) return card.funding;

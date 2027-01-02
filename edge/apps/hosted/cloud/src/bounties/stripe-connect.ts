@@ -1,6 +1,7 @@
 import type { DeliveryMethod, PayoutStatus } from "@junkyard-index/hosted-cloud-web/bounties";
 import { Clock, Config, Effect, Option, Predicate, Redacted, Result, Schema } from "effect";
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { STRIPE_API_BASE, STRIPE_API_VERSION, stripeGet } from "../infrastructure/stripe-get.ts";
 import { emitOpsWebhook } from "../telemetry/ops-webhook.ts";
 
 export const bountyStripeConnectKey = "JUNKYARD_BOUNTY_STRIPE_CONNECT";
@@ -164,17 +165,25 @@ const connectStripeRequest = (
 
   return Effect.tryPromise({
     try: async (signal) => {
-      const response = await connect.transport(new URL("https://api.stripe.com/v1/" + path), {
-        method: fields ? "POST" : "GET",
-        headers: {
-          authorization: "Bearer " + Redacted.value(connect.token),
-          "stripe-version": "2026-11-18.endive",
-          ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : undefined),
-        },
-        body: fields ?? null,
-        redirect: "manual",
-        signal,
-      });
+      const response =
+        fields === undefined
+          ? await stripeGet({
+              transport: connect.transport,
+              token: connect.token,
+              path,
+              signal,
+            })
+          : await connect.transport(new URL(STRIPE_API_BASE + path), {
+              method: "POST",
+              headers: {
+                authorization: "Bearer " + Redacted.value(connect.token),
+                "stripe-version": STRIPE_API_VERSION,
+                ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : undefined),
+              },
+              body: fields,
+              redirect: "manual",
+              signal,
+            });
 
       const text = await response.text();
 

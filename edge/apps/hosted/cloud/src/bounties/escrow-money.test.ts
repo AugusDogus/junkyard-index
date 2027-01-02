@@ -115,8 +115,8 @@ class FakeStripe {
   readonly faults: { readonly path: string; readonly fault: Fault }[] = [];
   readonly keys = new Map<string, { readonly body: string; readonly reply: StoredReply }>();
 
-  failNext(path: string, fault: Fault) {
-    this.faults.push({ path, fault });
+  failNext(path: string, fault: Fault, count = 1) {
+    for (let i = 0; i < count; i += 1) this.faults.push({ path, fault });
   }
 
   async handle(url: URL, init?: RequestInit): Promise<Response> {
@@ -641,7 +641,7 @@ test("no transfer is sent when the payment cannot be read, and the retry goes th
   run(() =>
     Effect.gen(function* () {
       yield* seedBounty("completed", "ready_for_payout", PAYMENT);
-      stripe.failNext("GET payment_intents/", "lost_request");
+      stripe.failNext("GET payment_intents/", "lost_request", 3);
 
       expect(yield* release).toMatchObject({ ok: false });
       expect(stripe.posts).toEqual([]);
@@ -674,7 +674,7 @@ for (const fault of ["server_error", "lost_request"] as const)
         expect(yield* release).toMatchObject({ ok: false });
 
         yield* ageClaim;
-        stripe.failNext("GET transfers", fault);
+        stripe.failNext("GET transfers", fault, 3);
         expect(yield* release).toMatchObject({ ok: false });
         expect((yield* readEscrow).stripe_transfer_id).toStartWith("pending:");
 
@@ -692,7 +692,7 @@ test("a first release whose transfer lookup fails gives its claim back", () =>
   run(() =>
     Effect.gen(function* () {
       yield* seedBounty("completed", "ready_for_payout", PAYMENT);
-      stripe.failNext("GET transfers", "server_error");
+      stripe.failNext("GET transfers", "server_error", 3);
 
       expect(yield* release).toMatchObject({ ok: false });
       expect((yield* readEscrow).stripe_transfer_id).toBeNull();
@@ -857,7 +857,7 @@ test("nothing is sent while the puller's account cannot be read", () =>
   run(() =>
     Effect.gen(function* () {
       yield* seedBounty("completed", "ready_for_payout", PAYMENT);
-      stripe.failNext("GET accounts/", "server_error");
+      stripe.failNext("GET accounts/", "server_error", 3);
 
       expect(yield* release).toMatchObject({ ok: false });
       expect(stripe.posts).toEqual([]);
@@ -1026,7 +1026,7 @@ for (const fault of ["server_error", "forbidden", "lost_reply"] as const) {
         yield* seedBounty("completed", "ready_for_payout", PAYMENT);
         stripe.charge.disputed = true;
         stripe.disputes.push({ status: "won" });
-        stripe.failNext("GET disputes", fault);
+        stripe.failNext("GET disputes", fault, fault === "forbidden" ? 1 : 3);
 
         const refused = yield* Effect.result(release);
         expect(Result.isSuccess(refused) && refused.success.ok).toBe(false);
@@ -1318,7 +1318,7 @@ test("the hourly check moves an old pending checkout on only as far as Stripe co
       const session = stripe.openSession(BOUNTY);
       expect(yield* settleStaleCheckouts).toEqual({ ...none, stale: 1, waiting: 1 });
 
-      stripe.failNext("GET checkout/sessions", "server_error");
+      stripe.failNext("GET checkout/sessions", "server_error", 3);
       expect(yield* settleStaleCheckouts).toEqual({ ...none, stale: 1, failed: 1 });
       expect((yield* readEscrow).escrow_status).toBe("checkout_pending");
 
