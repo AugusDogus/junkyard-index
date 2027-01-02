@@ -145,12 +145,12 @@ const native: DocumentTransport = (url, init) =>
   });
 
 /** One unredirected GET routed through a per-request HTTP proxy when `proxyUrl`
- * is set; falls back to direct `fetchCrawlDocument` when unset. */
+ * is set; falls back to direct `fetchCrawlDocument` when unset. A blank one
+ * fails every GET. */
 function proxied(
   proxyUrl?: string,
   retryRefusal?: RefusalRetry,
 ): DocumentTransport {
-  const trimmed = proxyUrl?.trim() || undefined;
   return (url, init) =>
     fetchCrawlDocument(
       url,
@@ -161,7 +161,7 @@ function proxied(
         headers: { ...init.headers },
       },
       undefined,
-      trimmed,
+      proxyUrl,
       retryRefusal,
     );
 }

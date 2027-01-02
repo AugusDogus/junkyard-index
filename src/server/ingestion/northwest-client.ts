@@ -295,7 +295,7 @@ export const northwestProxyTransport = (
   proxyUrl?: string,
   options: NorthwestProxyTransportOptions = {},
 ): NorthwestLazyDocumentTransport => {
-  const trimmedBase = proxyUrl?.trim() || undefined;
+  const trimmedBase = proxyUrl?.trim();
   if (!trimmedBase || !IngestionProxy.isEvomiProxy(trimmedBase)) {
     return DocumentTransport.proxiedLazy(trimmedBase);
   }

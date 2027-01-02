@@ -76,9 +76,7 @@ describe("IngestionProxy", () => {
         HTTP_PROXY: TEST_PROXY,
       }),
     ).toBeUndefined();
-    expect(
-      IngestionProxy.fromEnv({ INGESTION_PROXY_URL: "   " }),
-    ).toBeUndefined();
+    expect(IngestionProxy.fromEnv({ INGESTION_PROXY_URL: "   " })).toBe("");
     expect(
       IngestionProxy.fromEnv({ INGESTION_PROXY_URL: `  ${TEST_PROXY}  ` }),
     ).toBe(TEST_PROXY);

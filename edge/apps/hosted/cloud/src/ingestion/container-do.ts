@@ -41,6 +41,19 @@ export const ingestionContainerProps = Effect.gen(function* () {
   const kernelKey = yield* Config.option(Config.Redacted("KERNEL_API_KEY"));
   const tinyfishKey = yield* Config.option(Config.Redacted("TINYFISH_API_KEY"));
   const ingestionProxyUrl = yield* Config.option(Config.Redacted("INGESTION_PROXY_URL"));
+
+  // Config reads "" as unset, so the raw variable is checked too.
+  if (
+    process.env.INGESTION_PROXY_URL?.trim() === "" ||
+    Option.exists(ingestionProxyUrl, (url) => Redacted.value(url).trim() === "")
+  ) {
+    return yield* Effect.die(
+      new Error(
+        "INGESTION_PROXY_URL is set but blank, so the ingestion crawler was not deployed and the running one is unchanged. Set it to the proxy URL, or remove it to crawl without a proxy, then deploy again.",
+      ),
+    );
+  }
+
   const boatApiKey = yield* Config.option(Config.Redacted("BOAT_API_KEY"));
   const boatSandbox = yield* Config.option(Config.NonEmptyString("BOAT_READER_SANDBOX_ID"));
   const boatToken = yield* Config.option(Config.Redacted("BOAT_READER_TOKEN"));

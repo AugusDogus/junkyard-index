@@ -67,3 +67,21 @@ describe("ci-deploy environment sanitization", () => {
     }
   });
 });
+
+describe("ci-deploy proxy setting", () => {
+  const proxy = "http://user:pass@proxy.test:1000";
+
+  const built = (base: Record<string, string>, ambient?: string) =>
+    buildProductionEnv(base, { processEnv: { INGESTION_PROXY_URL: ambient } }).INGESTION_PROXY_URL;
+
+  test.each(["", "   "])("keeps a blank value %j from the deploy JSON", (value) => {
+    expect(built({ INGESTION_PROXY_URL: value }, "")).toBe(value);
+  });
+
+  test("keeps a whitespace-only secret, and reads an empty one as unset", () => {
+    expect(built({}, "  ")).toBe("  ");
+    expect(built({}, "")).toBeUndefined();
+    expect(built({})).toBeUndefined();
+    expect(built({ INGESTION_PROXY_URL: proxy }, "")).toBe(proxy);
+  });
+});

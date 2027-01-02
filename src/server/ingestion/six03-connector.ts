@@ -468,9 +468,10 @@ export function streamSix03Inventory<E, R>(
   return Effect.scoped(
     Effect.gen(function* () {
       const config = yield* Config;
+      const proxyUrl = config.ingestionProxyUrl?.trim();
       const transport =
-        sessions === undefined && config.ingestionProxyUrl
-          ? six03ProxyTransport(config.ingestionProxyUrl)
+        sessions === undefined && proxyUrl
+          ? six03ProxyTransport(proxyUrl)
           : yield* acquireSix03Browser(
               sessions ??
                 DocumentTransport.meteredSourceSessions(

@@ -200,6 +200,12 @@ export function buildProductionEnv(
     if (!env[key]?.trim()) delete env[key];
   }
 
+  // A blank proxy in the deploy JSON, or a whitespace-only secret, is kept so
+  // the ingestion deploy refuses it. GitHub passes "" for an unset secret.
+  const proxy = base.INGESTION_PROXY_URL ?? (processEnv.INGESTION_PROXY_URL || undefined);
+
+  if (proxy?.trim() === "") env.INGESTION_PROXY_URL = proxy;
+
   for (const key of RETIRED_LEGACY_ENV_KEYS) delete env[key];
 
   delete env.JUNKYARD_DEPLOY_ENV_JSON;

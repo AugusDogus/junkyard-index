@@ -377,7 +377,7 @@ export const six03ProxyTransport = (
   proxyUrl?: string,
   options: Six03ProxyTransportOptions = {},
 ): Six03LazyDocumentTransport => {
-  const trimmedBase = proxyUrl?.trim() || undefined;
+  const trimmedBase = proxyUrl?.trim();
   if (!trimmedBase || !IngestionProxy.isEvomiProxy(trimmedBase)) {
     return DocumentTransport.proxiedLazy(trimmedBase);
   }
