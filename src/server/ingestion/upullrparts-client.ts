@@ -54,10 +54,14 @@ export const UpullRPartsModelsSchema = Schema.Array(providerLabel).pipe(
 );
 
 /** One send. The shared dispatch resends a request whose proxy tunnel broke,
- * which would spend a search's token twice and return an empty list. */
+ * and fetch resends a POST on a 307 or 308 redirect; either would spend a
+ * search's token twice and return an empty list. */
 const sendOnce: typeof fetchCrawlDocument = (url, init, yard, proxy) =>
   withCrawlYard(url, yard, () =>
-    fetch(url, IngestionProxy.requestInit(init, proxy)),
+    fetch(
+      url,
+      IngestionProxy.requestInit({ ...init, redirect: "error" }, proxy),
+    ),
   );
 
 function fetchUpullRPartsJson<A, I>(

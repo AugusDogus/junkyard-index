@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   createAutonomousRunner,
+  MeteredChunkFailure,
   parseAutonomousRunStartPayload,
   type AutonomousChunkResult,
   type AutonomousRunStartPayload,
@@ -1553,6 +1554,34 @@ describe("Autonomous container runner loop, manifest/cursor offload, drain flush
       expect(seenContexts).toEqual([{ kernelUsage: [ev1] }]);
       const failedCb = callbackBodies.find((c) => c.route === "failed");
       expect(failedCb?.body.kernelUsageEvents).toEqual([ev1, ev2]);
+
+      // A chunk that throws still reports the browsers it opened.
+      callbackBodies.length = 0;
+      const throwing = createAutonomousRunner({
+        secret: "sec",
+        heartbeatMs: 60_000,
+        fetchImpl: fetchM,
+        runChunk: async () => {
+          throw new MeteredChunkFailure(new Error("getVehicles failed"), [
+            { ...ev2, mode: "headful" },
+          ]);
+        },
+      });
+      throwing.start(
+        makeStartPayload({
+          runnerKey: "upullrparts",
+          source: "upullrparts",
+          runId: "auto-upullrparts-r3-3",
+          sourceContext: { kernelUsage: [] },
+        }),
+      );
+      while (throwing.isRunning) await new Promise((r) => setTimeout(r, 10));
+      expect(
+        callbackBodies.find((c) => c.route === "failed")?.body,
+      ).toMatchObject({
+        error: "getVehicles failed",
+        kernelUsageEvents: [{ ...ev2, mode: "headful" }],
+      });
     }
   });
 });

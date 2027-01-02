@@ -4,23 +4,43 @@ import type { KernelUsageEvent } from "./contracts.ts";
 /** Longest a chunk can run before the Worker gives up on it. */
 const LONGEST_CHUNK_MS = 4 * 60_000;
 
+/** Each tracked source's row id, and the mode its browsers bill at. Only URG's
+ * ids may start with `kernel-yards:chunk:`: the crawler stops its yards once
+ * three such rows a day are lost (`KernelPendingChunk.isLost` in
+ * `src/server/ingestion/kernel-usage-store.ts`). */
+const TRACKED = {
+  urgiis: { idPrefix: "kernel-yards:chunk:", mode: "headful" },
+  upullrparts: { idPrefix: "kernel-chunk:upullrparts:", mode: "headful" },
+} as const satisfies Partial<
+  Record<IngestionSource, { idPrefix: string; mode: KernelUsageEvent["mode"] }>
+>;
+
+type TrackedSource = keyof typeof TRACKED;
+
 /**
- * URG reads its yards behind a Cloudflare check through a billed browser, and a
- * chunk reports its spend, and which yards it stopped, only in its reply. So a
- * row for the whole chunk is saved before it starts and emptied when the reply
- * arrives. If the reply is lost, or this Worker dies, the row stays: the daily
- * cap counts it, and three in a day stop those yards (`KernelPendingChunk` in
- * `src/server/ingestion/kernel-usage-store.ts`).
+ * A chunk reports the billed browsers it opened only in its reply. So a row for
+ * the whole chunk is saved before it starts and emptied when the reply arrives.
+ * If the reply is lost, or this Worker dies, the row stays and the source's
+ * daily and monthly caps count it.
  *
  * One row a pass: a pass ends at its first lost reply.
  */
 export const KernelPendingChunk = {
-  tracks: (source: IngestionSource) => source === "urgiis",
+  tracks: (source: IngestionSource): source is TrackedSource => source in TRACKED,
 
-  begin: (source: IngestionSource, runId: string, startedAt: number): KernelUsageEvent => ({
-    id: `kernel-yards:chunk:${runId}`,
+  /** Whether the source's chunks still run when the ledger cannot be used. Most
+   * URG yards need no browser; every U Pull R Parts search needs one. */
+  runsWithoutKernel: (source: IngestionSource) => source === "urgiis",
+
+  /** Whether a failed chunk that reports its browsers settles its row. URG's row
+   * stays, in place of those browsers: a failed reply still loses which yards
+   * stopped, which is what its three-a-day limit counts. */
+  settlesOnFailure: (source: IngestionSource) => source !== "urgiis",
+
+  begin: (source: TrackedSource, runId: string, startedAt: number): KernelUsageEvent => ({
+    id: `${TRACKED[source].idPrefix}${runId}`,
     source,
-    mode: "headful",
+    mode: TRACKED[source].mode,
     startedAt,
     endedAt: startedAt + LONGEST_CHUNK_MS,
   }),

@@ -184,7 +184,7 @@ proxy, falls back to Hyperbrowser and has no Kernel cap.
 
 | Source         | Mode     | Daily cap | Monthly cap | Normal day                         |
 | -------------- | -------- | --------: | ----------: | ---------------------------------- |
-| U Pull R Parts | headful  |     $0.25 |       $1.80 | about $0.02 to $0.03               |
+| U Pull R Parts | headful  |     $0.25 |       $1.80 | about $0.02 to $0.05               |
 | 603            | headless |     $0.15 |       $0.60 | about $0.01 warm, about $0.05 cold |
 | City Motors    | headless |     $0.15 |       $1.50 | about $0.01 warm, about $0.04 cold |
 | Allied         | headless |     $0.15 |       $2.30 | about $0.05 to $0.07               |

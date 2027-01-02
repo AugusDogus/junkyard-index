@@ -5785,6 +5785,7 @@ test("a URG chunk is reserved in the Kernel ledger first, and a lost reply leave
           readonly load?: Effect.Effect<KernelUsageLedgerReadResult>;
           readonly reserve?: Effect.Effect<void, string>;
         } = {},
+        kernelUsageEvents?: readonly KernelUsageEvent[],
       ) =>
         Effect.gen(function* () {
           const events: string[] = [];
@@ -5835,7 +5836,13 @@ test("a URG chunk is reserved in the Kernel ledger first, and a lost reply leave
                       observedVins: [],
                       errors: [],
                     } satisfies ChunkResponse)
-                  : Effect.fail(new ChunkRunnerError({ ...reply, transient: true }));
+                  : Effect.fail(
+                      new ChunkRunnerError({
+                        ...reply,
+                        transient: true,
+                        ...(kernelUsageEvents ? { kernelUsageEvents } : undefined),
+                      }),
+                    );
               },
             },
           });
@@ -5848,6 +5855,7 @@ test("a URG chunk is reserved in the Kernel ledger first, and a lost reply leave
             outcome,
             events,
             contexts,
+            rows: ledger.size,
             billedMs: row ? (row.endedAt ?? 0) - row.startedAt : null,
           };
         });
@@ -5861,6 +5869,14 @@ test("a URG chunk is reserved in the Kernel ledger first, and a lost reply leave
       const lost = yield* run("lost", { status: 503, message: "request failed" });
       expect(lost.events).toEqual(["reserve", "chunk", "merge"]);
       expect(lost.billedMs).toBeGreaterThan(0);
+
+      // A failed URG chunk still counts toward the three that stop its yards, once.
+      const failed = yield* run("failed", { status: 500, message: "request failed" }, {}, [
+        { id: "browser", source: "urgiis", mode: "headful", startedAt: 1, endedAt: 2 },
+      ]);
+
+      expect(failed.billedMs).toBeGreaterThan(0);
+      expect(failed.rows).toBe(1);
 
       const neverRan = yield* run("never-ran", {
         status: 503,
@@ -5889,6 +5905,117 @@ test("a URG chunk is reserved in the Kernel ledger first, and a lost reply leave
   );
 }, 30_000);
 
+test("a failed U Pull R Parts chunk keeps its Kernel spend: its own browsers from an HTTP 500, or its reserved row when the reply is lost", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* setupSchema;
+      const today = new Date().toISOString().slice(0, 10);
+
+      yield* seedSourceCensusBaseline({
+        source: "upullrparts",
+        runId: "previous-upullrparts",
+        publishedAt: Date.now() - 86_400_000,
+        accepted: 3_000,
+        sha256: "a".repeat(64),
+        yards: [{ code: "UPRRP-1", accepted: 3_000 }],
+      });
+
+      const run = (
+        runId: string,
+        reply: Effect.Effect<{ readonly status: number; readonly text: string }>,
+        reserve: Effect.Effect<void, string> = Effect.void,
+      ) =>
+        Effect.gen(function* () {
+          const ledger = new Map<string, KernelUsageEvent>();
+          const reservedMs: number[] = [];
+          let chunks = 0;
+          const save = (row: KernelUsageEvent) => ledger.set(row.id, { ...row });
+
+          const outcome = yield* runSourceDailyIngestion({
+            source: "upullrparts",
+            day: today,
+            runId,
+            maxChunks: 1,
+            kernelUsageStore: {
+              load: () => Effect.succeed({ status: "missing" as const }),
+              reserve: (_source, _month, row) =>
+                reserve.pipe(Effect.andThen(Effect.sync(() => void save(row)))),
+              merge: (_source, _month, rows) => Effect.sync(() => rows.forEach(save)),
+            },
+            runner: containerChunkRunner(() =>
+              Effect.suspend(() => {
+                chunks += 1;
+                const row = ledger.get(`kernel-chunk:upullrparts:${runId}`);
+
+                if (row?.endedAt) reservedMs.push(row.endedAt - row.startedAt);
+
+                return reply;
+              }),
+            ),
+          });
+
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`DELETE FROM inventory.ingestion_source_day WHERE source = 'upullrparts'`;
+
+          const billed = [...ledger.values()].filter(
+            (row) => row.endedAt === null || row.endedAt > row.startedAt,
+          );
+
+          return { outcome, chunks, reservedMs, billed };
+        });
+
+      const startedAt = Date.now();
+
+      const browser: KernelUsageEvent = {
+        id: "browser-1",
+        source: "upullrparts",
+        mode: "headful",
+        startedAt,
+        endedAt: startedAt + 90_000,
+      };
+
+      const failed = yield* run(
+        "failed",
+        Effect.succeed({
+          status: 500,
+          text: JSON.stringify({ error: "getVehicles failed", kernelUsageEvents: [browser] }),
+        }),
+      );
+
+      // Reserved for the whole chunk, then replaced by what it really opened.
+      expect(failed.reservedMs).toEqual([240_000]);
+      expect(failed.billed).toEqual([browser]);
+      expect(failed.outcome).toMatchObject({
+        error: 'Container returned HTTP 500: {"error":"getVehicles failed"}',
+      });
+
+      const lost = yield* run(
+        "lost",
+        Effect.sleep("20 millis").pipe(
+          Effect.as({ status: 503, text: "Ingestion container Durable Object failed: Timeout" }),
+        ),
+      );
+
+      expect(lost.billed).toMatchObject([
+        { id: "kernel-chunk:upullrparts:lost", source: "upullrparts", mode: "headful" },
+      ]);
+
+      // Every search needs a browser, so nothing runs without a working ledger.
+      const unsaved = yield* run(
+        "unsaved",
+        Effect.die("no chunk may run unmetered"),
+        Effect.fail("R2 PUT 429"),
+      );
+
+      expect(unsaved.chunks).toBe(0);
+      expect(unsaved.outcome).toMatchObject({
+        status: "held",
+        error: expect.stringContaining("storage unavailable"),
+      });
+    }).pipe(Effect.provide(PgliteClient.layer({}))),
+  );
+}, 30_000);
+
 test("the crawler recognises the Worker's row for a lost chunk", () => {
   const { id } = KernelPendingChunk.begin("urgiis", "run", 1);
 
@@ -5897,7 +6024,10 @@ test("the crawler recognises the Worker's row for a lost chunk", () => {
     "utf8",
   );
 
-  expect(crawler).toContain(`"${id.slice(0, -"run".length)}"`);
+  const urgPrefix = id.slice(0, -"run".length);
+  expect(crawler).toContain(`"${urgPrefix}"`);
+  // Only URG's lost chunks may stop its yards.
+  expect(KernelPendingChunk.begin("upullrparts", "run", 1).id).not.toStartWith(urgPrefix);
 });
 
 test("pullapart, hollanderstores, and weberbrothers retry transient context load failures and hold without cold-refetching on persistent failure", async () => {

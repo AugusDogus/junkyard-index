@@ -39,6 +39,7 @@ import { URGIIS_TENANTS } from "../../src/server/ingestion/urgiis-configuration"
 import { UrgiisRunCursor } from "../../src/server/ingestion/urgiis-run-cursor";
 import {
   createAutonomousRunner,
+  MeteredChunkFailure,
   parseAutonomousRunStartPayload,
 } from "./autonomous-runner";
 import { executeEngineFetch, parseEngineFetchRequest } from "./engine-fetch";
@@ -919,7 +920,11 @@ export async function handleChunkRequest(
   } catch (cause) {
     const deferral = ProviderChunkClock.deferralOf(cause);
     const shopifyRetry = deferral ? null : shopifyRetryAfterMs(cause);
-    if (!deferral && shopifyRetry === null) throw cause;
+    if (!deferral && shopifyRetry === null) {
+      throw METERED_KERNEL_SOURCES.has(source)
+        ? new MeteredChunkFailure(cause, kernelUsageStore.recordedEntries())
+        : cause;
+    }
     const isAllowanceDeferral =
       deferral !== null && ProviderChunkClock.isWorkAllowanceDeferral(deferral);
     const cooldown = deferral ? ProviderChunkClock.cooldownOf(deferral) : null;
@@ -1925,6 +1930,9 @@ export function createIngestionContainerHandler(options?: {
           return Response.json(
             {
               error: cause instanceof Error ? cause.message : String(cause),
+              ...(cause instanceof MeteredChunkFailure
+                ? { kernelUsageEvents: cause.kernelUsageEvents }
+                : {}),
             },
             { status: 500 },
           );

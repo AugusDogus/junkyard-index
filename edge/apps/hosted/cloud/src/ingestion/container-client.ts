@@ -1,12 +1,21 @@
-import { Effect, Redacted, Schema } from "effect";
+import { Effect, Option, Redacted, Schema } from "effect";
 import { CensusVehicle, CensusYard } from "../publication/contracts.ts";
-import { ChunkRequest, ChunkResponse } from "./contracts.ts";
+import { ChunkRequest, ChunkResponse, KernelUsageEvent } from "./contracts.ts";
 
 export class ChunkRunnerError extends Schema.TaggedError<ChunkRunnerError>()("ChunkRunnerError", {
   message: Schema.String,
   transient: Schema.Boolean,
   status: Schema.optionalKey(Schema.Number),
+  /** Every Kernel browser a metered source's failed chunk opened. Unset when
+   * the chunk's reply never said. */
+  kernelUsageEvents: Schema.optionalKey(Schema.Array(KernelUsageEvent)),
 }) {}
+
+const decodeMeteredFailure = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({ error: Schema.String, kernelUsageEvents: Schema.Array(KernelUsageEvent) }),
+  ),
+);
 
 export interface ChunkRunner {
   readonly runChunk: (request: ChunkRequest) => Effect.Effect<ChunkResponse, ChunkRunnerError>;
@@ -119,10 +128,13 @@ function annotateChunkErrors(
 export function decodeChunkResponse(
   result: ChunkRunnerSendResult,
 ): Effect.Effect<ChunkResponse, ChunkRunnerError> {
-  const { status, text } = result;
+  const { status } = result;
   const label = result.runnerLabel ?? "Container";
 
   if (status < 200 || status >= 300) {
+    const metered = Option.getOrUndefined(decodeMeteredFailure(result.text));
+    // The message stays the plain error body, which `schedule.ts` classifies.
+    const text = metered ? JSON.stringify({ error: metered.error }) : result.text;
     const context = formatRunnerContext(result, text);
     const prefix = context ? `${label} (${context})` : label;
 
@@ -131,6 +143,7 @@ export function decodeChunkResponse(
         message: `${prefix} returned HTTP ${status}: ${text.slice(0, 750)}`,
         transient: status >= 500 || status === 429,
         status,
+        ...(metered ? { kernelUsageEvents: metered.kernelUsageEvents } : undefined),
       }),
     );
   }
@@ -138,7 +151,7 @@ export function decodeChunkResponse(
   let parsed: unknown;
 
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(result.text);
   } catch (cause) {
     return Effect.fail(
       new ChunkRunnerError({

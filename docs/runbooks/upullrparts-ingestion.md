@@ -17,8 +17,10 @@ When `INGESTION_PROXY_URL` is set, every request (directory, searches and
 photos) goes through it. One sticky address serves a whole chunk, so the
 chunk's canaries vouch for the address its searches used. A search is sent
 once per token: unlike token-free requests, it is never resent on a broken
-tunnel, since the token may already be spent and would return `[]`. It goes
-again with a new token instead. The
+tunnel or a redirect, since the token may already be spent and would return
+`[]`. It goes again with a new token instead. A secret that is set but blank
+fails every chunk before any request, so the site is never read directly by
+mistake. The
 [public inventory form](https://upullrparts.com/inventory/) and its
 `wp-content/plugins/V5.0/vehicle-search.js` script define these requests.
 
@@ -83,7 +85,6 @@ stealth proxy; most other Kernel sources run headless with direct egress
   1, 2027 the same code got no token in 45 s as Linux, and as macOS got five in
   a row from one tab, each about 2.1 s after the last; all five returned 100
   rows through the residential proxy. Keep the browser's own user agent.
-
 - Headful, because in a headless stealth browser the widget crashes
   (Cloudflare error `300031`) in most tabs and issues no token.
 - Stealth proxy, because 32 tokens took 48 to 72 browser-seconds through it
@@ -95,7 +96,8 @@ stealth proxy; most other Kernel sources run headless with direct egress
 
 The browser takes the source's place in the `kernel` lease group and opens on
 the chunk's first search. It mints the chunk's tokens ahead of use, then is
-deleted, usually within about 75 s; searches spend them from the crawler
+deleted, after 75 to 171 s in the January 1, 2027 rehearsal, whose chunks minted
+up to twice as many tokens as today's; searches spend them from the crawler
 container as they come. Tokens older than 270 s are dropped. A search that
 fails in transit is sent once more with another token; a token is never
 resent. A create that Kernel refuses for its plan, capacity or credit defers
@@ -204,19 +206,22 @@ cards also provide **Copy VIN**.
   `storesSeen` accumulates stores with usable vehicles; the final chunk fails
   if a known yard never reported one.
 - A chunk covers one location, since the canaries are per location. It sends
-  at most **32** searches, both canaries included, starts them no more often
+  at most **16** searches, both canaries included, starts them no more often
   than every **7.5 s** (8 a minute, under the block at about 13), and mints
   tokens for its plan, not a fixed count: one per planned window, 4 for both
   canaries with a retry each, 3 for one empty window's canary (retried) and
-  re-search, at most 32, plus 2 for transit retries. Tokens it does not need
+  re-search, at most 16, plus 2 for transit retries. Tokens it does not need
   for those go to day and make searches and to splitting full windows. A
   split chunk mints for its remaining makes and both canaries.
-- It stops starting windows 200 s after its opening canary, once less than
-  90 s of its work limit would be left (as after a slow session open), or
-  when a window and the closing canary would pass its search budget. An empty
+- It stops starting windows 100 s after its opening canary, once less than
+  75 s of its work limit would be left (as after a slow session open), once its
+  rows need 240 photo lookups (as after a stale snapshot), or when a window and
+  the closing canary would pass its search budget. An empty
   window whose canary and re-search no longer fit is left unaccepted: the
   chunk pauses at it and the next chunk searches it again. Its work limit is
-  five minutes; waiting for the session lease does not count.
+  three minutes, since the Worker gives up on a container chunk at four
+  (`CONTAINER_CHUNK_TIMEOUT_MS`) and would lose its checkpoint; waiting for the
+  session lease does not count.
 - Windows are disjoint, so no vehicle is emitted by two chunks. Vehicles,
   photos and yards are emitted only after the closing canary and photos
   succeed. Callback batches hold at most 250 vehicles.
@@ -232,7 +237,9 @@ cards also provide **Copy VIN**.
 A full count-only crawl from a workstation through the production chunk path,
 with macOS Kernel browsers, every site request through the residential proxy,
 and windows planned from the published snapshot of December 22, 2026. Nothing
-was published.
+was published. It ran under the earlier limits of 32 searches and five minutes a
+chunk; chunk 2 ran past the Worker's four-minute timeout, which is why both were
+lowered.
 
 | Chunk | Location  | Searches | Tokens | Vehicles | Seconds | Browser-seconds |
 | ----- | --------- | -------: | -----: | -------: | ------: | --------------: |
@@ -317,11 +324,11 @@ time.
 
 Not measured: the production path. Every search above, and in the November
 24 soak, was sent from a Vercel Sandbox IP or a Kernel browser by a harness.
-Searches sent from a Vercel Function's egress IP, the session lease
-taken under the 07:00 contention, and whether a function's IP
-changes between block retries have not been run. Tokens are known to work
-from local, Sandbox, Hyperbrowser and Kernel IPs. If Function IPs share the
-wider AWS limit above, expect block pauses; each costs one short browser.
+Production chunks run in the Cloudflare ingestion container and send every
+search through the residential proxy, at a new sticky address each chunk. Tokens
+are known to work from local, Sandbox, Hyperbrowser, Kernel and residential proxy
+IPs. If a proxy address is already blocked, expect a block pause; each costs one
+short browser.
 
 ## Schedule
 
@@ -329,9 +336,10 @@ U Pull R Parts is checked and published **every day**, like every active
 source, with the usual three scheduled attempts a day. It goes stale after
 the shared 36 hours (`SOURCE_STALE_AFTER_HOURS`), and its yards follow the
 same three-day inventory date as every other source. Cost is cut by crawling
-smarter, not less often: a day's crawl is about 60 searches in 3 search chunks
-and the directory chunk, which opens no browser, about $0.02 to $0.05 of Kernel
-time (72 searches and $0.044 after an 11-day-old snapshot, measured above).
+smarter, not less often: a day's crawl is about 60 searches in about 6 search
+chunks and the directory chunk, which opens no browser, about $0.02 to $0.05 of
+Kernel time (72 searches and $0.044 after an 11-day-old snapshot, measured above
+in 3 larger search chunks).
 
 ### Kernel spend
 
@@ -343,7 +351,11 @@ up Kernel refuses every browser with HTTP 403, so all of them stop.
 
 - Every U Pull R Parts browser is recorded in `kernel_browser_usage` (from
   before its create to its delete; one never closed counts its longest
-  possible life, 420 s), at $0.0001333 a headful second.
+  possible life, 420 s), at $0.0001333 a headful second. A failed chunk reports
+  its browsers with its HTTP 500. A reply that never arrives, as at the Worker's
+  timeout, leaves the row the Worker saved before the chunk
+  (`kernel-chunk:upullrparts:<run>`), which bills the whole time it waited, at
+  most 240 s. If that row cannot be saved, the chunk does not run.
 - Two caps in `kernel-usage.ts`, checked when a crawl chunk starts (before it
   reads the snapshot) and again before every create; reaching either defers
   the chunk without opening a browser, with a message naming the cap, the
@@ -361,11 +373,15 @@ up Kernel refuses every browser with HTTP 403, so all of them stop.
 
   | Case                                              | Cost                                  |
   | ------------------------------------------------- | ------------------------------------- |
-  | One browser, at most (360 s chunk + 60 s timeout) | $0.056                                |
-  | A healthy day (3 search chunks, about 73 tokens)  | about $0.02 to $0.05                  |
-  | A healthy month (31 days)                         | about $1.15, $0.50 to $1.45           |
-  | Any day, with the daily cap                       | $0.25 plus at most one browser: $0.31 |
-  | A month that fails every day, with both caps      | $1.80 plus at most one browser: $1.86 |
+  | One browser, at most (180 s chunk + 60 s timeout) | $0.032                                |
+  | A healthy day (measured in 3 larger chunks)       | about $0.02 to $0.05                  |
+  | A healthy month (31 days)                         | about $1.15, $0.50 to $1.61           |
+  | Any day, with the daily cap                       | $0.25 plus at most one browser: $0.28 |
+  | A month that fails every day, with both caps      | $1.80 plus at most one browser: $1.83 |
+
+  Smaller chunks open about twice as many browsers and mint more spare tokens,
+  up to 7 a chunk, so a day may cost more than the one measured. Compare the
+  first week's spend with the table: a month near $0.06 a day reaches the cap.
 
 - To check spend: `select sum((coalesce(ended_at, started_at + 420000) - started_at) / 1000.0) * 0.0001333 from kernel_browser_usage where source = 'upullrparts' and started_at >= <start of the day or month, ms>`.
   The caps count only production's browsers; a local soak records its own in

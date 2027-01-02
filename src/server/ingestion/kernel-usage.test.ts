@@ -14,6 +14,10 @@ import {
   KernelUsage,
   type MeteredKernelSource,
 } from "./kernel-usage";
+import {
+  KernelPendingChunk,
+  type KernelUsageEntry,
+} from "./kernel-usage-store";
 import { ProviderCapacityDeferred } from "./provider-chunk-clock";
 
 let client: Client;
@@ -257,6 +261,37 @@ describe("KernelUsage.metered", () => {
     now = at("2026-11-25T07:00:00Z");
     await metered.create();
     expect(calls).toEqual(["create"]);
+  });
+
+  test("counts the Worker's rows for lost U Pull R Parts chunks toward both caps, and never as URG's lost chunks", async () => {
+    // `KernelPendingChunk.begin` in edge's `kernel-pending-chunk.ts`.
+    const lostChunk = (n: number, startedAt: string): KernelUsageEntry => ({
+      id: `kernel-chunk:upullrparts:run-${n}`,
+      source: "upullrparts",
+      mode: "headful",
+      startedAt: Date.parse(startedAt),
+      endedAt: Date.parse(startedAt) + 240_000,
+    });
+    const capAfter = (rows: readonly KernelUsageEntry[]) =>
+      KernelUsage.capReached(
+        KernelUsage.inMemory(rows),
+        "upullrparts",
+        at("2026-11-24T23:00:00Z"),
+      );
+    // Each is $0.032, so the eighth in a day passes $0.25.
+    const today = Array.from({ length: 8 }, (_, n) =>
+      lostChunk(n, `2026-11-24T0${n}:00:00Z`),
+    );
+    expect(await capAfter(today.slice(1))).toBeNull();
+    expect(await capAfter(today)).toMatchObject({ cap: "daily" });
+    const month = Array.from({ length: 57 }, (_, n) =>
+      lostChunk(
+        n,
+        `2026-11-${String((n % 20) + 1).padStart(2, "0")}T12:00:00Z`,
+      ),
+    );
+    expect(await capAfter(month)).toMatchObject({ cap: "monthly" });
+    expect(today.some(KernelPendingChunk.isLost)).toBe(false);
   });
 
   test("defers the chunk, not fails it, when the budget is spent", async () => {
