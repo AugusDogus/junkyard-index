@@ -1,3 +1,8 @@
+import {
+  tinyfishBackup,
+  type OpenBackupYardBrowser,
+} from "./backup-yard-browser";
+import { Config } from "./context";
 import { ingestionValidation } from "./ingestion-validation";
 import { Effect, RateLimiter } from "effect";
 import { DdautoProviderError, fetchDdautoCatalog } from "./ddauto-client";
@@ -23,6 +28,7 @@ export type DdautoStreamResult = ConnectorChunkResult<"ddauto", DdautoCursor>;
 export function streamDdautoInventoryWithRequestGate<E, R>(
   options: DdautoOptions<E, R>,
   gate: ProviderRequestGate,
+  openBrowser: OpenBackupYardBrowser | null,
 ) {
   return Effect.gen(function* () {
     const parsed = DdautoCursorSchema.safeParse(
@@ -57,7 +63,7 @@ export function streamDdautoInventoryWithRequestGate<E, R>(
       },
     };
     if (parsed.data.phase === "complete") return empty;
-    const catalog = yield* fetchDdautoCatalog(gate);
+    const catalog = yield* fetchDdautoCatalog(gate, openBrowser);
     const snapshot = yield* ingestionValidation({
       try: () => {
         const vehicles: DdautoCanonicalVehicle[] = [];
@@ -136,10 +142,17 @@ export function streamDdautoInventoryWithRequestGate<E, R>(
 
 export function streamDdautoInventory<E, R>(options: DdautoOptions<E, R>) {
   return Effect.scoped(
-    RateLimiter.make({ limit: 1, interval: "1600 millis" }).pipe(
-      Effect.flatMap((gate) =>
-        streamDdautoInventoryWithRequestGate(options, gate),
-      ),
-    ),
+    Effect.gen(function* () {
+      const { tinyfishApiKey } = yield* Config;
+      const gate = yield* RateLimiter.make({
+        limit: 1,
+        interval: "1600 millis",
+      });
+      return yield* streamDdautoInventoryWithRequestGate(
+        options,
+        gate,
+        tinyfishApiKey ? tinyfishBackup(tinyfishApiKey) : null,
+      );
+    }),
   );
 }
