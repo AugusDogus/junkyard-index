@@ -1,11 +1,11 @@
 import { Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
-import { fetchSiteAsset, SiteAssetUnavailable } from "./site-asset.ts";
+import { fetchSiteAssetText, SiteAssetUnavailable, type SiteAssetsBinding } from "./site-asset.ts";
 import { YardHead, yardDocument } from "./yard-page-route.ts";
 
 export const serveYardRedirect = Effect.fnUntraced(function* (
   lookup: Response,
-  assets: Parameters<typeof fetchSiteAsset>[0],
+  assets: SiteAssetsBinding,
   url: URL,
   method: string,
 ) {
@@ -27,19 +27,11 @@ export const serveYardRedirect = Effect.fnUntraced(function* (
 
   if (metadata && metadata.canonical !== location) return yield* new SiteAssetUnavailable();
 
-  const asset = yield* fetchSiteAsset(
+  const shell = yield* fetchSiteAssetText(
     assets,
     url,
     metadata ? "/build-data/yard-shell/index.html" : "/home/index.html",
-    "GET",
   );
-
-  if (asset.status !== 200) return yield* new SiteAssetUnavailable();
-
-  const shell = yield* Effect.tryPromise({
-    try: () => asset.text(),
-    catch: () => new SiteAssetUnavailable(),
-  });
 
   const html = metadata ? yardDocument(shell, { ...metadata, html: "" }) : shell;
   const end = html?.indexOf("</head>") ?? -1;

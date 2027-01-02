@@ -1,6 +1,11 @@
 import { type Art, filesFor, pageArt } from "@junkyard-index/marketing/stand-in/page-art";
 import { Effect, Schema } from "effect";
-import { fetchSiteAsset, SiteAssetUnavailable } from "./site-asset.ts";
+import {
+  cancelSiteAssetBody,
+  fetchSiteAsset,
+  SiteAssetUnavailable,
+  type SiteAssetsBinding,
+} from "./site-asset.ts";
 import { type SerializedResponse, serializedResponseText } from "./rpc-http.ts";
 
 const DrawingFile = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
@@ -10,7 +15,7 @@ const held = new Map<string, Art>();
 
 /** The art for a list of needed drawings, from the site's drawing files. */
 export const readPageArt = Effect.fnUntraced(function* (
-  assets: { fetch(request: Request): Promise<Response> },
+  assets: SiteAssetsBinding,
   origin: URL,
   needed: string,
   cache: Map<string, Art> = held,
@@ -26,9 +31,17 @@ export const readPageArt = Effect.fnUntraced(function* (
       const response = yield* fetchSiteAsset(assets, origin, path, "GET");
 
       // A make this version has no drawings for. Its cars show their body type.
-      if (response.status === 404) return [file, {}] as const;
+      if (response.status === 404) {
+        yield* cancelSiteAssetBody(response);
 
-      if (response.status !== 200) return yield* new SiteAssetUnavailable();
+        return [file, {}] as const;
+      }
+
+      if (response.status !== 200) {
+        yield* cancelSiteAssetBody(response);
+
+        return yield* new SiteAssetUnavailable();
+      }
 
       const text = yield* Effect.tryPromise({
         try: () => response.text(),
@@ -52,7 +65,7 @@ export const drawingsHeader = "x-junkyard-drawings";
 /** A search response with the art its cards need. Without the files, cards load their own. */
 export const withSearchArt = Effect.fnUntraced(function* (
   response: SerializedResponse,
-  assets: { fetch(request: Request): Promise<Response> },
+  assets: SiteAssetsBinding,
   origin: URL,
   cache?: Map<string, Art>,
 ) {

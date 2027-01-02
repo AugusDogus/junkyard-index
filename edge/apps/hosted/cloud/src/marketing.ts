@@ -76,7 +76,7 @@ import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effe
 import { getSessionCookie } from "better-auth/cookies";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { YardDetailRoute } from "@junkyard-index/inventory/yard-detail-route";
-import { fetchSiteAsset } from "./infrastructure/site-asset.ts";
+import { fetchSiteAsset, type SiteAssetsBinding } from "./infrastructure/site-asset.ts";
 import {
   readBrowseLinks,
   serveCarSitemap,
@@ -85,7 +85,7 @@ import {
 import { edgeReader } from "./yard-snapshots/edge-reader.ts";
 import { snapshotReader } from "./yard-snapshots/reader.ts";
 import { serveYardRedirect } from "./infrastructure/yard-redirect.ts";
-import { YardDocument, yardDocument } from "./infrastructure/yard-page-route.ts";
+import { serveYardDocument, YardDocument } from "./infrastructure/yard-page-route.ts";
 import {
   readCachedYardDocument,
   readLastGoodYardDocument,
@@ -115,8 +115,7 @@ import { Api, type InventoryReader } from "./infrastructure/api-worker.ts";
 import { Marketing } from "./infrastructure/marketing-worker.ts";
 import { legacyInventorySlug } from "./infrastructure/legacy-inventory-route.ts";
 import { sitemapKind } from "./infrastructure/sitemap-route.ts";
-import { readPageArt, withSearchArt } from "./infrastructure/drawing-art.ts";
-import { artMarkup } from "@junkyard-index/marketing/stand-in/page-art";
+import { withSearchArt } from "./infrastructure/drawing-art.ts";
 import { marketingBuild, marketingCompatibility } from "./infrastructure/worker-build.ts";
 import { hasOracleAccess, oracleKey, oracleKeyName } from "./infrastructure/oracle-access.ts";
 import { statusPath } from "./status/path.ts";
@@ -136,7 +135,7 @@ import {
 } from "./telemetry/ai-telemetry.ts";
 
 const FetchBinding = Schema.declare(
-  (value): value is { readonly fetch: (request: Request) => Promise<Response> } =>
+  (value): value is SiteAssetsBinding =>
     Predicate.hasProperty(value, "fetch") && Predicate.isFunction(value.fetch),
 );
 
@@ -946,9 +945,7 @@ const serve = Effect.fnUntraced(function* (
   if (path === "/unsubscribe" || path === "/api/unsubscribe" || path === "/api/unsubscribe-all") {
     const assets = yield* decodeBinding(env.ASSETS);
 
-    return yield* unsubscribeResponse(account, (kind) =>
-      assets.fetch(new Request(new URL("/build-data/unsubscribe/" + kind + "/index.html", url))),
-    );
+    return yield* unsubscribeResponse(account, assets);
   }
 
   const viewerRequest = path === "/api/dashboard/viewer";
@@ -1626,28 +1623,9 @@ const serve = Effect.fnUntraced(function* (
     }
 
     if (model !== null) {
-      const shell = yield* Effect.tryPromise({
-        try: async () => {
-          const response = await assets.fetch(
-            new Request(new URL("/build-data/yard-shell/index.html", url)),
-          );
-
-          if (!response.ok) throw new Error("Missing Astro yard shell.");
-
-          return response.text();
-        },
-        catch: () => new AssetUnavailable(),
-      });
-
-      const art = yield* readPageArt(assets, url, model.drawings ?? "").pipe(
-        Effect.catch(() => Effect.fail(new AssetUnavailable())),
+      return yield* serveYardDocument(assets, url, model, request.method).pipe(
+        Effect.mapError(() => new AssetUnavailable()),
       );
-
-      const page = yardDocument(shell, model, artMarkup(art));
-
-      if (page === null) return HttpServerResponse.empty({ status: 503 });
-
-      return HttpServerResponse.html(request.method === "HEAD" ? "" : page);
     }
   }
 

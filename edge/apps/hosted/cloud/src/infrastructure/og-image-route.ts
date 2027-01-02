@@ -21,7 +21,7 @@ import type { ViewerService } from "./account-worker.ts";
 import { defaultEdgeCache, type EdgeCache } from "./document-cache.ts";
 import type { readPageArt } from "./drawing-art.ts";
 import type { OgImageRenderer } from "./og-image-worker.ts";
-import { fetchSiteAsset } from "./site-asset.ts";
+import { cancelSiteAssetBody, fetchSiteAsset } from "./site-asset.ts";
 import { sharedSitePages } from "./site-page-route.ts";
 
 type Assets = Parameters<typeof readPageArt>[0];
@@ -98,11 +98,17 @@ function pngResponse(
 
 const fallbackSocialCard = (assets: Assets, origin: URL, method: string) =>
   fetchSiteAsset(assets, origin, socialCardAssetPath, method).pipe(
-    Effect.map((response) => {
-      if (response.status !== 200) return HttpServerResponse.empty({ status: 503 });
+    Effect.flatMap((response) => {
+      if (response.status !== 200) {
+        return cancelSiteAssetBody(response).pipe(
+          Effect.as(HttpServerResponse.empty({ status: 503 })),
+        );
+      }
 
-      return HttpServerResponse.fromWeb(response).pipe(
-        HttpServerResponse.setHeader("cache-control", "private, no-store"),
+      return Effect.succeed(
+        HttpServerResponse.fromWeb(response).pipe(
+          HttpServerResponse.setHeader("cache-control", "private, no-store"),
+        ),
       );
     }),
     Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 503 }))),
