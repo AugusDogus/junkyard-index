@@ -95,6 +95,7 @@ export const AVIATION_SOURCE = createUrgMakeModelSource({
     continuation: { origin: ORIGIN, exemptGalleryCarousel: true },
   },
   records: {
+    maxEmptyModelBadge: 1,
     imagePrefix: "https://da8h1v3w8q6n5.cloudfront.net/az30/images/",
     imageMode: "prefix-stock-numbered",
     imageExtensions: "jpg-jpeg-png-webp",

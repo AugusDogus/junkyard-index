@@ -131,6 +131,7 @@ export const ALLIED_SOURCE = createUrgMakeModelSource({
     },
   },
   records: {
+    maxEmptyModelBadge: 1,
     imagePrefix: "https://da8h1v3w8q6n5.cloudfront.net/kk25/images/",
     imageMode: "prefix-any-image",
     imageExtensions: "jpg-jpeg-png-webp",

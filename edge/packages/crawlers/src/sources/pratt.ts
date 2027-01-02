@@ -96,6 +96,9 @@ export const PRATT_SOURCE = createUrgMakeModelSource({
     dateLabels: ["enter date"],
     extractInquiries: true,
     emptyMarker: "h3-no-results",
+    emptyHeadingTag: "title",
+    emptyHeadingSuffix: " - Pratt's Auto Salvage",
+    allowAmpersandEmptyHeadingVariant: true,
     arrivalsTitle: "Latest Arrivals | Pratt's Auto Salvage",
     continuation: {
       origin: ORIGIN,
@@ -103,6 +106,7 @@ export const PRATT_SOURCE = createUrgMakeModelSource({
     },
   },
   records: {
+    maxEmptyModelBadge: 1,
     imagePrefix: "https://da8h1v3w8q6n5.cloudfront.net/ar18/images/",
     imageMode: "prefix-any-image",
     imageExtensions: "jpg-jpeg-png-webp",

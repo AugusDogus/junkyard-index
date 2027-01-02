@@ -50,7 +50,8 @@ export const IisModelRoute = {
     return { ...control, path: IisModelRoute.of(control.path).donorPath };
   },
   /**
-   * A badged explicit empty means the census silently lost advertised donors.
+   * One advertised donor can sell between its menu and model page. A larger
+   * badged explicit empty means the census silently lost advertised donors.
    * It fails unless the route is in `unreachable`, the exact model paths that
    * live probes proved list no donors on this host under any spelling, and
    * all such routes together hold at most 1% of the advertised model badges.
@@ -78,7 +79,7 @@ export const IisModelRoute = {
         continue;
       const model = page.context.model;
       if (unreachable.has(model.path)) tolerated.push(model);
-      else
+      else if (model.count > 1)
         reasons.push(
           `model ${model.path} advertises ${donors(model.count)} but ${IisModelRoute.of(model.path).requestPath} returned ${EMPTY}`,
         );
