@@ -1,5 +1,5 @@
 import * as Cloudflare from "alchemy/Cloudflare";
-import { Cause, Config, Effect } from "effect";
+import { Config, Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
 import type { SqlClient } from "effect/sql";
 import { telemetryBindings } from "../alchemy.telemetry.ts";
@@ -8,14 +8,9 @@ import { requestDatabase } from "./infrastructure/database.ts";
 import { workerArtifact } from "./infrastructure/worker-artifact.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
 import { readDirectoryDifferences, readSearchDifferences } from "./publication/directory-check.ts";
-import {
-  DirectoryCountsDiffer,
-  reportFailure,
-  SearchCountsDiffer,
-  YardsStuck,
-} from "./telemetry/sentry.ts";
+import { DirectoryCountsDiffer, reportFailure, SearchCountsDiffer } from "./telemetry/sentry.ts";
 import { snapshotStore } from "./yard-snapshots/r2-store.ts";
-import { syncYardSnapshots } from "./yard-snapshots/sync.ts";
+import { runSnapshotSync } from "./yard-snapshots/sync.ts";
 
 /** The day's crawl starts at 04:00 UTC, and nearly every source has saved by 14:00. */
 const directoryCheckCron = "30 14 * * *";
@@ -50,21 +45,7 @@ export default Snapshots.make(
     );
 
     yield* Cloudflare.Workers.cron("* * * * *", () =>
-      syncYardSnapshots(store).pipe(
-        Effect.provide(database),
-        Effect.tap((result) =>
-          result.status === "published" && result.stuck.length > 0
-            ? reportFailure("snapshots.sync")(
-                Cause.fail(new YardsStuck({ paths: result.stuck.slice(0, 20) })),
-              )
-            : Effect.void,
-        ),
-        Effect.tap((result) =>
-          result.status === "current" ? Effect.void : Effect.logInfo("Yard snapshot sync", result),
-        ),
-        Effect.tapCause(reportFailure("snapshots.sync")),
-        Effect.tapCause((cause) => Effect.logError("Yard snapshot sync failed", cause)),
-      ),
+      runSnapshotSync(store).pipe(Effect.provide(database)),
     );
 
     // Each check reports for itself, so one that fails does not stop the other.

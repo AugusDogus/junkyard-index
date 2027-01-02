@@ -1,21 +1,20 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { readSiteIndex } from "../site-snapshots/reader.ts";
-import { YardSnapshotFormat } from "../yard-snapshots/format.ts";
+import {
+  isSnapshotStuckLate,
+  SNAPSHOT_LATE_AFTER_MINUTES,
+  snapshotMinutesSince,
+  YardSnapshotFormat,
+} from "../yard-snapshots/format.ts";
 import { createYardSnapshots, readDecoded, type SnapshotReader } from "../yard-snapshots/reader.ts";
 import { outageAfter } from "./outage.ts";
 
 const minute = 60_000;
-
-/**
- * The sync runs every minute. One run is cut off after 15 minutes, and a release that changes the
- * snapshot format takes about as long, so an hour means several runs in a row have failed.
- */
-const lateAfterMinutes = 60;
+const lateAfterMinutes = SNAPSHOT_LATE_AFTER_MINUTES;
 
 const Waiting = Schema.Tuple([Schema.Struct({ since: Schema.NullOr(Schema.Finite) })]);
 const { readIndex } = createYardSnapshots();
-const minutesSince = (at: number, now: number) => Math.max(0, Math.floor((now - at) / minute));
 
 /**
  * Whether accepted publications reach the public yard pages. The index's own age says nothing: it
@@ -53,12 +52,12 @@ export const readSnapshotHealth = Effect.fnUntraced(function* (
     Effect.orElseSucceed(() => false),
   );
 
-  const minutesBehind = since === null ? 0 : minutesSince(since, now);
+  const minutesBehind = since === null ? 0 : snapshotMinutesSince(since, now);
   const syncStopped = minutesBehind >= lateAfterMinutes;
 
   // Each counts from the first publication it missed.
   const yardsStuck = stuck.flatMap(({ path, since: at }) =>
-    minutesSince(at, now) >= lateAfterMinutes ? [{ path, since: new Date(at).toISOString() }] : [],
+    isSnapshotStuckLate(at, now) ? [{ path, since: new Date(at).toISOString() }] : [],
   );
 
   const checked = Object.keys(yards).length;
@@ -95,7 +94,7 @@ export const readSiteHealth = Effect.fnUntraced(function* (
   now: number,
 ) {
   const { builtAt, release: built } = yield* readSiteIndex(reader);
-  const minutesBehind = minutesSince(built < release ? release : builtAt + dayMs, now);
+  const minutesBehind = snapshotMinutesSince(built < release ? release : builtAt + dayMs, now);
 
   return {
     status: minutesBehind >= lateAfterMinutes ? "degraded" : "healthy",

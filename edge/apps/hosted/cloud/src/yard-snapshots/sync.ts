@@ -8,12 +8,18 @@ import { readBodyClasses } from "../stand-ins.ts";
 import { StoredYardContext } from "../yard/stored-context.ts";
 import { readCarMatches, readRequestTargets, targetKey } from "../bounties/request-matches.ts";
 import { readShippingYards } from "../bounties/shipping-yards.ts";
+import { reportFailure, YardsStuck } from "../telemetry/sentry.ts";
 import { CarCounts } from "./car-counts.ts";
 import { directoryNames, readDirectoryYards } from "./directory-names.ts";
 import { FilterValues } from "./filter-lists.ts";
-import { listingFields, YardSnapshotFormat, type SnapshotIndex } from "./format.ts";
+import {
+  isSnapshotStuckLate,
+  listingFields,
+  YardSnapshotFormat,
+  type SnapshotIndex,
+} from "./format.ts";
 import { cleanUp, pack, unpack, versionedKey } from "./objects.ts";
-import { readDecoded, type SnapshotReader } from "./reader.ts";
+import { createYardSnapshots, readDecoded, type SnapshotReader } from "./reader.ts";
 import { readSiteDirectory } from "./site-directory.ts";
 
 /** How often a yard that could not be stored is tried again while nothing else changes. */
@@ -751,3 +757,34 @@ export const syncYardSnapshots = Effect.fnUntraced(function* (
     }),
   );
 });
+
+/**
+ * Runs one yard snapshot sync and reports `YardsStuck` only for entries stuck at least
+ * `SNAPSHOT_LATE_AFTER_MINUTES`, matching `/api/status` so transient single-run misses that
+ * self-heal on retry do not trigger false-positive Sentry alerts.
+ */
+export const runSnapshotSync = (store: SnapshotStore) =>
+  syncYardSnapshots(store).pipe(
+    Effect.tap((result) =>
+      result.status === "published" && result.stuck.length > 0
+        ? Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis;
+            const { stuck } = yield* createYardSnapshots().readIndex(store);
+
+            const overdue = stuck.flatMap(({ path, since }) =>
+              isSnapshotStuckLate(since, now) ? [path] : [],
+            );
+
+            if (overdue.length > 0)
+              yield* reportFailure("snapshots.sync")(
+                Cause.fail(new YardsStuck({ paths: overdue.slice(0, 20) })),
+              );
+          })
+        : Effect.void,
+    ),
+    Effect.tap((result) =>
+      result.status === "current" ? Effect.void : Effect.logInfo("Yard snapshot sync", result),
+    ),
+    Effect.tapCause(reportFailure("snapshots.sync")),
+    Effect.tapCause((cause) => Effect.logError("Yard snapshot sync failed", cause)),
+  );

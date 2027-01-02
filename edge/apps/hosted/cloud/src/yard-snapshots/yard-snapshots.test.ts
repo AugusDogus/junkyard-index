@@ -16,7 +16,7 @@ import { YardSnapshotFormat } from "./format.ts";
 import { memorySnapshotStore } from "./memory-store.ts";
 import { pack, SnapshotUnavailable } from "./objects.ts";
 import { createYardSnapshots, type SnapshotReader } from "./reader.ts";
-import { syncYardSnapshots } from "./sync.ts";
+import { runSnapshotSync, syncYardSnapshots } from "./sync.ts";
 
 const { run, dispose } = snapshotDatabase();
 
@@ -929,6 +929,93 @@ test(
 
         yield* damaged((whole) => whole.slice(0, whole.length / 2));
         yield* damaged(() => pack('{"shape":"another"}'));
+      }),
+    ),
+  30_000,
+);
+
+test(
+  "runSnapshotSync suppresses YardsStuck during the 60-minute grace window and alerts at the exact boundary",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const envelopes: string[] = [];
+
+        const sink = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          async fetch(request) {
+            envelopes.push(await request.text());
+
+            return Response.json({});
+          },
+        });
+
+        const sentryConfig = ConfigProvider.layer(
+          ConfigProvider.fromUnknown({
+            JUNKYARD_WORKER_SENTRY: JSON.stringify({
+              dsn: `http://synthetic@127.0.0.1:${sink.port}/1`,
+              environment: "verification",
+              release: "fixture",
+            }),
+          }),
+        );
+
+        yield* Effect.gen(function* () {
+          const { store } = memorySnapshotStore();
+          const one = yield* publish("1", "Elkridge", [{ vin: "1FTFW1ET000000001" }]);
+          yield* publish("2", "Laurel", [{ vin: "1FTFW1ET000000002" }]);
+
+          const failingOne = {
+            ...store,
+            write: (key: string, bytes: Uint8Array) =>
+              key.includes("/cars/pyp/1/")
+                ? Effect.fail(new Error("reset"))
+                : store.write(key, bytes),
+          };
+
+          // First transient failure at t0 -> logged and retried, no false-positive Sentry YardsStuck.
+          expect(yield* runSnapshotSync(failingOne)).toEqual({
+            status: "published",
+            yards: 1,
+            stuck: [one],
+          });
+          expect(envelopes).toEqual([]);
+
+          // Still inside the 60-minute grace window at 50m -> retry runs, still no Sentry alert.
+          yield* TestClock.adjust("50 minutes");
+          expect(yield* runSnapshotSync(failingOne)).toEqual({
+            status: "published",
+            yards: 0,
+            stuck: [one],
+          });
+          expect(envelopes).toEqual([]);
+
+          // At exact 60m -> retry still fails and alerts loudly on snapshots.sync YardsStuck.
+          yield* TestClock.adjust("10 minutes");
+          expect(yield* runSnapshotSync(failingOne)).toEqual({
+            status: "published",
+            yards: 0,
+            stuck: [one],
+          });
+          expect(envelopes).toHaveLength(1);
+          expect(envelopes[0]).toContain("snapshots.sync");
+          expect(envelopes[0]).toContain("YardsStuck");
+          expect(envelopes[0]).toContain(`"yards":["${one}"]`);
+
+          // Once the failure clears, sync publishes cleanly with zero new alerts.
+          envelopes.length = 0;
+          yield* TestClock.adjust("10 minutes");
+          expect(yield* runSnapshotSync(store)).toEqual({
+            status: "published",
+            yards: 1,
+            stuck: [],
+          });
+          expect(envelopes).toEqual([]);
+        }).pipe(
+          Effect.provide(sentryConfig),
+          Effect.ensuring(Effect.promise(() => sink.stop(true))),
+        );
       }),
     ),
   30_000,

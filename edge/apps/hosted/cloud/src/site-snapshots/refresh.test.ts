@@ -1,17 +1,18 @@
 import { ChainPages } from "@junkyard-index/inventory/chain-directory";
 import { afterAll, expect, test } from "bun:test";
-import { Clock, Effect, Fiber, Option } from "effect";
+import { Clock, ConfigProvider, Effect, Fiber, Option } from "effect";
 import { TestClock } from "effect/testing";
 import { SqlClient } from "effect/sql";
 import { publish, snapshotDatabase, t0 } from "../yard-snapshots/fixtures.ts";
 import { edgeReader } from "../yard-snapshots/edge-reader.ts";
+import { YardSnapshotFormat } from "../yard-snapshots/format.ts";
 import { memoryEdgeCache, memorySnapshotStore } from "../yard-snapshots/memory-store.ts";
 import { isVersionedKey, pack } from "../yard-snapshots/objects.ts";
 import { createYardSnapshots, readDecoded, type SnapshotReader } from "../yard-snapshots/reader.ts";
 import { syncYardSnapshots, type SnapshotStore } from "../yard-snapshots/sync.ts";
 import { SiteSnapshotFormat } from "./format.ts";
 import { readSiteIndex } from "./reader.ts";
-import { refreshSite, SiteRefresh } from "./refresh.ts";
+import { refreshSite, runSiteRefresh, SiteRefresh } from "./refresh.ts";
 
 const { run, dispose } = snapshotDatabase();
 
@@ -454,3 +455,235 @@ test("the refresh setting is a release or whole minutes, and nothing else", () =
   for (const value of ["", "0", "-5", "1.5", "hourly", "99999"])
     expect(SiteRefresh.parse(value)).toEqual(Option.none());
 });
+
+const withSentrySink = <A, E, R>(
+  use: (envelopes: string[]) => Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, Exclude<R, never>> =>
+  Effect.gen(function* () {
+    const envelopes: string[] = [];
+
+    const sink = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        envelopes.push(await request.text());
+
+        return Response.json({});
+      },
+    });
+
+    const config = ConfigProvider.layer(
+      ConfigProvider.fromUnknown({
+        JUNKYARD_WORKER_SENTRY: JSON.stringify({
+          dsn: `http://synthetic@127.0.0.1:${sink.port}/1`,
+          environment: "verification",
+          release: "fixture",
+        }),
+      }),
+    );
+
+    return yield* use(envelopes).pipe(
+      Effect.provide(config),
+      Effect.ensuring(Effect.promise(() => sink.stop(true))),
+    );
+  });
+
+const failingWrites = (store: SnapshotStore, codes: readonly string[]): SnapshotStore => ({
+  ...store,
+  write: (key, bytes) =>
+    codes.some((code) => key.includes(`/cars/pyp/${code}/`))
+      ? Effect.fail(new Error("reset"))
+      : store.write(key, bytes),
+});
+
+test(
+  "a freshly published yard catching up within the grace window rebuilds site pages without raising YardsStuck, and recovers cleanly",
+  () =>
+    run(
+      withSentrySink((envelopes) =>
+        Effect.gen(function* () {
+          const { store } = memorySnapshotStore();
+          const [one = ""] = yield* sixYards;
+
+          // First sync fails for brand-new yard 1; five healthy yards succeed.
+          yield* syncYardSnapshots(failingWrites(store, ["1"]));
+
+          // Site refresh still rebuilds pages for healthy yards and emits no YardsStuck alert.
+          expect(yield* runSiteRefresh(store, hourly)).toMatchObject({
+            status: "published",
+            leftOut: [one],
+            overdueStuck: [],
+          });
+          expect(envelopes).toEqual([]);
+          expect((yield* readPages(store)).regions.regions[0]?.yards).toHaveLength(5);
+
+          // Still 1 second short of the 60-minute grace boundary -> still no false-positive alert.
+          yield* TestClock.adjust("59 minutes");
+          yield* TestClock.adjust("59 seconds");
+          expect(yield* runSiteRefresh(store, { ...hourly, release: 2 })).toMatchObject({
+            status: "published",
+            leftOut: [one],
+            overdueStuck: [],
+          });
+          expect(envelopes).toEqual([]);
+
+          // Yard 1 catches up via stuck-yard retry without a new DB publish (same revision, newer syncedAt).
+          yield* TestClock.adjust("1 second");
+          yield* syncYardSnapshots(store, "stuck");
+          yield* TestClock.adjust("60 minutes");
+          expect(yield* runSiteRefresh(store, { ...hourly, release: 2 })).toMatchObject({
+            status: "published",
+            leftOut: [],
+            overdueStuck: [],
+          });
+          expect(envelopes).toEqual([]);
+          expect((yield* readPages(store)).regions.regions[0]?.yards).toHaveLength(6);
+        }),
+      ),
+    ),
+  30_000,
+);
+
+test(
+  "a yard stuck at or past the exact 60-minute grace boundary raises YardsStuck even when snapshot sync has stopped",
+  () =>
+    run(
+      withSentrySink((envelopes) =>
+        Effect.gen(function* () {
+          const { store } = memorySnapshotStore();
+          const [one = ""] = yield* sixYards;
+
+          yield* syncYardSnapshots(failingWrites(store, ["1"]));
+          expect(yield* runSiteRefresh(store, hourly)).toMatchObject({
+            status: "published",
+            leftOut: [one],
+            overdueStuck: [],
+          });
+          expect(envelopes).toEqual([]);
+
+          // Snapshot sync stops completely (neither revision nor syncedAt moves).
+          yield* TestClock.adjust("59 minutes");
+          expect(yield* runSiteRefresh(store, hourly)).toEqual({ status: "current" });
+          expect(envelopes).toEqual([]);
+
+          // At the exact 60-minute boundary, hourly refresh runs and alerts loudly on YardsStuck.
+          yield* TestClock.adjust("1 minute");
+          expect(yield* runSiteRefresh(store, hourly)).toMatchObject({
+            status: "published",
+            leftOut: [one],
+            overdueStuck: [one],
+          });
+          expect(envelopes).toHaveLength(1);
+          expect(envelopes[0]).toContain("site.refresh");
+          expect(envelopes[0]).toContain("YardsStuck");
+          expect(envelopes[0]).toContain(`"yards":["${one}"]`);
+        }),
+      ),
+    ),
+  30_000,
+);
+
+test(
+  "multiple stuck yards report only overdue yards, while unreadable fellBack objects alert immediately",
+  () =>
+    run(
+      withSentrySink((envelopes) =>
+        Effect.gen(function* () {
+          const { store } = memorySnapshotStore();
+          const paths: string[] = [];
+
+          // 11 yards so 2 failing yards stay below outageAfter(11) = 3.
+          for (let i = 1; i <= 10; i++) {
+            const code = String(i);
+            paths.push(
+              yield* publish(code, `Town ${code}`, [
+                { vin: `1FTFW1ET0000000${code.padStart(2, "0")}` },
+              ]),
+            );
+          }
+
+          const [one = "", two = ""] = paths;
+          yield* syncYardSnapshots(failingWrites(store, ["1"]));
+
+          // 50 minutes later, yard 11 publishes and also fails its first store.
+          yield* TestClock.adjust("50 minutes");
+          const eleven = yield* publish("11", "Town 11", [{ vin: "1FTFW1ET000000011" }]);
+          yield* syncYardSnapshots(failingWrites(store, ["1", "11"]));
+
+          // 10 minutes later: yard 1 is at exact 60m (overdue), yard 11 is at 10m (within grace).
+          yield* TestClock.adjust("10 minutes");
+          expect(yield* runSiteRefresh(store, atRelease(1))).toMatchObject({
+            status: "published",
+            leftOut: [one, eleven].sort(),
+            overdueStuck: [one],
+          });
+          expect(envelopes).toHaveLength(1);
+          expect(envelopes[0]).toContain(`"yards":["${one}"]`);
+          expect(envelopes[0]).not.toContain(eleven);
+
+          // Recover stuck yards, then publish yard 2 and corrupt its new cars object (fellBack).
+          yield* syncYardSnapshots(store, "stuck");
+          yield* TestClock.adjust("1 minute");
+          yield* publish("2", "Town 2", [
+            { vin: "1FTFW1ET000000002" },
+            { vin: "1FTFW1ET000000102", arrived: today },
+          ]);
+          yield* syncYardSnapshots(store);
+          const { yards } = yield* createYardSnapshots().readIndex(store);
+          yield* store.write(yards[two]?.content?.cars ?? "", new Uint8Array([1]));
+
+          envelopes.length = 0;
+          expect(yield* runSiteRefresh(store, atRelease(2))).toMatchObject({
+            status: "published",
+            leftOut: [],
+            fellBack: [two],
+            overdueStuck: [two],
+          });
+          expect(envelopes).toHaveLength(1);
+          expect(envelopes[0]).toContain("YardsStuck");
+          expect(envelopes[0]).toContain(`"yards":["${two}"]`);
+        }),
+      ),
+    ),
+  30_000,
+);
+
+test(
+  "a directory yard missing from index.yards respects confirmedAt grace and alerts once 60 minutes pass",
+  () =>
+    run(
+      withSentrySink((envelopes) =>
+        Effect.gen(function* () {
+          const { store } = memorySnapshotStore();
+          const [one = ""] = yield* sixYards;
+          yield* syncYardSnapshots(store);
+
+          // Simulate index.yards missing yard 1 while directory.yards lists it with a fresh confirmedAt.
+          const index = yield* createYardSnapshots().readIndex(store);
+          const { [one]: _dropped, ...remainingYards } = index.yards;
+          yield* store.write(
+            YardSnapshotFormat.indexKey,
+            pack(JSON.stringify({ ...index, yards: remainingYards })),
+          );
+
+          expect(yield* runSiteRefresh(store, atRelease(1))).toMatchObject({
+            status: "published",
+            leftOut: ["pyp:1"],
+            overdueStuck: [],
+          });
+          expect(envelopes).toEqual([]);
+
+          yield* TestClock.adjust("60 minutes");
+          expect(yield* runSiteRefresh(store, atRelease(2))).toMatchObject({
+            status: "published",
+            leftOut: ["pyp:1"],
+            overdueStuck: ["pyp:1"],
+          });
+          expect(envelopes).toHaveLength(1);
+          expect(envelopes[0]).toContain("site.refresh");
+          expect(envelopes[0]).toContain("YardsStuck");
+        }),
+      ),
+    ),
+  30_000,
+);

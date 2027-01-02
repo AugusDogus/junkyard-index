@@ -59,6 +59,20 @@ export const SnapshotIndex = Schema.Struct({
 
 export type SnapshotIndex = typeof SnapshotIndex.Type;
 
+const MINUTE_MS = 60_000;
+
+/**
+ * The sync runs every minute. One run is cut off after 15 minutes, and a release that changes the
+ * snapshot format takes about as long, so an hour means several runs in a row have failed.
+ */
+export const SNAPSHOT_LATE_AFTER_MINUTES = 60;
+
+export const snapshotMinutesSince = (at: number, now: number) =>
+  Math.max(0, Math.floor((now - at) / MINUTE_MS));
+
+export const isSnapshotStuckLate = (since: number, now: number) =>
+  snapshotMinutesSince(since, now) >= SNAPSHOT_LATE_AFTER_MINUTES;
+
 export const listingFields = Struct.keys(YardListingRow.fields);
 
 /** One yard's live cars, and NHTSA's body class for each VIN that has one. */
