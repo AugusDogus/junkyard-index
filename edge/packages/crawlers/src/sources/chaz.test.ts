@@ -288,6 +288,8 @@ describe("chaz source", () => {
       const targetUrl = `${ORIGIN}/parts/HONDA/PILOT/`;
       const requestCounts = new Map<string, number>();
       let targetFailures = 0;
+      // HTTP 500 is retried twice in place before each deferral; 403 is not.
+      const sendsPerDeferral = status === 500 ? 3 : 1;
 
       const midCrawlOutageFetch: FetchLike = async (input) => {
         const url = String(input);
@@ -295,7 +297,10 @@ describe("chaz source", () => {
 
         // Fail the 5th of 5 models (80% complete) 4 times to exercise the full 5m/10m/20m/10m (45m total) ladder,
         // then recover on the 5th attempt.
-        if (url === targetUrl && targetFailures < EXPECTED_DEFER_BACKOFF_MS.length) {
+        if (
+          url === targetUrl &&
+          targetFailures < EXPECTED_DEFER_BACKOFF_MS.length * sendsPerDeferral
+        ) {
           targetFailures += 1;
 
           return new Response(status === 403 ? "Forbidden" : "Internal Server Error", {
@@ -374,7 +379,7 @@ describe("chaz source", () => {
       // exactly once and never re-fetched or discarded across the 4 deferrals.
       for (const [url, count] of requestCounts) {
         if (url === targetUrl) {
-          expect(count).toBe(EXPECTED_DEFER_BACKOFF_MS.length + 1);
+          expect(count).toBe(EXPECTED_DEFER_BACKOFF_MS.length * sendsPerDeferral + 1);
         } else {
           expect(count).toBe(1);
         }

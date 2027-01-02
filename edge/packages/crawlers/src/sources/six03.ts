@@ -95,7 +95,6 @@ function pageReq(kind: Engine.PageKind, url: string, key: string): Engine.PageRe
     expectedMime: "text/html",
     followRedirects: false,
     extraHeaders: { Referer: CATALOG_URL },
-    retryableStatuses: [500, 502, 503, 504],
     deferrableStatuses: [403, 500, 502, 503, 504],
     yardCode: CODE,
   };

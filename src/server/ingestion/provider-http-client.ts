@@ -17,7 +17,9 @@ import {
 
 const DEFAULT_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
-const DEFAULT_RETRYABLE_STATUS_CODES = [429, 502, 503, 504] as const;
+export const DEFAULT_RETRYABLE_STATUS_CODES = [
+  429, 500, 502, 503, 504, 520, 521, 522, 523, 524,
+] as const;
 /** A recorded Retry-After never exceeds a day, so a huge or overflowing value
  * stays finite and serializable. */
 const MAX_RECORDED_RETRY_AFTER_MS = 24 * 60 * 60_000;
@@ -270,6 +272,7 @@ function sendProviderRequest<A>(
             },
             params.yard,
             params.proxy,
+            {},
           );
         const sent = params.receipt
           ? observeProviderDocument(

@@ -472,7 +472,6 @@ const locationsRequest = (): Engine.PageRequest => ({
   url: `${PULLAPART_EXTERNAL_INTERCHANGE_BASE}/interchange/GetLocations`,
   expectedMime: "application/json",
   followRedirects: false,
-  retryableStatuses: [500],
 });
 
 const makesRequest = (locationID: number): Engine.PageRequest => ({
@@ -481,7 +480,6 @@ const makesRequest = (locationID: number): Engine.PageRequest => ({
   url: `${PULLAPART_INVENTORY_BASE}/Make/OnYard?locations=${locationID}`,
   expectedMime: "application/json",
   followRedirects: false,
-  retryableStatuses: [500],
   yardCode: String(locationID),
 });
 
@@ -491,7 +489,6 @@ const zipGeoRequest = (locationID: number, zip5: string): Engine.PageRequest => 
   url: `${ZIPPOPOTAM_BASE}/us/${zip5}`,
   expectedMime: "application/json",
   followRedirects: false,
-  retryableStatuses: [500],
   yardCode: String(locationID),
 });
 
@@ -509,7 +506,6 @@ const searchRequest = (locationID: number, makeID: number): Engine.PageRequest =
   }),
   expectedMime: "application/json",
   followRedirects: false,
-  retryableStatuses: [500],
   yardCode: String(locationID),
 });
 
@@ -530,7 +526,6 @@ const detailRequest = (
   expectedMime: "application/json",
   allowedStatuses: [404],
   followRedirects: false,
-  retryableStatuses: [500],
   yardCode: String(entry.locationID),
 });
 
@@ -543,7 +538,6 @@ const imageRequest = (
   expectedMime: "application/json",
   allowedStatuses: [404],
   followRedirects: false,
-  retryableStatuses: [500],
   yardCode: String(entry.locationID),
 });
 

@@ -331,7 +331,6 @@ function makeVpicPageRequest(
     contentType: "application/x-www-form-urlencoded",
     body: new URLSearchParams({ format: "json", data: vins.join(";") }).toString(),
     expectedMime: "application/json",
-    retryableStatuses: [500],
     timeoutMs: 20_000,
     yardCode,
   };

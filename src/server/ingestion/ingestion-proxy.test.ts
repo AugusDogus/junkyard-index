@@ -724,3 +724,46 @@ describe("Migrated IP-blocked connectors bypass Kernel when INGESTION_PROXY_URL 
     }
   }, 15_000);
 });
+
+describe("fetchCrawlDocument refused proxy sessions", () => {
+  function refusing(statuses: readonly number[]) {
+    const sent: (string | undefined)[] = [];
+    mockFetch(async (_input, init) => {
+      sent.push(proxyOf(init));
+      return new Response(VALID_HTML, {
+        status: statuses[sent.length - 1] ?? 403,
+      });
+    });
+    return sent;
+  }
+
+  const read = (session: string, opted = true) =>
+    fetchCrawlDocument(
+      "https://proxied.example.com/",
+      { method: "GET" },
+      undefined,
+      IngestionProxy.withStickySession(TEST_PROXY, session),
+      opted ? { delayMs: 0 } : undefined,
+    );
+
+  test("retries a 403 once on a fresh session", async () => {
+    const sent = refusing([403, 200]);
+    expect((await read("legacy001")).status).toBe(200);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).not.toBe(sent[0]);
+  });
+
+  test("stops after the second 403", async () => {
+    const sent = refusing([]);
+    expect((await read("legacy002")).status).toBe(403);
+    expect((await read("legacy002")).status).toBe(403);
+    expect(sent).toHaveLength(3);
+    expect(sent[2]).toBe(sent[1]);
+  });
+
+  test("leaves callers that change sessions themselves alone", async () => {
+    const sent = refusing([]);
+    expect((await read("legacy003", false)).status).toBe(403);
+    expect(sent).toHaveLength(1);
+  });
+});

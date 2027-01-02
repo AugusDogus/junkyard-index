@@ -328,10 +328,8 @@ describe("Jack's Used Auto Parts unified-engine source", () => {
           runId: "ju-backoff",
           pages: [
             ...base.pages.slice(0, 1),
-            errorPage(2),
-            errorPage(2),
-            errorPage(2),
-            errorPage(2),
+            // Each deferral follows three sends: the first and two retries.
+            ...Array.from({ length: 12 }, () => errorPage(2)),
             ...base.pages.slice(1),
           ],
         },

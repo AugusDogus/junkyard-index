@@ -3614,3 +3614,54 @@ describe("opt-in end-to-start crawl pacing and retryable read outcomes", () => {
     }
   });
 });
+
+describe("transient origin errors", () => {
+  const run = async (statuses: readonly number[]) => {
+    let sends = 0;
+
+    const http = createHttpTransportAdapter(async () => {
+      const status = statuses[sends++] ?? statuses.at(-1) ?? 200;
+
+      return new Response("{}", { status, headers: { "content-type": "application/json" } });
+    });
+
+    const limits = await Effect.runPromise(
+      EngineLimits.resolve({ spacingMs: documentedOverride(0, "Test without pacing delay.") }),
+    );
+
+    const result = await Effect.runPromise(
+      Effect.result(
+        EngineTransport.executePage({
+          site: { baseUrl: "https://yard.example", platform: "test", transport: "http" },
+          page: {
+            key: "r1",
+            kind: "listing",
+            url: "https://yard.example/cars",
+            expectedMime: "application/json",
+          },
+          limits,
+          transports: { adapters: new Map([["http", http]]) },
+          session: createChunkTransportSession(1_000),
+          now: () => 1_000,
+          sleep: () => Effect.void,
+        }),
+      ),
+    );
+
+    return { result, sends, maxRetries: limits.maxRetries };
+  };
+
+  test.each([500, 520, 521, 522, 523, 524])("retries HTTP %i", async (status) => {
+    const { result, sends } = await run([status, 200]);
+
+    expect(Result.isSuccess(result)).toBe(true);
+    expect(sends).toBe(2);
+  });
+
+  test("fails once the retry budget is spent", async () => {
+    const { result, sends, maxRetries } = await run([522]);
+
+    expect(Result.isFailure(result)).toBe(true);
+    expect(sends).toBe(maxRetries + 1);
+  });
+});

@@ -134,7 +134,6 @@ const EMPTY_NOTICE_RE = /^no\s+vehicles?\s+found\.?$/iu;
 const PAGE_LINK_RE = /(paged_[a-zA-Z0-9_-]+)=(\d+)/u;
 const PAGE_KEY_RE = /^[^:]+:yard:([^:]+):page:(\d+)$/u;
 const EXTRA_UNKNOWN_RE = /^(?:unkown|unkpown|not\s+available)$/iu;
-const RETRYABLE_5XX = [500, 502, 503, 504] as const;
 const DEFERRABLE_STATUSES = [403, 500, 502, 503, 504] as const;
 
 const normalizeSpace = (raw: string): string => raw.replace(/\s+/gu, " ").trim();
@@ -1127,7 +1126,6 @@ export function createYardConnectProSource(
       expectedMime: "text/html",
       streamBody: true,
       followRedirects: false,
-      retryableStatuses: [...RETRYABLE_5XX],
       deferrableStatuses: [...DEFERRABLE_STATUSES],
       extraHeaders: {
         Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
@@ -1165,7 +1163,6 @@ export function createYardConnectProSource(
           kind: "directory",
           yardCode: perYard ? yard.code : undefined,
           url: searchUrl(yard),
-          retryableStatuses: RETRYABLE_5XX,
           deferrableStatuses: DEFERRABLE_STATUSES,
           extraHeaders: { Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8" },
         }),

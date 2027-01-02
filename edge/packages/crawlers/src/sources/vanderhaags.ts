@@ -278,7 +278,6 @@ function catalogReq(page: number, recordCount?: number): Engine.PageRequest {
     expectedMime: "text/html",
     followRedirects: false,
     allowedStatuses: page === 1 ? [200, 202] : undefined,
-    retryableStatuses: [500, 502, 503, 504],
     deferrableStatuses: [500, 502, 503, 504],
   };
 }
@@ -290,7 +289,6 @@ function detailReq(donor: VanderHaagsDonorCard): Engine.PageRequest {
     url: `${ORIGIN}${donor.path}`,
     expectedMime: "text/html",
     followRedirects: false,
-    retryableStatuses: [500, 502, 503, 504],
     deferrableStatuses: [500, 502, 503, 504],
     yardCode: donor.yardCode,
   };

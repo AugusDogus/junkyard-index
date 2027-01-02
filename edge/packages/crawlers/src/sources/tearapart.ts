@@ -112,7 +112,6 @@ function ajaxPostRequest(input: {
     contentType: "application/x-www-form-urlencoded",
     body: new URLSearchParams(input.formData).toString(),
     expectedMime: input.expectedMime,
-    retryableStatuses: [500],
     deferrableStatuses: [500, 502, 503, 504],
     allowedContentTypes:
       input.allowedContentTypes !== undefined ? [...input.allowedContentTypes] : undefined,
@@ -201,7 +200,6 @@ export const TEARAPART_SOURCE: SourceDefinition<typeof TapProductSchema.Type, Ta
         kind: "directory",
         url: INVENTORY_URL,
         expectedMime: "text/html",
-        retryableStatuses: [500],
         deferrableStatuses: [500, 502, 503, 504],
       },
     ],

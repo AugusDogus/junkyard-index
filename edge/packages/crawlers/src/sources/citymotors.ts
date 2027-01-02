@@ -135,7 +135,6 @@ function pageReq(kind: "directory" | "detail", url: string, key: string): Engine
     expectedMime: "text/html",
     followRedirects: false,
     extraHeaders: { Referer: `${ORIGIN}/` },
-    retryableStatuses: [500, 502, 503, 504],
     deferrableStatuses: [403, 500, 502, 503, 504],
     yardCode: CODE,
   };
