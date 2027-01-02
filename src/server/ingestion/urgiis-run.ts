@@ -1,3 +1,4 @@
+import { CONTAINER_CHUNK_WALL_LIMIT_MS } from "@junkyard-index/inventory/chunk-limits";
 import type { BoatReader } from "./boat-reader";
 import { Clock, Effect, FiberRef, Option } from "effect";
 import { UrgiisCensus } from "./urgiis-census";
@@ -25,6 +26,7 @@ import {
 } from "./urgiis-connector";
 import { URGIIS_MAX_REQUESTS, type UrgiisCursor } from "./urgiis-cursor";
 import {
+  PROVIDER_CHUNK_WALL_LIMIT,
   ProviderChunkClock,
   type ProviderChunkDeferral,
 } from "./provider-chunk-clock";
@@ -46,7 +48,7 @@ export type UrgiisRunResult = UrgiisStreamResult<UrgiisRunCursor>;
  * ends by the second. The minute left covers the save and, on a first chunk, the
  * container's start (docs/runbooks/urgiis-ingestion.md, "Yards in parallel"). */
 export const URGIIS_LAST_PAGE_START_MS = 90_000;
-export const URGIIS_LAST_PAGE_END_MS = 180_000;
+export const URGIIS_LAST_PAGE_END_MS = CONTAINER_CHUNK_WALL_LIMIT_MS;
 /** Extra chunk-budget headroom beyond a Boat tenant's `requestTimeoutMs`
  * required before starting an unstarted Boat yard in the current chunk, so it
  * is never cut off mid-challenge by `URGIIS_LAST_PAGE_END_MS` and misclassified
@@ -588,7 +590,7 @@ export function streamUrgiisRun<E, R>(
     } satisfies UrgiisRunResult;
   }).pipe(
     ProviderChunkClock.deadline({
-      duration: "8 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: urgiisChunkTimeout,
     }),
   );

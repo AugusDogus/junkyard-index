@@ -39,7 +39,10 @@ import {
 } from "./chaz-yard-metadata";
 import type { ChazCanonicalVehicle } from "./chaz-transform";
 import type { ProviderRequestGate } from "./provider-http-client";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  PROVIDER_CHUNK_WALL_LIMIT,
+  ProviderChunkClock,
+} from "./provider-chunk-clock";
 import { sharedProviderHostTurn } from "./shared-provider-host";
 
 interface ChazOptions<E, R> {
@@ -290,7 +293,7 @@ export function streamChazInventoryWithRequestGate<E, R>(
     } satisfies ChazStreamResult;
   }).pipe(
     ProviderChunkClock.deadline({
-      duration: "3 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         new ChazProviderError({
           operation: "chunk deadline",

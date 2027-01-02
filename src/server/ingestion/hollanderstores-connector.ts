@@ -1,5 +1,8 @@
 import { Duration, Effect, Either, Option } from "effect";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  PROVIDER_CHUNK_WALL_LIMIT,
+  ProviderChunkClock,
+} from "./provider-chunk-clock";
 import { z } from "zod";
 import {
   fetchAndParseHollanderstoresPage,
@@ -37,7 +40,7 @@ export const HOLLANDERSTORES_CHUNK_CONCURRENCY =
  * leaving 60 s of headroom for container startup, cursor hydration, checkpoint
  * compression/upload, and response delivery.
  */
-export const HOLLANDERSTORES_CHUNK_WALL_LIMIT = Duration.seconds(180);
+export const HOLLANDERSTORES_CHUNK_WALL_LIMIT = PROVIDER_CHUNK_WALL_LIMIT;
 import type { ConnectorChunkAccounting } from "./connector-chunk";
 import { hollanderstoresCensusError } from "./hollanderstores-census";
 import {

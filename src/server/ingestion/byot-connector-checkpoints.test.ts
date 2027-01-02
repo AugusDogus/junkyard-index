@@ -332,10 +332,10 @@ test("a chunk stops starting requests while one more could overrun its deadline"
     }).pipe(Effect.provide(TestContext.TestContext)),
   );
   // Batches of 5 advance virtual time by 15 s each (3 s per request).
-  // The 12th batch starts at 165 s (inside the ~174.85 s request start window)
-  // and stops before the 13th batch at 180 s could overrun the 4-minute chunk.
+  // The 8th batch starts at 105 s (inside the ~114.85 s request start window)
+  // and stops before the 9th batch at 120 s could overrun the 3-minute chunk.
   expect(result.status).toBe("paused");
-  expect(result.pagesProcessed).toBe(60);
+  expect(result.pagesProcessed).toBe(40);
   expect(result.cursor.phase).toBe("search");
 });
 

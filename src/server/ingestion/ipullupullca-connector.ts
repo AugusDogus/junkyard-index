@@ -1,4 +1,5 @@
-import { Data, Effect, RateLimiter } from "effect";
+import { Data, Duration, Effect, RateLimiter } from "effect";
+import { PROVIDER_CHUNK_WALL_LIMIT } from "./provider-chunk-clock";
 import type { ConnectorChunkResult } from "./connector-chunk";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
@@ -153,11 +154,10 @@ export function streamIPullUPullCaInventoryWithRequestGate<E, R>(
     };
   }).pipe(
     Effect.timeoutFail({
-      duration: "5 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         new IPullUPullCaStreamError({
-          message:
-            "iPull-uPull Canada exceeded the five-minute atomic checkpoint budget; retry from cursor 0. No terminal checkpoint was returned.",
+          message: `iPull-uPull Canada exceeded the ${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)} atomic checkpoint budget; retry from cursor 0. No terminal checkpoint was returned.`,
         }),
     }),
   );

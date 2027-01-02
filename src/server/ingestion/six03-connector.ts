@@ -42,6 +42,7 @@ import type { ProviderRequestGate } from "./provider-http-client";
 import { DocumentTransport, type BrowserSessions } from "./document-transport";
 import { Config, Database } from "./context";
 import {
+  PROVIDER_CHUNK_WALL_LIMIT,
   ProviderChunkClock,
   ProviderNotReadyDeferred,
 } from "./provider-chunk-clock";
@@ -446,7 +447,7 @@ export function streamSix03InventoryWithRequestGate<E, R>(
   }).pipe(
     // Waiting for the browser session lease is not provider work.
     ProviderChunkClock.deadline({
-      duration: "3 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         new Six03ProviderError({
           operation: "chunk",

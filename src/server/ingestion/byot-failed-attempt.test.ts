@@ -184,7 +184,7 @@ test("a chunk fails before sending when the attempt's active request pace cannot
     resumedRequests,
   );
   expect(resumed._tag).toBe("Right");
-  expect(resumedRequests).toHaveLength(BYOT_CHUNK_REQUESTS);
+  expect(resumedRequests).toHaveLength(50);
   if (resumed._tag === "Right") {
     expect(resumed.right.cursor).toMatchObject({
       phase: "search",
@@ -195,7 +195,7 @@ test("a chunk fails before sending when the attempt's active request pace cannot
           slowCursor.phase === "arrivals" || slowCursor.phase === "search"
             ? byotRequestsSent(slowCursor)
             : 0,
-        workMs: BYOT_CHUNK_REQUESTS * 2_500,
+        workMs: 50 * 2_500,
       },
     });
   }
@@ -213,17 +213,17 @@ test("a chunk fails before sending when the attempt's active request pace cannot
   const steady = await timedChunk(
     {
       startCursor: steadyStart.right.cursor,
-      now: startedAt + BYOT_CHUNK_REQUESTS * 2_700,
+      now: startedAt + steadyStart.right.pagesProcessed * 2_700,
     },
     2_700,
     requests,
   );
   expect(steady._tag).toBe("Right");
-  expect(requests).toHaveLength(BYOT_CHUNK_REQUESTS);
+  expect(requests).toHaveLength(45);
 });
 
 test("idle scheduler queue wait between chunks does not inflate observed request pace or self-poison retries", async () => {
-  // 3 chunks = 192 fast requests at 2.5 s each (480 s active work).
+  // 3 chunks = 150 fast requests at 2.5 s each (375 s active work inside the 3-minute chunk window).
   let cursor: ByotCursor = ByotCursor.initial();
   let wall = startedAt;
   for (let i = 0; i < 3; i++) {
@@ -236,11 +236,11 @@ test("idle scheduler queue wait between chunks does not inflate observed request
     wall += step.right.pagesProcessed * 2_500;
   }
   if (cursor.phase !== "search") throw new Error("Expected search checkpoint");
-  expect(byotRequestsSent(cursor)).toBe(192);
+  expect(byotRequestsSent(cursor)).toBe(150);
   // Six hours of idle scheduler queue wait between passes (e.g. sharing the
   // large-source lane with sibling multi-pass providers).
-  // At 2.5 s/req active pace, 6,503 remaining requests take ~4.52 h and finish
-  // at startedAt + ~10.65 h, well inside the 18-hour daily run window.
+  // At 2.5 s/req active pace, remaining requests still finish well inside the
+  // 18-hour daily run window.
   const afterQueueWait = wall + 6 * hour;
   const requests: string[] = [];
   const resumed = await timedChunk(
@@ -249,25 +249,25 @@ test("idle scheduler queue wait between chunks does not inflate observed request
     requests,
   );
   expect(resumed._tag).toBe("Right");
-  expect(requests).toHaveLength(BYOT_CHUNK_REQUESTS);
+  expect(requests).toHaveLength(50);
   if (resumed._tag === "Right") {
     expect(resumed.right.cursor).toMatchObject({
       phase: "search",
       startedAt,
-      paceFrom: { at: startedAt, sent: 0, workMs: 256 * 2_500 },
+      paceFrom: { at: startedAt, sent: 0, workMs: 200 * 2_500 },
     });
     // Another 30-minute idle queue wait also continues without spiraling.
     const nextRequests: string[] = [];
     const next = await timedChunk(
       {
         startCursor: resumed.right.cursor,
-        now: afterQueueWait + 64 * 2_500 + 30 * 60_000,
+        now: afterQueueWait + 50 * 2_500 + 30 * 60_000,
       },
       2_500,
       nextRequests,
     );
     expect(next._tag).toBe("Right");
-    expect(nextRequests).toHaveLength(BYOT_CHUNK_REQUESTS);
+    expect(nextRequests).toHaveLength(50);
   }
   // If idle wait is so long that even the true 2.5 s/req pace cannot finish
   // before the 18-hour limit (14h wait + 4.52h remaining > 18h), fail truthfully
@@ -310,14 +310,14 @@ test("legacy checkpoints without workMs skip wall-clock projection and begin act
     requests,
   );
   expect(resumed._tag).toBe("Right");
-  expect(requests).toHaveLength(BYOT_CHUNK_REQUESTS);
+  expect(requests).toHaveLength(50);
   if (resumed._tag === "Right") {
     expect(resumed.right.cursor).toMatchObject({
       phase: "search",
       paceFrom: {
         at: startedAt + 2 * hour,
-        sent: BYOT_CHUNK_REQUESTS,
-        workMs: BYOT_CHUNK_REQUESTS * 2_500,
+        sent: 50,
+        workMs: 50 * 2_500,
       },
     });
   }

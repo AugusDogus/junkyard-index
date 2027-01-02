@@ -849,8 +849,8 @@ test("White & Bradstreet defers when in-chunk HTTP 429 waits use up the crawl de
       const url = requests.at(-1) ?? "";
       const attempt = (attempts.get(url) ?? 0) + 1;
       attempts.set(url, attempt);
-      // Every read recovers on its third attempt, after two 60-second waits.
-      return attempt % 3 === 0 ? html(body) : throttled("60");
+      // Every read recovers on its third attempt, after two 35-second waits.
+      return attempt % 3 === 0 ? html(body) : throttled("35");
     },
   });
   const vehicles: WhitebradstreetCanonicalVehicle[] = [];
@@ -866,13 +866,13 @@ test("White & Bradstreet defers when in-chunk HTTP 429 waits use up the crawl de
       );
       for (let step = 0; step < 20; step++) {
         yield* settle;
-        yield* TestClock.adjust("30 seconds");
+        yield* TestClock.adjust("35 seconds");
       }
       return yield* Fiber.join(fiber);
     }),
   );
-  // Page 1 and the control each take 120 seconds. Page 2 is refused at 240
-  // seconds and the 270-second crawl deadline ends its first wait, so page 1
+  // Page 1 and the control each take 70 seconds. Page 2 is refused at 140
+  // seconds and the 150-second crawl deadline ends its first wait, so page 1
   // is kept and page 2 is not requested again.
   expect(requests).toHaveLength(7);
   expect(vehicles).toHaveLength(25);

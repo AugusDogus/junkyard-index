@@ -1,9 +1,12 @@
 import { ingestionValidation } from "./ingestion-validation";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
-import { Effect } from "effect";
+import { Duration, Effect } from "effect";
 import { HarrysCursor } from "./harrys-cursor";
 import { HarrysProviderError, readHarrysPage } from "./harrys-client";
-import type { ProviderChunkDeferral } from "./provider-chunk-clock";
+import {
+  PROVIDER_CHUNK_WALL_LIMIT,
+  type ProviderChunkDeferral,
+} from "./provider-chunk-clock";
 import { parseHarrysOwner, parseHarrysPage } from "./harrys-parser";
 import {
   HARRYS_OWNER,
@@ -167,11 +170,11 @@ export function streamHarrysInventory<E, R>(options: HarrysOptions<E, R>) {
     };
   }).pipe(
     Effect.timeoutFail({
-      duration: "5 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         new HarrysProviderError(
           "chunk deadline",
-          "Five-minute budget exceeded; retain prior checkpoint",
+          `${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)} budget exceeded; retain prior checkpoint`,
         ),
     }),
   );

@@ -1,7 +1,10 @@
 import { validationRejection } from "./ingestion-validation";
-import { Data, Effect, Option, RateLimiter } from "effect";
+import { Data, Duration, Effect, Option, RateLimiter } from "effect";
 import type { ConnectorChunkResult } from "./connector-chunk";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  PROVIDER_CHUNK_WALL_LIMIT,
+  ProviderChunkClock,
+} from "./provider-chunk-clock";
 import {
   fetchRtpContext,
   fetchRtpPage,
@@ -176,11 +179,10 @@ export function streamRtpInventoryWithRequestGate<E, R>(
     } satisfies RtpStreamResult;
   }).pipe(
     Effect.timeoutFail({
-      duration: "4 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         new RtpStreamError({
-          message:
-            "RTP exceeded the four-minute checkpoint budget; retry the same cursor, no terminal checkpoint returned",
+          message: `RTP exceeded the ${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)} checkpoint budget; retry the same cursor, no terminal checkpoint returned`,
         }),
     }),
   );

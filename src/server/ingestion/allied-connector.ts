@@ -1,4 +1,4 @@
-import { Effect, Option } from "effect";
+import { Duration, Effect, Option } from "effect";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
 import { AlliedContract, type AlliedYard } from "./allied-contract";
 import {
@@ -31,6 +31,7 @@ import { ALLIED_UNREACHABLE_MODEL_ROUTES } from "./allied-configuration";
 import { IisModelRoute } from "./iis-model-route";
 import { validationRejection } from "./ingestion-validation";
 import {
+  PROVIDER_CHUNK_WALL_LIMIT,
   ProviderChunkClock,
   type ProviderChunkDeferral,
 } from "./provider-chunk-clock";
@@ -186,11 +187,11 @@ export function streamAlliedInventory<E, R>(options: AlliedOptions<E, R>) {
     } satisfies AlliedStreamResult;
   }).pipe(
     ProviderChunkClock.deadline({
-      duration: "4 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         AlliedResult.error(
           "chunk deadline",
-          "Four-minute limit exceeded; retain the last validated checkpoint",
+          `${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)} limit exceeded; retain the last validated checkpoint`,
         ),
     }),
   );

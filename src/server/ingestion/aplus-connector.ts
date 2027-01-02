@@ -1,5 +1,5 @@
 import { ingestionValidation } from "./ingestion-validation";
-import { Effect, Option } from "effect";
+import { Duration, Effect, Option } from "effect";
 import type {
   ConnectorChunkAccounting,
   ConnectorChunkStatus,
@@ -42,7 +42,10 @@ import {
 } from "./aplus-yard-metadata";
 import type { AplusCanonicalVehicle } from "./aplus-transform";
 import type { ProviderRequestGate } from "./provider-http-client";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  PROVIDER_CHUNK_WALL_LIMIT,
+  ProviderChunkClock,
+} from "./provider-chunk-clock";
 import { sharedProviderHostTurn } from "./shared-provider-host";
 
 interface AplusOptions<E, R> {
@@ -298,12 +301,11 @@ export function streamAplusInventoryWithRequestGate<E, R>(
     } satisfies AplusStreamResult;
   }).pipe(
     ProviderChunkClock.deadline({
-      duration: "6 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         new AplusProviderError({
           operation: "chunk deadline",
-          cause:
-            "Six-minute limit exceeded; retain the last validated checkpoint",
+          cause: `${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)} limit exceeded; retain the last validated checkpoint`,
         }),
     }),
   );

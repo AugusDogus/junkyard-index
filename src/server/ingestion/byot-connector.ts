@@ -1,3 +1,4 @@
+import { CONTAINER_CHUNK_WALL_LIMIT_MS } from "@junkyard-index/inventory/chunk-limits";
 import { Clock, Effect } from "effect";
 import { BYOT_YARDS } from "./byot-configuration";
 import {
@@ -36,7 +37,7 @@ export const BYOT_CHUNK_CONCURRENCY = BYOT_REQUEST_CONCURRENCY;
 
 const unwrap = <T>(result: Result<T>) =>
   result.ok ? Effect.succeed(result.value) : Effect.fail(result.error);
-export const BYOT_CHUNK_WORK_MS = 4 * 60_000;
+export const BYOT_CHUNK_WORK_MS = CONTAINER_CHUNK_WALL_LIMIT_MS;
 /** Time the final chunk keeps for building, validating and emitting the
  * day's snapshot after its last search. */
 const SNAPSHOT_RESERVE_MS = 20_000;

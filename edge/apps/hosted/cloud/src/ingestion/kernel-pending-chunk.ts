@@ -1,8 +1,9 @@
+import { CONTAINER_CHUNK_TIMEOUT_MS } from "@junkyard-index/inventory/chunk-limits";
 import type { IngestionSource } from "@junkyard-index/inventory/source";
 import type { KernelUsageEvent } from "./contracts.ts";
 
 /** Longest a chunk can run before the Worker gives up on it. */
-const LONGEST_CHUNK_MS = 4 * 60_000;
+const LONGEST_CHUNK_MS = CONTAINER_CHUNK_TIMEOUT_MS;
 
 /** Each tracked source's row id, and the mode its browsers bill at. Only URG's
  * ids may start with `kernel-yards:chunk:`: the crawler stops its yards once

@@ -492,7 +492,7 @@ test("U-Wrench completes a crawl when every VinPlus turn waits minutes", async (
         },
         gate,
       ),
-      { turnWaitMs: 150_000 },
+      { turnWaitMs: 60_000 },
     );
     if (Either.isLeft(chunk.result)) throw chunk.result.left;
     chunks.push({
@@ -509,7 +509,7 @@ test("U-Wrench completes a crawl when every VinPlus turn waits minutes", async (
     native.map((row) => row.stock),
   );
   // Every chunk returns well inside an 800 s function started inline late.
-  expect(chunks.every((chunk) => chunk.elapsedMs <= 6 * 60_000)).toBe(true);
+  expect(chunks.every((chunk) => chunk.elapsedMs <= 3 * 60_000)).toBe(true);
   // Every selector is scanned and verified, and the closing context still
   // follows the last verification.
   expect(requests.filter((kind) => kind === "search")).toHaveLength(8);

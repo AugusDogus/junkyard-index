@@ -3,7 +3,9 @@ import {
   transientRejection,
 } from "./ingestion-validation";
 import { createHash } from "node:crypto";
-import { Effect, RateLimiter } from "effect";
+import { CONTAINER_CHUNK_WALL_LIMIT_MS } from "@junkyard-index/inventory/chunk-limits";
+import { Duration, Effect, RateLimiter } from "effect";
+import { PROVIDER_CHUNK_WALL_LIMIT } from "./provider-chunk-clock";
 import type { ConnectorChunkResult } from "./connector-chunk";
 import type { ProviderRequestGate } from "./provider-http-client";
 import { SourceValidationPolicy } from "./source-validation";
@@ -207,9 +209,10 @@ function rateLimitCooldown(
 }
 
 /** A terminal chunk is at most the page budget plus the control and a 16-page
- * recheck, about 25 paced reads or 100 seconds. The chunk limit leaves 30
- * seconds after the crawl for the batch and yard callbacks. */
-const CRAWL_DEADLINE = "270 seconds";
+ * recheck, about 25 paced reads or 100 seconds. The crawl deadline leaves 30
+ * seconds inside `CONTAINER_CHUNK_WALL_LIMIT_MS` for the batch and yard
+ * callbacks. */
+const CRAWL_DEADLINE = Duration.millis(CONTAINER_CHUNK_WALL_LIMIT_MS - 30_000);
 /** How early a step may start against the Workflow's sleep before it waits. */
 const RETRY_AT_CLOCK_SKEW_MS = 10_000;
 
@@ -508,12 +511,11 @@ export function streamWhitebradstreetInventoryWithRequestGate<E, R>(
     return yield* emit(validatedCursor.data, []);
   }).pipe(
     Effect.timeoutFail({
-      duration: "5 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         new WhitebradstreetProviderError({
           operation: "crawl budget",
-          cause:
-            "Five-minute chunk limit exceeded; retain the last validated checkpoint",
+          cause: `${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)} chunk limit exceeded; retain the last validated checkpoint`,
         }),
     }),
   );

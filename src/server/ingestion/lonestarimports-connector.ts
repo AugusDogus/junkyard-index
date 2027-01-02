@@ -1,5 +1,5 @@
 import { ingestionValidation } from "./ingestion-validation";
-import { Effect, Option } from "effect";
+import { Duration, Effect, Option } from "effect";
 import {
   readLonestarimportsPage,
   LonestarimportsProviderError,
@@ -19,6 +19,7 @@ import {
 } from "./lonestarimports-yard-metadata";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
 import {
+  PROVIDER_CHUNK_WALL_LIMIT,
   ProviderChunkClock,
   type ProviderChunkDeferral,
 } from "./provider-chunk-clock";
@@ -148,11 +149,11 @@ export function streamLonestarimportsInventory<E, R>(
     } satisfies LonestarimportsStreamResult;
   }).pipe(
     Effect.timeoutFail({
-      duration: "4 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         new LonestarimportsProviderError(
           "chunk deadline",
-          "Four-minute deadline exceeded; retain the last validated checkpoint",
+          `${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)} deadline exceeded; retain the last validated checkpoint`,
         ),
     }),
   );

@@ -4,6 +4,7 @@ import * as Cloudflare from "alchemy/Cloudflare";
 import { reifyBoundConfigProvider } from "alchemy/Runtime";
 import type { EnginePhotoMirror } from "@junkyard-index/crawlers/engine/photo-mirror";
 import type { FetchLike } from "@junkyard-index/crawlers/engine/transport";
+import { CONTAINER_CHUNK_TIMEOUT_MS } from "@junkyard-index/inventory/chunk-limits";
 import { IngestionSource } from "@junkyard-index/inventory/source";
 import {
   Cause,
@@ -253,7 +254,8 @@ const CRON_BATCH_LIMIT = 24;
 const CONTAINER_CONCURRENCY = 2;
 const HTTP_WORKER_CONCURRENCY = 6;
 export const SOFT_PASS_DEADLINE_MS = 7 * 60 * 1000;
-export const CONTAINER_CHUNK_TIMEOUT_MS = 4 * 60 * 1000;
+
+export { CONTAINER_CHUNK_TIMEOUT_MS };
 
 /**
  * Enforced hard timeout for a pass invocation. Strictly greater than

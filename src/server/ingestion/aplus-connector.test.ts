@@ -385,7 +385,7 @@ test("Aplus keeps advancing when every shared host turn waits minutes", async ()
             vehicles += batch.length;
           }),
       }),
-      { turnWaitMs: 150_000 },
+      { turnWaitMs: 60_000 },
     );
     if (Either.isLeft(chunk.result)) throw chunk.result.left;
     pages.push(chunk.result.right.pagesProcessed);
@@ -393,7 +393,7 @@ test("Aplus keeps advancing when every shared host turn waits minutes", async ()
       AplusCursor.serialize(chunk.result.right.cursor),
     );
     // Every chunk returns its checkpoint and releases each lease in time.
-    expect(chunk.elapsedMs).toBeLessThanOrEqual(6 * 60_000);
+    expect(chunk.elapsedMs).toBeLessThanOrEqual(3 * 60_000);
     expect(chunk.turns.every((turn) => turn.releasedAt !== null)).toBe(true);
   }
   expect(cursor.phase).toBe("complete");

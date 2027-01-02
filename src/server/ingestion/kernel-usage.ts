@@ -1,4 +1,5 @@
-import { Data, Duration } from "effect";
+import { CONTAINER_CHUNK_TIMEOUT_MS } from "@junkyard-index/inventory/chunk-limits";
+import { Data } from "effect";
 import { and, eq, gte } from "drizzle-orm";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import { INGESTION_SOURCE_DISPLAY_NAMES } from "~/lib/ingestion-source";
@@ -16,7 +17,6 @@ import {
   type KernelUsageEntry,
   type KernelUsageStore,
 } from "./kernel-usage-store";
-import { PROVIDER_CHUNK_WALL_LIMIT } from "./provider-chunk-clock";
 
 export { KernelLedgerUnreadable };
 export type { KernelUsageEntry, KernelUsageStore };
@@ -162,12 +162,14 @@ export const kernelDailyBudgetUsd = (
     ? 1.5
     : KERNEL_DAILY_BUDGET_USD[source];
 
-/** The longest a chunk's browser can bill: the chunk ends within its wall
- * limit, and Kernel deletes a browser whose delete failed this long after its
- * CDP connection closed. A row the process never closed counts this long. */
-const MAX_BROWSER_MS =
-  Duration.toMillis(PROVIDER_CHUNK_WALL_LIMIT) +
-  KERNEL_SESSION_TIMEOUT_SECONDS * 1_000;
+/** The longest a chunk's browser can bill: even if a chunk stalls up to the
+ * Worker's `CONTAINER_CHUNK_TIMEOUT_MS` (240 s) before closing or crashing and
+ * its delete call fails, Kernel deletes the browser `KERNEL_SESSION_TIMEOUT_SECONDS`
+ * (60 s) after its CDP connection closes. A row the process never closed counts
+ * this long (300 s). */
+export const KERNEL_MAX_BROWSER_MS =
+  CONTAINER_CHUNK_TIMEOUT_MS + KERNEL_SESSION_TIMEOUT_SECONDS * 1_000;
+const MAX_BROWSER_MS = KERNEL_MAX_BROWSER_MS;
 
 /** The source's Kernel spend this UTC day or month reached that period's
  * cap, so no browser was opened. */
@@ -312,7 +314,7 @@ function metered(
   // A row left open counts its longest possible life, more than the browser
   // billed, so a failed write only makes the guard stricter; retry transient
   // storage errors before falling back to a warning so routine hiccups do
-  // not inflate daily spend by MAX_BROWSER_MS (420 s).
+  // not inflate daily spend by MAX_BROWSER_MS (300 s).
   const close = async (rowId: string, endedAt: number) => {
     const delaysMs = [200, 500];
     for (let attempt = 0; ; attempt++) {

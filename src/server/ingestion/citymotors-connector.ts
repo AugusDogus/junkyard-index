@@ -46,6 +46,7 @@ import {
   type BrowserSessions,
   type LazyDocumentTransport,
 } from "./document-transport";
+import { CONTAINER_CHUNK_WALL_LIMIT_MS } from "@junkyard-index/inventory/chunk-limits";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 import type { ProviderRequestGate } from "./provider-http-client";
 
@@ -74,7 +75,7 @@ export interface CitymotorsStreamResult {
   observedVins: string[];
   accounting: ConnectorChunkAccounting;
 }
-export const CITYMOTORS_CHUNK_DEADLINE_MS = 180_000;
+export const CITYMOTORS_CHUNK_DEADLINE_MS = CONTAINER_CHUNK_WALL_LIMIT_MS;
 const CITYMOTORS_REQUEST_GAP_MS = 1_600;
 /** One GET at its full budget plus the serialized gap that follows it. */
 export const CITYMOTORS_WORST_CASE_REQUEST_MS =
@@ -247,13 +248,12 @@ export function streamCitymotorsInventoryWithRequestGate<E, R>(
     if (cursor.phase === "complete")
       return { ...summary, status: "complete" as const };
     const started = Date.now();
-    // Time spent waiting for the browser session lease is queue time, which
-    // the chunk deadline does not count either.
-    let queuedMs = 0;
+    // Bound total chunk wall time (including any browser lease wait) inside
+    // CITYMOTORS_CHUNK_DEADLINE_MS (180 s) so a late lease wait checkpoints
+    // cleanly instead of running into PROVIDER_CHUNK_WALL_LIMIT.
     const requestFits = (waitMs = 0) =>
       Date.now() -
-        started -
-        queuedMs +
+        started +
         waitMs +
         CITYMOTORS_WORST_CASE_REQUEST_MS +
         CITYMOTORS_COMPLETION_RESERVE_MS <=
@@ -284,9 +284,7 @@ export function streamCitymotorsInventoryWithRequestGate<E, R>(
     // The browser opens before the first GET is weighed, so the time its
     // session takes to start counts against the GETs that follow.
     if (requestFits()) {
-      const leasing = Date.now();
       yield* transport.lease;
-      queuedMs += Date.now() - leasing;
       yield* transport.open;
     }
     while (summary.pagesProcessed < maxPages && cursor.phase !== "complete") {

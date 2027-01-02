@@ -18,6 +18,7 @@ import type { CanonicalVehicle } from "./types";
 import type { Yard } from "~/lib/yard";
 import type { ConnectorChunkResult } from "./connector-chunk";
 import {
+  PROVIDER_CHUNK_WALL_LIMIT,
   ProviderChunkClock,
   type ProviderChunkDeferral,
 } from "./provider-chunk-clock";
@@ -228,7 +229,7 @@ export function streamVinplusInventory<E, R>(options: VinplusOptions<E, R>) {
     } satisfies VinplusStreamResult;
   }).pipe(
     ProviderChunkClock.deadline({
-      duration: "3 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         VinplusError.create("chunk deadline", "Three-minute deadline exceeded"),
     }),

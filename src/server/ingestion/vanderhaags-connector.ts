@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
-import { Effect, Either } from "effect";
+import { Duration, Effect, Either } from "effect";
 import { Config } from "./context";
 import { DocumentTransport } from "./document-transport";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  PROVIDER_CHUNK_WALL_LIMIT,
+  ProviderChunkClock,
+} from "./provider-chunk-clock";
 import type { ConnectorChunkResult } from "./connector-chunk";
 import { ingestionValidation } from "./ingestion-validation";
 import { SourceValidationPolicy } from "./source-validation";
@@ -599,9 +602,11 @@ export function streamVanderHaagsInventory<E, R>(options: Options<E, R>) {
   ).pipe(
     // Waiting for the session lease is not provider work.
     ProviderChunkClock.deadline({
-      duration: "4 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
-        new Error("Vander Haags checkpoint exceeded four minutes"),
+        new Error(
+          `Vander Haags checkpoint exceeded ${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)}`,
+        ),
     }),
     Effect.mapError((cause) =>
       // A busy session lease or plan defers the chunk instead.

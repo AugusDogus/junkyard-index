@@ -1,10 +1,13 @@
 import { upullitDavieYard, type OnYards } from "./yard-metadata";
-import { Effect } from "effect";
+import { Duration, Effect } from "effect";
 import type { ConnectorChunkResult } from "./connector-chunk";
 import { UpullitDavieCursorState } from "./durable-cursor";
 import { Config } from "./context";
 import { DocumentTransport } from "./document-transport";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  PROVIDER_CHUNK_WALL_LIMIT,
+  ProviderChunkClock,
+} from "./provider-chunk-clock";
 import {
   UpullitDavieCatalog,
   UPULLIT_DAVIE_MAX_CATALOG_PAGES,
@@ -49,10 +52,10 @@ export function streamUpullitDavieInventory<E, R>(options: {
     // Waiting for the session lease is not provider work, and the chunk
     // deadline lets a busy lease defer the chunk instead of failing it.
     ProviderChunkClock.deadline({
-      duration: "4 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         new Error(
-          "U Pull It Davie chunk exceeded four minutes of provider work. No checkpoint from this chunk was accepted; prior inventory is preserved and the step retries from the last checkpoint.",
+          `U Pull It Davie chunk exceeded ${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)} of provider work. No checkpoint from this chunk was accepted; prior inventory is preserved and the step retries from the last checkpoint.`,
         ),
     }),
   );

@@ -20,6 +20,7 @@ import { IngestionProxy } from "./ingestion-proxy";
 import { KernelUsage, type KernelUsageBacking } from "./kernel-usage";
 import { normalizeCanonicalMake } from "./normalization";
 import {
+  PROVIDER_CHUNK_WALL_LIMIT,
   ProviderCapacityDeferred,
   ProviderChunkClock,
   type ProviderChunkDeferral,
@@ -116,7 +117,7 @@ const UPULLRPARTS_CHUNK_TAIL_MS = 75_000;
 const MAKE_SEARCH_GRACE_MS = 15_000;
 /** Ends a chunk, with time to close its browser, before the Worker gives up on
  * it at 240 s (`CONTAINER_CHUNK_TIMEOUT_MS` in edge's `ingestion-worker.ts`). */
-export const UPULLRPARTS_CHUNK_WORK_LIMIT = "3 minutes";
+export const UPULLRPARTS_CHUNK_WORK_LIMIT = PROVIDER_CHUNK_WALL_LIMIT;
 const VIN_DECODE_TIMEOUT = "20 seconds";
 
 export class UpullRPartsStreamError extends Data.TaggedError(

@@ -750,7 +750,7 @@ test("Vander Haags pauses with validated detail progress when chunk work exceeds
       {
         fetchPage: (path) =>
           Effect.sleep(
-            path === VANDERHAAGS_CATALOG_PATH ? "100 seconds" : "50 seconds",
+            path === VANDERHAAGS_CATALOG_PATH ? "70 seconds" : "30 seconds",
           ).pipe(
             Effect.as(
               path === VANDERHAAGS_CATALOG_PATH
@@ -761,9 +761,8 @@ test("Vander Haags pauses with validated detail progress when chunk work exceeds
       },
     ).pipe(
       ProviderChunkClock.deadline({
-        duration: "4 minutes",
-        onTimeout: () =>
-          new Error("Vander Haags checkpoint exceeded four minutes"),
+        duration: "3 minutes",
+        onTimeout: () => new Error("Vander Haags checkpoint exceeded 3m"),
       }),
     ),
   );

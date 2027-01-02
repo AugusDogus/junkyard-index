@@ -1,5 +1,5 @@
 import { ingestionValidation } from "./ingestion-validation";
-import { Clock, Effect, Option, RateLimiter } from "effect";
+import { Clock, Duration, Effect, Option, RateLimiter } from "effect";
 import {
   fetchMidwayCatalog,
   fetchMidwayHome,
@@ -30,7 +30,10 @@ import type { ConnectorChunkResult } from "./connector-chunk";
 import { inventoryVin } from "./inventory-vin";
 import type { ProviderRequestGate } from "./provider-http-client";
 import { SourceValidationPolicy } from "./source-validation";
-import { ProviderChunkClock } from "./provider-chunk-clock";
+import {
+  PROVIDER_CHUNK_WALL_LIMIT,
+  ProviderChunkClock,
+} from "./provider-chunk-clock";
 import { sharedProviderHostTurn } from "./shared-provider-host";
 
 interface MidwayOptions<E, R> {
@@ -305,12 +308,11 @@ export function streamMidwayInventoryWithRequestGate<E, R>(
     } satisfies MidwayStreamResult;
   }).pipe(
     ProviderChunkClock.deadline({
-      duration: "5 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         new MidwayProviderError({
           operation: "catalog budget",
-          cause:
-            "Five-minute crawl limit exceeded; no completed checkpoint returned",
+          cause: `${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)} crawl limit exceeded; no completed checkpoint returned`,
         }),
     }),
   );

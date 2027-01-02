@@ -1,6 +1,7 @@
 import { ingestionValidation } from "./ingestion-validation";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
-import { Effect } from "effect";
+import { Duration, Effect } from "effect";
+import { PROVIDER_CHUNK_WALL_LIMIT } from "./provider-chunk-clock";
 import { BudgetCursor } from "./budget-cursor";
 import { BudgetProviderError, readBudgetPage } from "./budget-client";
 import { parseBudgetPage } from "./budget-parser";
@@ -170,11 +171,11 @@ export function streamBudgetInventory<E, R>(options: BudgetOptions<E, R>) {
     };
   }).pipe(
     Effect.timeoutFail({
-      duration: "4 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         new BudgetProviderError(
           "chunk deadline",
-          "Four-minute budget exceeded; retain prior checkpoint",
+          `${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)} budget exceeded; retain prior checkpoint`,
         ),
     }),
   );

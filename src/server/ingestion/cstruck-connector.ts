@@ -1,6 +1,9 @@
-import { Effect } from "effect";
+import { Duration, Effect } from "effect";
 import type { ConnectorChunkAccounting } from "./connector-chunk";
-import type { ProviderChunkDeferral } from "./provider-chunk-clock";
+import {
+  PROVIDER_CHUNK_WALL_LIMIT,
+  type ProviderChunkDeferral,
+} from "./provider-chunk-clock";
 import type { ProviderRequestGate } from "./provider-http-client";
 import {
   CstruckProviderError,
@@ -136,11 +139,11 @@ export function streamCstruckInventory<E, R>(
     };
   }).pipe(
     Effect.timeoutFail({
-      duration: "4 minutes",
+      duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>
         new CstruckProviderError(
           "chunk deadline",
-          "Four-minute limit exceeded; retain the last validated checkpoint",
+          `${Duration.format(PROVIDER_CHUNK_WALL_LIMIT)} limit exceeded; retain the last validated checkpoint`,
         ),
     }),
   );
