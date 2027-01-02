@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { RuntimeContext } from "alchemy";
 import { ByteSize, Effect, Option, Schema } from "effect";
 import { HttpIncomingMessage, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { retrySiteAssetRead } from "../infrastructure/site-asset.ts";
 import { parseMirroredPhotoSegments, photoHash, photoSize, photoType } from "./donor-photo.ts";
 
 export const storeDonorPhotoPath = "/internal/donor-photos/";
@@ -80,36 +81,42 @@ const writeVerifiedPhoto = Effect.fnUntraced(function* (
 });
 
 const readStoredPhotoKey = Effect.fnUntraced(function* (r2Key: string, bucket: DonorPhotoWriter) {
-  if (!bucket.get) return HttpServerResponse.empty({ status: 503 });
+  const read = bucket.get;
 
-  const object = yield* bucket
-    .get(r2Key)
-    .pipe(Effect.provide(RuntimeContext.phantom), Effect.option);
+  if (!read) return HttpServerResponse.empty({ status: 503 });
 
-  if (Option.isNone(object)) return HttpServerResponse.empty({ status: 503 });
+  const loaded = yield* retrySiteAssetRead(
+    Effect.gen(function* () {
+      const object = yield* read(r2Key).pipe(Effect.provide(RuntimeContext.phantom));
 
-  if (object.value === null)
+      if (object === null) return null;
+
+      const contentType = object.httpMetadata?.contentType;
+
+      if (!Schema.is(photoSize)(object.size) || !Schema.is(photoType)(contentType))
+        return "invalid" as const;
+
+      const bytes = yield* object.bytes().pipe(Effect.provide(RuntimeContext.phantom));
+
+      return { contentType, bytes };
+    }),
+  ).pipe(Effect.option);
+
+  if (Option.isNone(loaded)) return HttpServerResponse.empty({ status: 503 });
+
+  if (loaded.value === null)
     return HttpServerResponse.empty({
       status: 404,
       headers: { "cache-control": "private, no-store" },
     });
 
-  const contentType = object.value.httpMetadata?.contentType;
+  if (loaded.value === "invalid") return HttpServerResponse.empty({ status: 503 });
 
-  if (!Schema.is(photoSize)(object.value.size) || !Schema.is(photoType)(contentType))
-    return HttpServerResponse.empty({ status: 503 });
-
-  const bytes = yield* object.value
-    .bytes()
-    .pipe(Effect.provide(RuntimeContext.phantom), Effect.option);
-
-  if (Option.isNone(bytes)) return HttpServerResponse.empty({ status: 503 });
-
-  return HttpServerResponse.uint8Array(bytes.value, {
+  return HttpServerResponse.uint8Array(loaded.value.bytes, {
     status: 200,
     headers: {
-      "content-type": contentType,
-      "content-length": String(bytes.value.byteLength),
+      "content-type": loaded.value.contentType,
+      "content-length": String(loaded.value.bytes.byteLength),
       "cache-control": "private, no-store",
     },
   });
@@ -206,25 +213,29 @@ export const readDonorPhotoReference = Effect.fnUntraced(function* (
 
   if (!Schema.is(photoHash)(refHash)) return HttpServerResponse.empty({ status: 400 });
 
-  if (!bucket.get) return HttpServerResponse.empty({ status: 503 });
+  const read = bucket.get;
 
-  const object = yield* bucket
-    .get("donor-photo-references/" + refHash)
-    .pipe(Effect.provide(RuntimeContext.phantom), Effect.option);
+  if (!read) return HttpServerResponse.empty({ status: 503 });
 
-  if (Option.isNone(object)) return HttpServerResponse.empty({ status: 503 });
+  const text = yield* retrySiteAssetRead(
+    Effect.gen(function* () {
+      const object = yield* read("donor-photo-references/" + refHash).pipe(
+        Effect.provide(RuntimeContext.phantom),
+      );
 
-  if (object.value === null)
+      if (object === null) return null;
+
+      return yield* object.text().pipe(Effect.provide(RuntimeContext.phantom));
+    }),
+  ).pipe(Effect.option);
+
+  if (Option.isNone(text)) return HttpServerResponse.empty({ status: 503 });
+
+  if (text.value === null)
     return HttpServerResponse.empty({
       status: 404,
       headers: { "cache-control": "private, no-store" },
     });
-
-  const text = yield* object.value
-    .text()
-    .pipe(Effect.provide(RuntimeContext.phantom), Effect.option);
-
-  if (Option.isNone(text)) return HttpServerResponse.empty({ status: 503 });
 
   const photoSha = text.value.trim();
 

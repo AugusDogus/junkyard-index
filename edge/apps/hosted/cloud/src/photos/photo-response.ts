@@ -4,6 +4,7 @@ import { RuntimeContext } from "alchemy";
 import type { ReadBucketClient } from "alchemy/Cloudflare/R2";
 import { Effect, Option, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
+import { retrySiteAssetRead } from "../infrastructure/site-asset.ts";
 import {
   mirroredPhotoPrefix,
   parseMirroredPhotoSegments,
@@ -78,19 +79,30 @@ export const preservedPhotoResponse = Effect.fnUntraced(
       hash = candidate;
     }
 
-    const object = yield* bucket.get(r2Key).pipe(Effect.provide(RuntimeContext.phantom));
+    const loaded = yield* retrySiteAssetRead(
+      Effect.gen(function* () {
+        const object = yield* bucket.get(r2Key).pipe(Effect.provide(RuntimeContext.phantom));
 
-    if (!object) return missing();
-    const type = object.httpMetadata?.contentType;
+        if (!object) return null;
 
-    if (!Schema.is(photoSize)(object.size) || !Schema.is(photoType)(type)) return unavailable();
+        const type = object.httpMetadata?.contentType;
 
-    const bytes = yield* object.bytes().pipe(Effect.provide(RuntimeContext.phantom));
+        if (!Schema.is(photoSize)(object.size) || !Schema.is(photoType)(type))
+          return "invalid" as const;
 
-    if (
-      bytes.byteLength !== object.size ||
-      createHash("sha256").update(bytes).digest("hex") !== hash
-    )
+        const bytes = yield* object.bytes().pipe(Effect.provide(RuntimeContext.phantom));
+
+        return { size: object.size, type, bytes };
+      }),
+    );
+
+    if (loaded === null) return missing();
+
+    if (loaded === "invalid") return unavailable();
+
+    const { size, type, bytes } = loaded;
+
+    if (bytes.byteLength !== size || createHash("sha256").update(bytes).digest("hex") !== hash)
       return unavailable();
 
     const signature = type === "image/jpeg" ? "ffd8ff" : "89504e470d0a1a0a";
@@ -115,17 +127,14 @@ export const preservedPhotoResponse = Effect.fnUntraced(
 
     const ifRange = request.headers["if-range"];
 
-    const range = rangeOf(
-      !ifRange || ifRange === etag ? request.headers.range : undefined,
-      object.size,
-    );
+    const range = rangeOf(!ifRange || ifRange === etag ? request.headers.range : undefined, size);
 
     if (range === "invalid")
       return HttpServerResponse.text("Range Not Satisfiable", {
         status: 416,
         headers: {
           ...immutable,
-          "content-range": "bytes */" + object.size,
+          "content-range": "bytes */" + size,
           "x-content-type-options": "nosniff",
         },
       });
@@ -142,7 +151,7 @@ export const preservedPhotoResponse = Effect.fnUntraced(
     const options = {
       status: range ? 206 : 200,
       headers: range
-        ? { ...headers, "content-range": `bytes ${range.start}-${range.end}/${object.size}` }
+        ? { ...headers, "content-range": `bytes ${range.start}-${range.end}/${size}` }
         : headers,
     };
 

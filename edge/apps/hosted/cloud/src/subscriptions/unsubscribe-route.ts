@@ -1,13 +1,16 @@
 import { Effect, Result, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { ViewerService } from "../infrastructure/account-worker.ts";
+import {
+  fetchSiteAssetText,
+  SiteAssetUnavailable,
+  type SiteAssetsBinding,
+} from "../infrastructure/site-asset.ts";
 import { Unsubscribe, type UnsubscribeState } from "./unsubscribe.ts";
 
-type ReadShell = (kind: UnsubscribeState["kind"]) => Promise<Response>;
-
 export const unsubscribeResponse = Effect.fnUntraced(function* (
-  account: ViewerService,
-  read: ReadShell,
+  account: Pick<ViewerService, "unsubscribe">,
+  assets: SiteAssetsBinding,
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const url = new URL(request.originalUrl);
@@ -68,24 +71,26 @@ export const unsubscribeResponse = Effect.fnUntraced(function* (
     });
   }
 
-  const body = yield* Effect.tryPromise(async () => {
-    const shell = await read(state.kind);
+  const text = yield* fetchSiteAssetText(
+    assets,
+    url,
+    "/build-data/unsubscribe/" + state.kind + "/index.html",
+  );
 
-    if (!shell.ok) throw new Error("Unsubscribe page unavailable.");
-    const text = await shell.text();
+  let body = text;
 
-    if (state.kind !== "already" && state.kind !== "confirm") return text;
+  if (state.kind === "already" || state.kind === "confirm") {
     const marker = "JUNKYARD_ALERT_SEARCH_NAME";
 
-    if (!text.includes(marker)) throw new Error("Missing unsubscribe name slot.");
+    if (!text.includes(marker)) return yield* new SiteAssetUnavailable();
 
     const escaped = state.name
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;");
 
-    return text.replace(marker, () => escaped);
-  });
+    body = text.replace(marker, () => escaped);
+  }
 
   return HttpServerResponse.html(request.method === "HEAD" ? "" : body).pipe(
     HttpServerResponse.setHeader("referrer-policy", "no-referrer"),

@@ -1,5 +1,9 @@
 import { yardOgImageUrlFromCanonical } from "@junkyard-index/marketing/social-card";
-import { Schema } from "effect";
+import { artMarkup } from "@junkyard-index/marketing/stand-in/page-art";
+import { Effect, Schema } from "effect";
+import { HttpServerResponse } from "effect/http";
+import { readPageArt } from "./drawing-art.ts";
+import { fetchSiteAssetText, type SiteAssetsBinding } from "./site-asset.ts";
 
 // The API returns React server markup from the authenticated Worker binding.
 // Astro owns the document head, navigation, assets and photo fallback script.
@@ -64,3 +68,18 @@ export function yardDocument(shell: string, model: typeof YardDocument.Type, art
     (token) => values.get(token) ?? token,
   );
 }
+
+export const serveYardDocument = Effect.fnUntraced(function* (
+  assets: SiteAssetsBinding,
+  url: URL,
+  model: typeof YardDocument.Type,
+  method: string,
+) {
+  const shell = yield* fetchSiteAssetText(assets, url, "/build-data/yard-shell/index.html");
+  const art = yield* readPageArt(assets, url, model.drawings ?? "");
+  const page = yardDocument(shell, model, artMarkup(art));
+
+  if (page === null) return HttpServerResponse.empty({ status: 503 });
+
+  return HttpServerResponse.html(method === "HEAD" ? "" : page);
+});

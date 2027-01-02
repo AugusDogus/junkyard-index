@@ -1,6 +1,7 @@
 import { RuntimeContext } from "alchemy";
 import type { R2 } from "alchemy/Cloudflare";
 import { Effect } from "effect";
+import { retrySiteAssetRead } from "../infrastructure/site-asset.ts";
 import { SnapshotUnavailable, unpack } from "./objects.ts";
 
 export interface SnapshotReader {
@@ -11,9 +12,11 @@ export interface SnapshotReader {
 
 export const snapshotReader = (bucket: Pick<R2.ReadBucketClient, "get">): SnapshotReader => ({
   read: (key) =>
-    bucket.get(key).pipe(
-      Effect.flatMap((object) => (object ? object.bytes() : Effect.succeed(null))),
-      Effect.provide(RuntimeContext.phantom),
+    retrySiteAssetRead(
+      bucket.get(key).pipe(
+        Effect.flatMap((object) => (object ? object.bytes() : Effect.succeed(null))),
+        Effect.provide(RuntimeContext.phantom),
+      ),
     ),
 });
 
