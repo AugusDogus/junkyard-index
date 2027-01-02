@@ -25,8 +25,10 @@ function mockInventory(
     records?: readonly RightwayRecord[];
     rewrite?: (body: string, path: string) => string;
     response?: (body: string, path: string) => Response;
+    scriptPath?: string;
   } = {},
 ) {
+  const published = options.scriptPath ?? scriptPath;
   const requests: string[] = [];
   globalThis.fetch = Object.assign(
     async (input: RequestInfo | URL) => {
@@ -43,7 +45,7 @@ function mockInventory(
                   .map(rightwayTestRow)
                   .join(""),
               )
-            : path === scriptPath
+            : path === published
               ? rightwayTestScript
               : undefined;
       if (raw === undefined)
@@ -54,7 +56,7 @@ function mockInventory(
         new Response(body, {
           headers: {
             "content-type":
-              path === scriptPath ? "application/javascript" : "text/html",
+              path === published ? "application/javascript" : "text/html",
           },
         })
       );
@@ -107,7 +109,10 @@ test.each([
     path === "/" ? body.replace("38329", "38330") : body,
   (body: string, path: string) =>
     path === "/vehicle-search/" ? body.replace("</tbody>", "") : body,
-  (body: string, path: string) => (path === scriptPath ? body + "\n" : body),
+  (body: string, path: string) =>
+    path === scriptPath
+      ? body.replace(".DataTable();", ".DataTable({});")
+      : body,
 ])(
   "Rightway blocks callbacks for changed ownership, structure or pagination (%#)",
   async (rewrite) => {
@@ -173,6 +178,16 @@ test("Rightway rejects redirects and HTML served as the pagination script", asyn
       new Response(body, { headers: { "content-type": "text/html" } }),
   });
   await expect(run()).rejects.toThrow("verified MIME and destination");
+});
+
+test("Rightway follows the plugin script version the catalog publishes", async () => {
+  const bumped = scriptPath.replace("ver=2.5.12", "ver=2.6.0");
+  const requests = mockInventory({
+    rewrite: (body) => body.replace("ver=2.5.12", "ver=2.6.0"),
+    scriptPath: bumped,
+  });
+  expect(await run()).toMatchObject({ status: "complete", count: 1 });
+  expect(requests).toEqual(["/", "/vehicle-search/", bumped]);
 });
 
 test("Rightway returns no completed checkpoint when its batch callback fails", async () => {

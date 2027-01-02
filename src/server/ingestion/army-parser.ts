@@ -240,6 +240,12 @@ function modalFields(raw: string): Pick<ArmyRecord, "id" | "vin" | "stock"> {
   return { id, vin: field("VIN", true), stock: field("Stock Number", false) };
 }
 
+// Any release of each script is accepted; only its host and file must match.
+const YSWP_SCRIPT =
+  /^https:\/\/armysauto\.com\/wp-content\/plugins\/yswp\/assets\/yswp\.js(?:\?ver=[\w.-]+)?$/;
+const BOOTSTRAP_TABLE_SCRIPT =
+  /^https:\/\/cdn\.jsdelivr\.net\/npm\/bootstrap-table@[\w.-]+\/dist\/bootstrap-table\.min\.js$/;
+
 export function parseArmyCatalog(html: string): ArmyRecord[] {
   const clean = stripInventoryRawText(html);
   if (html.length > 4_000_000 || !/<\/html>\s*$/i.test(clean))
@@ -254,12 +260,8 @@ export function parseArmyCatalog(html: string): ArmyRecord[] {
     inventoryHtmlAttribute(match[1] ?? "", "src"),
   );
   if (
-    !sources.includes(
-      "https://armysauto.com/wp-content/plugins/yswp/assets/yswp.js?ver=0.60",
-    ) ||
-    !sources.includes(
-      "https://cdn.jsdelivr.net/npm/bootstrap-table@1.24.1/dist/bootstrap-table.min.js",
-    ) ||
+    !sources.some((src) => YSWP_SCRIPT.test(src ?? "")) ||
+    !sources.some((src) => BOOTSTRAP_TABLE_SCRIPT.test(src ?? "")) ||
     scripts.some((match) =>
       /bootstrapTable|sidePagination|serverSide/i.test(match[2] ?? ""),
     )

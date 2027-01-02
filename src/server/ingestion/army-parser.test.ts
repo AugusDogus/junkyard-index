@@ -10,6 +10,13 @@ test("Army reads complete native inline donors and hidden identity without decod
   expect(parseArmyCatalog(armyTestPage())).toEqual([armyTestRecord]);
 });
 
+test("Army accepts bumped plugin and CDN script releases", () => {
+  const html = armyTestPage()
+    .replace("yswp.js?ver=0.60", "yswp.js?ver=0.61")
+    .replace("bootstrap-table@1.24.1", "bootstrap-table@1.25.0");
+  expect(parseArmyCatalog(html)).toEqual([armyTestRecord]);
+});
+
 test("Army decodes donor entities and permits an absent optional stock field", () => {
   const html = armyTestPage(
     armyTestRow({ ...armyTestRecord, model: "Town &amp; Country" }),
@@ -102,8 +109,12 @@ const changes: readonly (readonly [string, (body: string) => string])[] = [
       ),
   ],
   [
-    "changed script version",
-    (body) => body.replace("yswp.js?ver=0.60", "yswp.js?ver=0.61"),
+    "missing inventory plugin script",
+    (body) => body.replace("yswp/assets/yswp.js", "yswp/assets/other.js"),
+  ],
+  [
+    "missing table script",
+    (body) => body.replace("bootstrap-table.min.js", "other.min.js"),
   ],
   ["unclosed raw script", (body) => body.replace("</body>", "<script></body>")],
   [

@@ -6,7 +6,7 @@ import {
 } from "./provider-http-client";
 import {
   RIGHTWAY_ORIGIN,
-  RIGHTWAY_SCRIPT_PATH,
+  RIGHTWAY_SCRIPT_PATHNAME,
 } from "./rightway-yard-metadata";
 import { ProviderChunkClock } from "./provider-chunk-clock";
 
@@ -27,7 +27,10 @@ export class RightwayProviderError extends Data.TaggedError(
   }
 }
 export function fetchRightwayPage(
-  path: "/" | "/vehicle-search/" | typeof RIGHTWAY_SCRIPT_PATH,
+  path:
+    | "/"
+    | "/vehicle-search/"
+    | `${typeof RIGHTWAY_SCRIPT_PATHNAME}${string}`,
   gate: ProviderRequestGate,
 ) {
   const url = RIGHTWAY_ORIGIN + path;
@@ -43,10 +46,9 @@ export function fetchRightwayPage(
           ?.split(";")[0]
           ?.trim()
           .toLowerCase();
-        const expectedMimes =
-          path === RIGHTWAY_SCRIPT_PATH
-            ? ["application/javascript", "text/javascript"]
-            : ["text/html"];
+        const expectedMimes = path.startsWith(RIGHTWAY_SCRIPT_PATHNAME)
+          ? ["application/javascript", "text/javascript"]
+          : ["text/html"];
         if (
           response.status !== 200 ||
           response.headers.has("content-range") ||

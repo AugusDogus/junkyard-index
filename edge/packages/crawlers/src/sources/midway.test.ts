@@ -93,39 +93,49 @@ describe("MIDWAY_SOURCE", () => {
     }
   });
 
-  test("enqueues make slices at the front of the queue so each yard finishes depth-first", async () => {
-    const dirUrl = `${ORIGIN}/inventory/ANY/ANY/?k=1&id=MO38&view=table`;
+  test.each(["1.21.4", "1.25.0"])(
+    "enqueues make slices depth-first with table %s",
+    async (release) => {
+      const dirUrl = `${ORIGIN}/inventory/ANY/ANY/?k=1&id=MO38&view=table`;
 
-    const html =
-      `<html><head><script src="https://unpkg.com/bootstrap-table@1.21.4/dist/bootstrap-table.min.js"></script></head><body>` +
-      `<p>Some vehicles may not show parts available if we haven't parted them out yet.</p>` +
-      `<select class="upullsimpleLocation"><option value="MO38" selected>Muncie U-Pull</option></select>` +
-      `<select class="upullsimpleMake"><option value="ANY" selected>ANY</option><option value="HONDA">HONDA</option></select>` +
-      `<form class="iis-upull-search-form" method="get" action="/inventory/ANY/ANY/"><input name="k" value="1"><input name="id" value="MO38"><input name="view" value="table"><input name="search" value=""></form>` +
-      `<table class="IISUpullTable" data-toggle="table" data-pagination="true" data-side-pagination="client"><thead><tr><th>Image</th><th>Year</th><th>Make</th><th>Model</th><th>Row</th><th>Date</th><th>Vin</th><th>Stock #</th><th>Fresh Set</th></tr></thead><tbody><tr><th></th><td>2014</td><td>HONDA</td><td>ACCORD</td><td>18</td><td>2026-12-20</td><td>1HGCM82633A004352</td><td>T12345</td><td></td></tr></tbody></table></body></html>`;
+      const html =
+        `<html><head><script src="https://unpkg.com/bootstrap-table@${release}/dist/bootstrap-table.min.js"></script></head><body>` +
+        `<p>Some vehicles may not show parts available if we haven't parted them out yet.</p>` +
+        `<select class="upullsimpleLocation"><option value="MO38" selected>Muncie U-Pull</option></select>` +
+        `<select class="upullsimpleMake"><option value="ANY" selected>ANY</option><option value="HONDA">HONDA</option></select>` +
+        `<form class="iis-upull-search-form" method="get" action="/inventory/ANY/ANY/"><input name="k" value="1"><input name="id" value="MO38"><input name="view" value="table"><input name="search" value=""></form>` +
+        `<table class="IISUpullTable" data-toggle="table" data-pagination="true" data-side-pagination="client"><thead><tr><th>Image</th><th>Year</th><th>Make</th><th>Model</th><th>Row</th><th>Date</th><th>Vin</th><th>Stock #</th><th>Fresh Set</th></tr></thead><tbody><tr><th></th><td>2014</td><td>HONDA</td><td>ACCORD</td><td>18</td><td>2026-12-20</td><td>1HGCM82633A004352</td><td>T12345</td><td></td></tr></tbody></table></body></html>`;
 
-    const outcome = await MIDWAY_SOURCE.read(
-      {
-        key: "midway:yard:MO38:directory",
-        kind: "directory",
-        url: dirUrl,
-        expectedMime: "text/html",
-        yardCode: "MO38",
-      },
-      {
-        finalUrl: dirUrl,
-        status: 200,
-        fetchedAt: Date.parse(`${DAY}T06:00:00.000Z`),
-        cache: { cfCacheStatus: null, ageSeconds: null },
-        contentType: "text/html",
-        bytes: html.length,
-        body: html,
-      },
-      { state: MIDWAY_SOURCE.start().initialState },
-    );
+      const read = async (body: string) =>
+        MIDWAY_SOURCE.read(
+          {
+            key: "midway:yard:MO38:directory",
+            kind: "directory",
+            url: dirUrl,
+            expectedMime: "text/html",
+            yardCode: "MO38",
+          },
+          {
+            finalUrl: dirUrl,
+            status: 200,
+            fetchedAt: Date.parse(`${DAY}T06:00:00.000Z`),
+            cache: { cfCacheStatus: null, ageSeconds: null },
+            contentType: "text/html",
+            bytes: body.length,
+            body,
+          },
+          { state: MIDWAY_SOURCE.start().initialState },
+        );
 
-    expect(outcome.nextPlacement).toBe("front");
-    expect(outcome.next?.length).toBe(1);
-    expect(outcome.next?.[0]?.slice?.make).toBe("HONDA");
-  });
+      const outcome = await read(html);
+
+      await expect(read(html.replace("bootstrap-table.min.js", "other.min.js"))).rejects.toThrow(
+        "inline bootstrap-table contract changed",
+      );
+
+      expect(outcome.nextPlacement).toBe("front");
+      expect(outcome.next?.length).toBe(1);
+      expect(outcome.next?.[0]?.slice?.make).toBe("HONDA");
+    },
+  );
 });

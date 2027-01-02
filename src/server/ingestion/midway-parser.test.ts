@@ -29,6 +29,22 @@ test.each([500, 501])(
   },
 );
 
+test("Midway accepts a bumped CDN script release and needs the script", () => {
+  const page = midwayTestPage();
+  expect(
+    parseMidwayCatalog(
+      page.replace("bootstrap-table@1.21.4", "bootstrap-table@1.25.0"),
+      "MO38",
+    ),
+  ).toEqual([midwayTestRecord]);
+  expect(() =>
+    parseMidwayCatalog(
+      page.replace("bootstrap-table.min.js", "other.min.js"),
+      "MO38",
+    ),
+  ).toThrow("pagination contract");
+});
+
 const page = midwayTestPage();
 test.each([
   page.replace("</html>", ""),

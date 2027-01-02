@@ -152,7 +152,7 @@ export function createUrgMultiYardMakeSource(
       scripts.some((m) =>
         /IISUpullTable|bootstrapTable|sidePagination|serverSide/iu.test(m[1] ?? ""),
       ) ||
-      !rawHtml.includes("bootstrap-table@1.21.4/dist/bootstrap-table.min.js")
+      !/bootstrap-table@[\w.-]+\/dist\/bootstrap-table\.min\.js/u.test(rawHtml)
     ) {
       throw new Error(`${label} inline bootstrap-table contract changed.`);
     }
