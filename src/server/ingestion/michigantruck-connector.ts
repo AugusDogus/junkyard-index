@@ -293,11 +293,11 @@ export function streamMichigantruckInventoryWithRequestGate<E, R>(
   }).pipe(
     // Waiting for the browser session lease is not provider work.
     ProviderChunkClock.deadline({
-      duration: "5 minutes",
+      duration: "3 minutes",
       onTimeout: () =>
         failure(
           "chunk budget",
-          "Five-minute limit exceeded; no advanced checkpoint returned",
+          "Three-minute limit exceeded; no advanced checkpoint returned",
         ),
     }),
   );
@@ -313,9 +313,10 @@ export function streamMichigantruckInventory<E, R>(
   return Effect.scoped(
     Effect.gen(function* () {
       const config = yield* Config;
+      const proxyUrl = config.ingestionProxyUrl?.trim();
       const transport =
-        sessions === undefined && config.ingestionProxyUrl
-          ? michigantruckProxyTransport(config.ingestionProxyUrl)
+        sessions === undefined && proxyUrl
+          ? michigantruckProxyTransport(proxyUrl)
           : yield* acquireMichigantruckBrowser(
               sessions ??
                 DocumentTransport.sourceSessions(

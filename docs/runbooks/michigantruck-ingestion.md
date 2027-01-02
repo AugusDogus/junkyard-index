@@ -4,7 +4,7 @@ See the current [source flags and census floors](provider-coverage-go-live.md).
 
 Source `michigantruck` covers one physical yard, code `westland`: Michigan Truck Parts, 38658 Ford Rd, Westland MI 48185, 734-722-3800. The native catalog, contact page and source-linked donor detail confirm ownership. Coordinates 42.3249, -83.4221 come from ITPA CompanyID 84 and its business-marker implementation. The native Google embed viewport is separate evidence.
 
-The source is paused and hidden in `source_control` until an operator releases it. The source minimum is 57 accepted donors. Existing source validation and reconciliation rules remain in force.
+The source is paused in `inventory.source_pause` and hidden in `inventory.search_visibility.owner_hidden` until an operator releases it. Resume it in `/admin`, or with `bun run source-pause:authority resume michigantruck` in `edge/apps/hosted/cloud`. Resuming does not show it: removing it from `owner_hidden` is a separate database step. The source minimum is 57 accepted donors. Existing source validation and reconciliation rules remain in force.
 
 ## Native scope
 
@@ -24,7 +24,7 @@ Required rejects must remain at most 10% and duplicate vehicles at most 25% of n
 
 ## Cursor and budgets
 
-`maxPages` is a budget of one through 25 newly consumed catalog pages, and production chunks take all 25. Prefix validation and terminal controls do not increase `pagesProcessed`, which counts only new pages. A chunk is separately bounded to 53 gated HTTP requests (every page twice, plus contact, detail and selector), five minutes, and complete UTF-8 HTML responses of at most 4 MiB. The native catalog cap is 25 pages and 625 rows; the site listed 194 on eight pages on January 1, 2027. A larger census fails on its first page, before any write, and requires inspection and an explicit code change.
+`maxPages` is a budget of one through 25 newly consumed catalog pages, and production chunks take all 25. Prefix validation and terminal controls do not increase `pagesProcessed`, which counts only new pages. A chunk is separately bounded to 53 gated HTTP requests (every page twice, plus contact, detail and selector), three minutes, and complete UTF-8 HTML responses of at most 4 MiB. The native catalog cap is 25 pages and 625 rows; the site listed 194 on eight pages on January 1, 2027. A larger census fails on its first page, before any write, and requires inspection and an explicit code change.
 
 The strict cursor retains declared scope, actual continuation URL, page payload hashes, native IDs, normalized identities and cumulative accepted/rejected/excluded/duplicate counters. Every resume rereads and rebuilds the entire retained prefix before new callbacks. A forged counter, identity, hash, URL, photo or ordering fails validation. Callback or transport failure returns no advanced checkpoint. Earlier successful batches remain partial, and completion is never returned after a failure. A complete cursor makes no requests.
 

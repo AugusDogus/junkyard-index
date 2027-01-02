@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { Effect, Layer } from "effect";
+import { Effect, Fiber, Layer, Option, TestClock, TestContext } from "effect";
+import { BrowserProfiles } from "./browser-profiles";
 import { Config } from "./context";
 import {
   streamMichigantruckInventory,
@@ -395,22 +396,65 @@ test("Michigan Truck stops at the first page of a catalog beyond the 25-page cap
   ]);
 });
 
-test("Michigan Truck reads through the residential proxy as JunkyardIndex/1.0 without a browser session", async () => {
-  const proxy =
-    "http://user_proxy:secretPass99@core-residential.evomi.com:1000";
+test("Michigan Truck ends a stalled chunk before the Worker's container chunk timeout", async () => {
+  // CONTAINER_CHUNK_TIMEOUT_MS in edge/apps/hosted/cloud/src/ingestion-worker.ts
+  const workerChunkTimeoutMs = 240_000;
+  const error = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(
+        Effect.flip(
+          streamMichigantruckInventoryWithRequestGate(
+            { onBatch: () => Effect.void },
+            gate,
+            { lease: Effect.void, open: Effect.never },
+          ),
+        ),
+      );
+      yield* TestClock.adjust(workerChunkTimeoutMs - 1);
+      const ended = yield* Fiber.poll(fiber);
+      yield* Fiber.interrupt(fiber);
+      return Option.isSome(ended) ? yield* ended.value : null;
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+  expect(error?.message).toContain("Three-minute limit exceeded");
+});
+
+const configWithProxy = (ingestionProxyUrl: string) =>
+  Layer.succeed(Config, {
+    betterStackHeartbeatUrl: undefined,
+    // Without browser keys, opening a remote session fails the chunk.
+    hyperbrowserApiKey: "",
+    kernelApiKey: undefined,
+    ingestionProxyUrl,
+  });
+
+test("Michigan Truck treats a blank proxy URL as unset and never reads the site directly", async () => {
   const mocked = mockSource(catalogOf(1));
-  // Without browser keys, opening a remote session would fail this chunk.
-  const result = await Effect.runPromise(
+  const exit = await Effect.runPromiseExit(
     streamMichigantruckInventory({ onBatch: () => Effect.void }).pipe(
-      Effect.provide(
-        Layer.succeed(Config, {
-          betterStackHeartbeatUrl: undefined,
-          hyperbrowserApiKey: "",
-          kernelApiKey: undefined,
-          ingestionProxyUrl: proxy,
-        }),
-      ),
+      Effect.provide(configWithProxy("  \n")),
     ),
+  );
+  expect(exit._tag).toBe("Failure");
+  expect(mocked.calls).toEqual([]);
+});
+
+test("Michigan Truck reads a whole chunk through one sticky residential address as JunkyardIndex/1.0 without a browser session", async () => {
+  const mocked = mockSource(catalogOf(1));
+  const session = BrowserProfiles.createSession();
+  const proxy = `http://user_proxy:secretPass99_session-${session.sessionId}@core-residential.evomi.com:1000/`;
+  const result = await BrowserProfiles.withSession(
+    () =>
+      Effect.runPromise(
+        streamMichigantruckInventory({ onBatch: () => Effect.void }).pipe(
+          Effect.provide(
+            configWithProxy(
+              "http://user_proxy:secretPass99@core-residential.evomi.com:1000",
+            ),
+          ),
+        ),
+      ),
+    session,
   );
   expect(result).toMatchObject({ status: "complete", count: 1 });
   expect(mocked.calls).toHaveLength(5);
