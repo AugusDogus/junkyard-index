@@ -101,6 +101,13 @@ function verifyDoc(raw: string): string {
   return clean;
 }
 
+/** Each car names its own yard. A new street in Holland is fine, another town is not. */
+function verifyTown(html: string): void {
+  if (!/\bHolland,? (?:MI|Michigan)\b/iu.test(strictText(html))) {
+    throw new Error("K&R donor is not listed at the Holland, MI yard.");
+  }
+}
+
 function parseDestination(raw: string, detail: boolean) {
   const url = URL.parse(raw, ORIGIN);
 
@@ -384,6 +391,8 @@ function parseListing(raw: string, sourceUrl: string) {
       throw new Error("K&R native donor destinations conflict or disappear.");
     }
 
+    verifyTown(top.outerHtml);
+
     const titles = [...group.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/giu)].map((m) =>
       strictText(m[1] ?? ""),
     );
@@ -486,6 +495,8 @@ function parseDetail(
   ) {
     throw new Error("K&R detail lost its donor scope or ID.");
   }
+
+  verifyTown(region);
 
   const descriptions = [...region.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/giu)].flatMap((m) => {
     const d = strictText(m[1] ?? "");

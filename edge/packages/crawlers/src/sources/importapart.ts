@@ -260,6 +260,13 @@ function parseDetail(raw: string, url: string, postTitle: string): ImportapartRo
     throw new Error("Importapart donor description is incomplete.");
   }
 
+  const nativeText = content.replace(/<[^>]*>/gu, " ").replace(/\s+/gu, " ");
+
+  // Each car names its own yard. A new street in Hazelwood is fine, another town is not.
+  if (!/\bHazelwood,? (?:MO|Missouri)\b/iu.test(nativeText)) {
+    throw new Error("Importapart donor is not listed at the Hazelwood, MO yard.");
+  }
+
   const first = /^\s*<p\b[^>]*>([\s\S]*?)<\/p>/iu.exec(content)?.[1];
 
   if (first === undefined || /<p\b/iu.test(first)) {

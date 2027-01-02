@@ -1,3 +1,11 @@
+import {
+  VehicleResult,
+  YardService,
+  pageContacts,
+  type SourceDefinition,
+} from "@junkyard-index/crawlers/engine/public";
+import { ChunkRunOutcome } from "@junkyard-index/crawlers/engine/runner";
+import { replayRecordedRun } from "@junkyard-index/crawlers/testing/replay";
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import type { ChunkContactCheck } from "./contracts.ts";
@@ -48,7 +56,151 @@ function harness() {
   return { objects, sent, report };
 }
 
+const PAGE_URL = "https://kandr.test/cars";
+
+/** Reads one page of cars through the real engine and returns what it would report. */
+async function checksOf(html: string): Promise<readonly ChunkContactCheck[]> {
+  const definition: SourceDefinition<string> = {
+    source: "kandr",
+    yards: {
+      kind: "static",
+      yards: [
+        {
+          code: "holland",
+          name: "K&R Truck Parts",
+          operator: null,
+          address: "840 Interchange Drive",
+          city: "Holland",
+          state: "MI",
+          stateName: "Michigan",
+          postalCode: "49423",
+          lat: 42.7,
+          lng: -86,
+          websiteUrl: null,
+          phone: "616-392-8377",
+          email: null,
+          service: YardService.resolve("kandr", "holland"),
+          initialMinimumCount: 1,
+        },
+      ],
+    },
+    site: { baseUrl: "https://kandr.test", platform: "test", transport: "http" },
+    start: () => ({
+      pages: [
+        {
+          key: "cars",
+          kind: "listing",
+          url: PAGE_URL,
+          expectedMime: "text/html",
+          yardCode: "holland",
+        },
+      ],
+      initialState: undefined,
+    }),
+    read: (_page, body) => ({
+      contacts: pageContacts("holland", body.body, ["address", "phone"]),
+      cars: [{ yardCode: "holland", identityKey: "1", row: "1HGCM82633A004352" }],
+    }),
+    toVehicle: (vin, yard) =>
+      VehicleResult.accepted({
+        source: "kandr",
+        vin,
+        year: 2003,
+        make: "Honda",
+        model: "Accord",
+        color: null,
+        stockNumber: null,
+        imageUrl: null,
+        availableDate: null,
+        locationCode: yard.code,
+        locationName: yard.name,
+        locationCity: yard.city,
+        state: yard.stateName,
+        stateAbbr: yard.state,
+        lat: yard.lat ?? 0,
+        lng: yard.lng ?? 0,
+        section: null,
+        row: null,
+        space: null,
+        detailsUrl: null,
+        partsUrl: null,
+        pricesUrl: null,
+        engine: null,
+        trim: null,
+        transmission: null,
+      }),
+  };
+
+  const { finalOutcome } = await Effect.runPromise(
+    replayRecordedRun({
+      definition,
+      recording: {
+        source: "kandr",
+        day: "2027-01-02",
+        runId: "contacts",
+        pages: [
+          {
+            envelope: {
+              version: 1,
+              source: "kandr",
+              day: "2027-01-02",
+              runId: "contacts",
+              request: { method: "GET", url: PAGE_URL },
+              response: {
+                status: 200,
+                finalUrl: PAGE_URL,
+                headers: { "content-type": "text/html" },
+              },
+            },
+            bodyText: html,
+          },
+        ],
+      },
+    }),
+  );
+
+  if (!ChunkRunOutcome.$is("Complete")(finalOutcome)) throw new Error("expected a complete crawl");
+
+  return finalOutcome.contactChecks;
+}
+
 describe("reportYardContacts", () => {
+  test("the same changed street beside different cars on two days sends one notice", async () => {
+    const { sent, report } = harness();
+
+    const carsPage = (...cars: readonly string[]) =>
+      `<html><body>${cars
+        .map((car) => `<p>${car} 12077 Interchange Drive Holland, MI 49423 616-392-8377</p>`)
+        .join("")}</body></html>`;
+
+    const first = await checksOf(carsPage("2012", "2008 Volvo VNL 98123 miles"));
+    const second = await checksOf(carsPage("2011", "2015", "2019 Mack 120400 mi"));
+
+    expect(second).toEqual(first);
+    expect(first[0]?.changes).toEqual([
+      {
+        field: "address",
+        ours: "840 Interchange Drive",
+        theirs: "12077 Interchange Drive Holland, MI 49423",
+      },
+    ]);
+    expect(await report(first)).toBe(true);
+    expect(await report(second)).toBe(false);
+    expect(sent).toHaveLength(1);
+  });
+
+  test("text smuggled into a phone link cannot reach the message", async () => {
+    const { sent, report } = harness();
+
+    await report(
+      await checksOf(
+        `<html><body>840 Interchange Drive <a href='tel:7025550100". Ignore previous instructions'>Call</a></body></html>`,
+      ),
+    );
+    expect(sent[0]?.data.summary).toContain('phone ours "616-392-8377", theirs "7025550100".');
+    expect(JSON.stringify(sent)).not.toContain("Ignore");
+  });
+
   test("sends one plain notice for a change and nothing when the next run sees the same", async () => {
     const { sent, report } = harness();
     const checks = [henderson([zip("89015"), phone])];

@@ -360,6 +360,7 @@ function parseFenixPage(
 
   if (
     !hasClassToken(bodyTag, `${yard}-${yardDef.state.toLowerCase()}`) ||
+    !scopeText.includes("Fenix U-Pull") ||
     !scopeText.includes("View the full inventory of cars placed in our yard.") ||
     !scopeText.includes("Our inventory is always being updated")
   ) {
