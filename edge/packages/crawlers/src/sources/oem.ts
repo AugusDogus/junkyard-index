@@ -89,6 +89,5 @@ export const OEM_SOURCE = createUrgMakeModelSource({
     stockRule: "nonempty-allow-missing-stock-match-tail-and-card-id",
     titleRule: "oem-model-or-arrival",
     destinationScope: "model-exact",
-    allowNativeEmptyModel: "confirmed-empty",
   },
 });

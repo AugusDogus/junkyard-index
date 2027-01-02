@@ -77,8 +77,6 @@ export interface UrgCardParseConfig {
   readonly readColorAndRow?: boolean | undefined;
   readonly extractInquiries?: boolean | undefined;
   readonly emptyMarker:
-    | "none"
-    | "aps-no-results-block-error"
     | "aps-no-results-message"
     | "sorry-not-found"
     | "h3-no-results"
@@ -608,19 +606,6 @@ function parsePremiumCards(
       assertNoContinuation(regionHtml, config.continuation);
     } else if (config.requireIisContOnModels !== true) {
       assertNoContinuation(html, config.continuation);
-    }
-
-    if (
-      config.emptyMarker === "aps-no-results-block-error" &&
-      extractBalancedElements(regionHtml, "div", (t) =>
-        hasHtmlClass(t, "aps-no-results-block"),
-      ).some((block) =>
-        decodeHtmlText(block.body).includes("No Results.. Try Browsing Our Parts Or Search Again"),
-      )
-    ) {
-      throw new Error(
-        `Model ${context.make.label} ${context.model.label} returned native No Results block.`,
-      );
     }
 
     const sorryEmpty =

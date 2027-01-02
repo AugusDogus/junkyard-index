@@ -82,7 +82,6 @@ type BudgetVinClaim =
     };
 
 type BudgetState = {
-  readonly models: Readonly<Record<string, readonly string[]>>;
   readonly updated: string;
   readonly pendingMakes: readonly string[];
   readonly vinClaims: Readonly<Record<string, BudgetVinClaim>>;
@@ -312,7 +311,6 @@ export const BUDGET_SOURCE: Engine.SourceDefinition<BudgetRow, BudgetState | nul
       return {
         contacts: Engine.pageContacts(CODE, body.body, ["address", "postalCode", "phone"]),
         state: {
-          models: parsed.models,
           updated: parsed.updated,
           pendingMakes: parsed.makes,
           vinClaims: {},
@@ -344,7 +342,8 @@ export const BUDGET_SOURCE: Engine.SourceDefinition<BudgetRow, BudgetState | nul
       );
     }
 
-    const expectedModels = ctx.state.models[expectedMake] ?? parsed.models[expectedMake] ?? [];
+    // A model can sell out after the directory read, so only models this page still publishes count.
+    const expectedModels = parsed.models[expectedMake] ?? [];
     const observedModels = new Set(parsed.records.map((r) => r.model));
 
     if (expectedModels.some((model) => !observedModels.has(model))) {

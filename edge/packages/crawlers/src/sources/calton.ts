@@ -5,8 +5,7 @@ const ORIGIN = "https://caltonautoparts.com";
 
 /**
  * Published model routes that return native empty on Calton (`badge: 1`, no cards),
- * bounded by the shared 1% unreachable-model allowance while every other badged
- * empty model fails closed.
+ * bounded by the shared 1% unreachable-model allowance.
  */
 export const CALTON_UNREACHABLE_MODEL_ROUTES: readonly string[] = [
   "/parts/CHEVROLET/CHEVROLET_PASS.",
@@ -105,7 +104,6 @@ export const CALTON_SOURCE = createUrgMakeModelSource({
     stockRule: "nonempty-allow-missing-stock-match-tail-and-card-id",
     titleRule: "oem-model-or-arrival",
     destinationScope: "model-exact",
-    allowNativeEmptyModel: "confirmed-empty",
     unreachableModelRoutes: CALTON_UNREACHABLE_MODEL_ROUTES,
     allowAmpersandDonorParentAlias: true,
   },

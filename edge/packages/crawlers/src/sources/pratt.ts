@@ -110,7 +110,6 @@ export const PRATT_SOURCE = createUrgMakeModelSource({
     titleRule: "pratt-model-or-arrival",
     destinationScope: "model-exact",
     checkInquiryAssertion: "pratt",
-    allowNativeEmptyModel: "fail-if-badged",
     rewriteAmpersandModelRoutes: true,
   },
 });

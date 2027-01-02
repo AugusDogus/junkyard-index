@@ -6,8 +6,7 @@ const ORIGIN = "https://alliedautowrecking.com";
 
 /**
  * Model routes probed on this host to return explicit empty under every
- * spelling, so their badged explicit empties count against the 1% allowance
- * instead of failing the census.
+ * spelling, so their badged explicit empties count against the 1% allowance.
  */
 export const ALLIED_UNREACHABLE_MODEL_ROUTES: readonly string[] = [
   "/parts/CHRYSLER/NEW_YORKER_(FWD)/",
@@ -141,7 +140,6 @@ export const ALLIED_SOURCE = createUrgMakeModelSource({
     titleRule: "pratt-model-or-arrival",
     destinationScope: "model-exact",
     checkInquiryAssertion: "pratt",
-    allowNativeEmptyModel: "fail-if-badged",
     unreachableModelRoutes: ALLIED_UNREACHABLE_MODEL_ROUTES,
     rewriteAmpersandModelRoutes: true,
     encodeParenthesesInModelRoutes: true,

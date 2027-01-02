@@ -113,7 +113,7 @@ export const SCOTTS_SOURCE = createUrgMakeModelSource({
     requireWrapperParity: true,
     requireCardLinkParity: true,
     imageMode: "premium-img-lazy-or-src",
-    emptyMarker: "aps-no-results-block-error",
+    emptyMarker: "aps-no-results-message",
     requireAwaitingPartoutBanner: true,
     modelBindingMode: "breadcrumb-or-h1",
     continuation: {
@@ -130,6 +130,5 @@ export const SCOTTS_SOURCE = createUrgMakeModelSource({
     requireCardIdEqualsTail: true,
     titleRule: "strict-make-or-model",
     destinationScope: "make-prefix",
-    allowNativeEmptyModel: "error",
   },
 });

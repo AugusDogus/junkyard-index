@@ -92,7 +92,6 @@ export interface UrgRecordValidationConfig {
   readonly checkInquiryAssertion?: "none" | "classic" | "pratt" | undefined;
   readonly quarantinedDestinations?: readonly string[] | undefined;
   readonly maxYear?: number | undefined;
-  readonly allowNativeEmptyModel: "confirmed-empty" | "fail-if-badged" | "error";
   readonly unreachableModelRoutes?: readonly string[] | undefined;
   readonly rewriteAmpersandModelRoutes?: boolean | undefined;
   readonly allowAmpersandDonorParentAlias?: boolean | undefined;
@@ -1357,43 +1356,28 @@ export function createUrgMakeModelSource(
           return { empty: { kind: "confirmed-empty" } };
         }
 
-        const allowEmpty = config.records.allowNativeEmptyModel;
-
+        // A model can sell out between its menu and this page. The yard badge,
+        // prior-run and minimum-count floors still catch real loss.
         const isAllowlistedUnreachable =
           (modelMeta?.count ?? 0) > 0 &&
           config.records.unreachableModelRoutes?.includes(modelMeta?.modelPath ?? "") === true;
 
         const updated = nextModelState(0, isAllowlistedUnreachable ? (modelMeta?.count ?? 0) : 0);
 
-        if (
-          allowEmpty === "confirmed-empty" ||
-          (allowEmpty === "fail-if-badged" &&
-            ((modelMeta?.count ?? 1) === 0 || isAllowlistedUnreachable))
-        ) {
-          if (updated.isFinalModelPage && updated.state !== undefined) {
-            const coverageFailure = checkFinalizationCoverage(config, updated.state, ctx.priorRun);
+        if (updated.isFinalModelPage && updated.state !== undefined) {
+          const coverageFailure = checkFinalizationCoverage(config, updated.state, ctx.priorRun);
 
-            if (coverageFailure !== null) {
-              return { yardGuardFailure: coverageFailure, state: updated.state };
-            }
+          if (coverageFailure !== null) {
+            return { yardGuardFailure: coverageFailure, state: updated.state };
           }
-
-          const emptyOutcome: ReadOutcome<UrgMakeModelRow, UrgMakeModelState> = {
-            empty: { kind: "confirmed-empty" },
-            state: updated.state,
-          };
-
-          return emptyOutcome;
         }
 
-        return {
-          yardGuardFailure: {
-            yardCode: config.yard.code,
-            reason: "claimed-total-mismatch",
-            detail: `Badged model ${modelMeta?.modelPath ?? page.key} (count=${modelMeta?.count ?? 0}) returned empty.`,
-          },
+        const emptyOutcome: ReadOutcome<UrgMakeModelRow, UrgMakeModelState> = {
+          empty: { kind: "confirmed-empty" },
           state: updated.state,
         };
+
+        return emptyOutcome;
       }
 
       const updated = nextModelState(parsedPage.cards.length);
