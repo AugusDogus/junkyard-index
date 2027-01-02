@@ -402,6 +402,7 @@ interface StateCase {
   readonly checkSearchCards?: boolean;
   readonly checkThemeToggle?: boolean;
   readonly checkStickyToolbar?: boolean;
+  readonly checkDestructiveContrast?: boolean;
   readonly interact?: (page: Page) => Promise<void>;
 }
 
@@ -2276,6 +2277,10 @@ async function runCase(
       failures.push(...(await auditSearchButtonContrast(page, testCase.theme)));
     }
 
+    if (testCase.checkDestructiveContrast) {
+      failures.push(...(await auditDestructiveContrast(page, testCase.theme)));
+    }
+
     if (testCase.checkSearchCards) {
       const firstVinBtn = page.locator('.guest-vin button[aria-label^="Copy VIN"]').first();
 
@@ -2458,28 +2463,21 @@ const CONTRAST_AUDIT_STATES: readonly PseudoAuditState[] = [
   { label: "hover+active", pseudos: ["hover", "active"] },
 ];
 
+const RESTING_ONLY_STATE: readonly PseudoAuditState[] = [{ label: "resting", pseudos: [] }];
+
 /**
- * Measures real browser-computed WCAG 2.1 contrast ratios for every visible, enabled control
- * inside `/search` surfaces across resting, `:hover`, `:focus-visible`, and `:active` states.
+ * Measures real browser-computed WCAG 2.1 contrast ratios for visible elements matching
+ * `selector` across the requested CSS pseudo-class states.
  */
-async function auditSearchButtonContrast(
+async function auditElementContrast(
   page: Page,
   theme: "dark" | "light",
+  selector: string,
+  states: readonly PseudoAuditState[],
+  requireMatch = false,
 ): Promise<readonly string[]> {
-  const targets = await page.evaluate(() => {
-    const controls = [
-      ...document.querySelectorAll<HTMLElement>(
-        [
-          ".guest-search button:not(.guest-photo-trigger):not([data-slot='checkbox'])",
-          ".guest-search a.guest-btn-primary",
-          ".guest-search dialog.saved-dialog button:not([data-slot='checkbox'])",
-          ".guest-search dialog.saved-dialog a.saved-btn-primary",
-          ".guest-location-dialog button:not([data-slot='checkbox'])",
-          ".guest-location-dialog a.guest-btn-primary",
-          '[data-slot="dialog-content"] button:not([data-slot="checkbox"])',
-        ].join(", "),
-      ),
-    ];
+  const targets = await page.evaluate((sel) => {
+    const controls = [...document.querySelectorAll<HTMLElement>(sel)];
 
     const seen = new Set<HTMLElement>();
     const list: Array<{ readonly idx: number; readonly label: string }> = [];
@@ -2513,9 +2511,13 @@ async function auditSearchButtonContrast(
     }
 
     return list;
-  });
+  }, selector);
 
-  if (targets.length === 0) return [];
+  if (targets.length === 0) {
+    return requireMatch
+      ? [`Contrast [${theme}]: expected visible element matching ${selector}`]
+      : [];
+  }
 
   const cdp = await page.context().newCDPSession(page);
   const issues: string[] = [];
@@ -2543,7 +2545,7 @@ async function auditSearchButtonContrast(
       if (!nodeId) continue;
 
       try {
-        for (const state of CONTRAST_AUDIT_STATES) {
+        for (const state of states) {
           await cdp.send("CSS.forcePseudoState", {
             nodeId,
             forcedPseudoClasses: [...state.pseudos],
@@ -2646,6 +2648,56 @@ async function auditSearchButtonContrast(
   }
 
   return issues;
+}
+
+/**
+ * Measures real browser-computed WCAG 2.1 contrast ratios for every visible, enabled control
+ * inside `/search` surfaces across resting, `:hover`, `:focus-visible`, and `:active` states.
+ */
+async function auditSearchButtonContrast(
+  page: Page,
+  theme: "dark" | "light",
+): Promise<readonly string[]> {
+  return auditElementContrast(
+    page,
+    theme,
+    [
+      ".guest-search button:not(.guest-photo-trigger):not([data-slot='checkbox'])",
+      ".guest-search a.guest-btn-primary",
+      ".guest-search dialog.saved-dialog button:not([data-slot='checkbox'])",
+      ".guest-search dialog.saved-dialog a.saved-btn-primary",
+      ".guest-location-dialog button:not([data-slot='checkbox'])",
+      ".guest-location-dialog a.guest-btn-primary",
+      '[data-slot="dialog-content"] button:not([data-slot="checkbox"])',
+    ].join(", "),
+    CONTRAST_AUDIT_STATES,
+  );
+}
+
+/**
+ * Measures real browser-computed WCAG 2.1 contrast ratios for destructive alerts, headings,
+ * and interactive destructive buttons across resting and interactive pseudo-states.
+ */
+async function auditDestructiveContrast(
+  page: Page,
+  theme: "dark" | "light",
+): Promise<readonly string[]> {
+  const staticIssues = await auditElementContrast(
+    page,
+    theme,
+    '[role="alert"], .text-destructive:not(button):not(a)',
+    RESTING_ONLY_STATE,
+    true,
+  );
+
+  const buttonIssues = await auditElementContrast(
+    page,
+    theme,
+    'button.text-destructive, button[aria-label^="Delete"]',
+    CONTRAST_AUDIT_STATES,
+  );
+
+  return [...staticIssues, ...buttonIssues];
 }
 
 const SEARCH_CONTRAST_THEMES: readonly ("light" | "dark")[] = ["light", "dark"];
@@ -2789,6 +2841,33 @@ const SEARCH_CONTRAST_MATRIX: readonly StateCase[] = SEARCH_CONTRAST_THEMES.flat
     interact: async (page) => {
       await page.getByRole("button", { name: /^Filters/u }).click();
       await page.getByRole("button", { name: /Set location|ZIP/u }).click();
+    },
+  },
+  {
+    name: `contrast-subscribe-destructive-alerts-${theme}`,
+    path: "/subscribe?tier=full&interval=monthly&declined=prepaid",
+    viewport: DESKTOP,
+    theme,
+    signedIn: true,
+    billingOverview: "none",
+    expectText: "Prepaid cards do not work for subscriptions.",
+    checkDestructiveContrast: true,
+    interact: async (page) => {
+      await page.getByRole("button", { name: /Continue to (?:Polar )?checkout|Start 7/u }).click();
+      await page.getByText("Check the box above to confirm renewal terms and continue.").waitFor();
+    },
+  },
+  {
+    name: `contrast-settings-destructive-button-${theme}`,
+    path: "/settings/account",
+    viewport: DESKTOP,
+    theme,
+    signedIn: true,
+    expectText: "Delete account",
+    checkDestructiveContrast: true,
+    interact: async (page) => {
+      await page.locator("#delete-confirm").fill("DELETE");
+      await page.locator("button.text-destructive:not(:disabled)").waitFor();
     },
   },
 ]);

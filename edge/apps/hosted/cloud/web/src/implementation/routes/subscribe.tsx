@@ -323,7 +323,7 @@ function Subscribe() {
       {checkoutError && (
         <p
           role="alert"
-          className="border-destructive/30 bg-destructive/10 dark:text-destructive mb-4 rounded-lg border p-3 text-sm text-red-700"
+          className="border-destructive/30 bg-destructive/10 text-destructive mb-4 rounded-lg border p-3 text-sm"
         >
           {checkoutError}
         </p>

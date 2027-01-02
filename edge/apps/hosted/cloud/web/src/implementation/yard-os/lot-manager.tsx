@@ -396,7 +396,7 @@ export function LotManager({
                   onCrush(crushCandidate.id);
                   setCrushCandidate(null);
                 }}
-                className="yard-press min-h-12 flex-1 rounded-xl bg-red-600 px-4 text-sm font-bold text-white"
+                className="yard-press min-h-12 flex-1 rounded-xl bg-red-700 px-4 text-sm font-bold text-white"
               >
                 Confirm Crush
               </button>
