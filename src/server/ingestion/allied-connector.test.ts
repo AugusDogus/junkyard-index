@@ -191,7 +191,7 @@ test("Allied applies the unchanged previous complete inventory drift guard befor
   }
 });
 
-test("Allied refuses to publish when a badged model or make reads as an explicit empty", async () => {
+test("Allied accepts a one-car empty model page and refuses larger badged empties", async () => {
   const ilx = alliedFixture("model-ilx");
   const deck = alliedElements(ilx, "div", (tag) =>
     alliedClass(tag, "card-deck"),
@@ -201,33 +201,48 @@ test("Allied refuses to publish when a badged model or make reads as an explicit
     deck.body,
     '<div class="alert alert-warning" role="alert"><h3>No Results Found. Try Browsing Our Parts Or Search Again</h3></div>',
   );
-  for (const [route, detail] of [
-    [
-      ALLIED_ORIGIN + "/parts/ACURA/ILX/",
-      "model /parts/ACURA/ILX/ advertises 1 donor but /parts/ACURA/ILX/ returned an explicit",
-    ],
-    [
-      ALLIED_ORIGIN + "/parts/ACURA",
-      "make /parts/ACURA advertises 11 donors but its model directory is an explicit",
-    ],
-  ] as const) {
-    const h = harness();
-    h.docs.set(route, empty);
+  const model = ALLIED_ORIGIN + "/parts/ACURA/ILX/";
+  const make = ALLIED_ORIGIN + "/parts/ACURA";
+  const crawl = async (h: ReturnType<typeof harness>) => {
     let cursor: unknown = undefined;
-    let outcome: Either.Either<unknown, { message: string }> | null = null;
-    while (outcome === null) {
+    for (;;) {
       const chunk = await Effect.runPromise(
         Effect.either(
           streamAlliedInventory({ ...h.options, startCursor: cursor }),
         ),
       );
       if (Either.isLeft(chunk) || chunk.right.status === "complete")
-        outcome = chunk;
-      else cursor = chunk.right.cursor;
+        return chunk;
+      cursor = chunk.right.cursor;
     }
+  };
+
+  const oneCar = harness();
+  oneCar.docs.set(model, empty);
+  expect(Either.isRight(await crawl(oneCar))).toBe(true);
+  expect(oneCar.batches.flat().length).toBeGreaterThan(0);
+
+  for (const badge of [2, 10, "make"] as const) {
+    const h = harness();
+    if (badge === "make") h.docs.set(make, empty);
+    else {
+      const menu = h.docs.get(make) ?? "";
+      const changed = menu.replace(
+        /(parts\/ACURA\/ILX\/"[\s\S]*?<span\b[^>]*>\s*)1(\s*<\/span>)/,
+        `$1${badge}$2`,
+      );
+      expect(changed).not.toBe(menu);
+      h.docs.set(make, changed);
+      h.docs.set(model, empty);
+    }
+    const outcome = await crawl(h);
     expect(Either.isLeft(outcome)).toBe(true);
     if (Either.isLeft(outcome)) {
-      expect(outcome.left.message).toContain(detail);
+      expect(outcome.left.message).toContain(
+        badge === "make"
+          ? "make /parts/ACURA advertises 11 donors but its model directory is an explicit"
+          : `model /parts/ACURA/ILX/ advertises ${badge} donors but /parts/ACURA/ILX/ returned an explicit`,
+      );
       expect(outcome.left.message).toContain("Prior inventory is preserved");
     }
     expect(h.batches).toEqual([]);

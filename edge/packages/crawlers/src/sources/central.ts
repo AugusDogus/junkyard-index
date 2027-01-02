@@ -107,6 +107,7 @@ export const CENTRAL_SOURCE = createUrgMakeModelSource({
     },
   },
   records: {
+    maxEmptyModelBadge: 1,
     imagePrefix: "https://da8h1v3w8q6n5.cloudfront.net/dd15/images/",
     imageMode: "prefix-stock-numbered",
     imageExtensions: "jpg-jpeg-png-webp",

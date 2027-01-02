@@ -92,6 +92,8 @@ export interface UrgRecordValidationConfig {
   readonly checkInquiryAssertion?: "none" | "classic" | "pratt" | undefined;
   readonly quarantinedDestinations?: readonly string[] | undefined;
   readonly maxYear?: number | undefined;
+  /** Largest badge an empty model page may carry, outside unreachable routes. Unset means any. */
+  readonly maxEmptyModelBadge?: number | undefined;
   readonly unreachableModelRoutes?: readonly string[] | undefined;
   readonly rewriteAmpersandModelRoutes?: boolean | undefined;
   readonly allowAmpersandDonorParentAlias?: boolean | undefined;
@@ -1356,13 +1358,28 @@ export function createUrgMakeModelSource(
           return { empty: { kind: "confirmed-empty" } };
         }
 
-        // A model can sell out between its menu and this page. The yard badge,
-        // prior-run and minimum-count floors still catch real loss.
+        // A model can sell out between its menu and this page.
         const isAllowlistedUnreachable =
           (modelMeta?.count ?? 0) > 0 &&
           config.records.unreachableModelRoutes?.includes(modelMeta?.modelPath ?? "") === true;
 
         const updated = nextModelState(0, isAllowlistedUnreachable ? (modelMeta?.count ?? 0) : 0);
+        const maxBadge = config.records.maxEmptyModelBadge;
+
+        if (
+          !isAllowlistedUnreachable &&
+          maxBadge !== undefined &&
+          (modelMeta?.count ?? 0) > maxBadge
+        ) {
+          return {
+            yardGuardFailure: {
+              yardCode: config.yard.code,
+              reason: "claimed-total-mismatch",
+              detail: `Badged model ${modelMeta?.modelPath ?? page.key} (count=${modelMeta?.count ?? 0}) returned empty.`,
+            },
+            state: updated.state,
+          };
+        }
 
         if (updated.isFinalModelPage && updated.state !== undefined) {
           const coverageFailure = checkFinalizationCoverage(config, updated.state, ctx.priorRun);

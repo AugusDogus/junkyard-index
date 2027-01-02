@@ -82,7 +82,7 @@ export interface UrgCardParseConfig {
     | "h3-no-results"
     | "text-no-results"
     | "alert-warning-no-results";
-  readonly emptyHeadingTag?: "h1" | "h2" | undefined;
+  readonly emptyHeadingTag?: "h1" | "h2" | "title" | undefined;
   readonly emptyHeadingSuffix?: string | undefined;
   readonly allowAmpersandEmptyHeadingVariant?: boolean | undefined;
   readonly requireAwaitingPartoutBanner?: boolean | undefined;
@@ -503,7 +503,7 @@ function checkEmptyModelHeading(
   html: string,
   make: UrgControl,
   model: UrgControl,
-  tag: "h1" | "h2",
+  tag: "h1" | "h2" | "title",
   suffix: string,
   allowAmpersandVariant: boolean,
 ): void {
@@ -511,7 +511,7 @@ function checkEmptyModelHeading(
   const headings = [...html.matchAll(re)].map((m) => decodeHtmlText(m[1] ?? ""));
   const expected = new Set<string>([`Used ${make.label} ${model.label}${suffix}`.toLowerCase()]);
 
-  if (model.label.startsWith(`${make.label} `)) {
+  if (model.label === make.label || model.label.startsWith(`${make.label} `)) {
     expected.add(`Used ${model.label}${suffix}`.toLowerCase());
   }
 
@@ -635,15 +635,12 @@ function parsePremiumCards(
       { rejectNestedMatch: true },
     );
 
-    if (explicitEmpty && initialBlocks.length === 0) {
-      return { cards: [], nativeEmpty: true };
-    }
-
     if (explicitEmpty && initialBlocks.length > 0) {
       throw new Error("Model page contradicts empty marker with donor cards.");
     }
 
     if (
+      !explicitEmpty &&
       config.requireAwaitingPartoutBanner === true &&
       !decodeHtmlText(regionHtml).replaceAll("’", "'").includes(AWAITING_PARTOUT_TEXT)
     ) {
@@ -657,6 +654,9 @@ function parsePremiumCards(
       context.model,
       config.modelBindingMode ?? "none",
     );
+
+    // Bound first, so another model's empty page is never accepted.
+    if (explicitEmpty) return { cards: [], nativeEmpty: true };
   }
 
   const blocks = extractBalancedElements(

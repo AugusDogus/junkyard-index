@@ -11,7 +11,8 @@ import { CENTRAL_SOURCE } from "./central.ts";
 import { PRATT_SOURCE } from "./pratt.ts";
 import { SCOTTS_SOURCE } from "./scotts.ts";
 
-const CARS = 19;
+// Enough cars that a badge-10 empty page still clears the 95% badge floor.
+const CARS = 200;
 const PREMIUM_EMPTY = `<div class="aps-no-results__message"><p class="mb-0">No Results.. Try Browsing Our Parts Or Search Again</p></div>`;
 const CLASSIC_EMPTY = `<h3>No Results Found. Try Browsing Our Parts Or Search Again</h3>`;
 const BANNER = `<p>Some vehicles may not show parts available if we haven't parted them out yet.</p>`;
@@ -106,6 +107,21 @@ const CLASSIC: readonly Site[] = [
 
 function doc(site: Site, body: string, title = "Yard", urgid = site.urgid): string {
   return `<!doctype html><html><head><title>${title}</title><script>var urgid='${urgid}';${site.head ?? ""}</script></head><body>${site.chrome}${body}</body></html>`;
+}
+
+/** A native empty page that identifies itself as `model`'s page. */
+function emptyPage(site: Site, model: string) {
+  if (CLASSIC.includes(site)) {
+    const heading = `Used HONDA ${model} - ${site.name === "pratt" ? "Pratt's Auto Salvage" : "Allied Auto Wrecking"}`;
+    const h1 = site.name === "allied" ? `<h1>${heading}</h1>` : "";
+
+    return doc(site, `${h1}<div id="iiscont">${CLASSIC_EMPTY}</div>`, heading);
+  }
+
+  return doc(
+    site,
+    `<a class="breadcrumb-item" href="${site.origin}/used-parts/HONDA/${model}/">${model}</a><div class="aps-parts-main" data-type="vehicles">${PREMIUM_EMPTY}</div>`,
+  );
 }
 
 /** One make, one stocked model, and one badged model whose page is `soldOutPage`. */
@@ -233,21 +249,26 @@ function heldReason(outcome: ChunkRunOutcome): string | null {
 }
 
 describe.each([...PREMIUM, ...CLASSIC])("$name sold-out model page", (site) => {
-  const empty = CLASSIC.includes(site)
-    ? `<h1>Used HONDA CIVIC</h1><div id="iiscont">${CLASSIC_EMPTY}</div>`
-    : `<div class="aps-parts-main" data-type="vehicles">${PREMIUM_EMPTY}</div>`;
-
-  test("publishes the other models when one model page is completely empty", async () => {
-    const res = await crawl(site, sitePages(site, 1, doc(site, empty)));
+  test("publishes the other models when a one-car model page is completely empty", async () => {
+    const res = await crawl(site, sitePages(site, 1, emptyPage(site, "CIVIC")));
 
     expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
     expect(res.vehicles).toHaveLength(CARS);
   });
 
-  test("holds the yard on a truncated, unowned or error model page", async () => {
+  test.each([2, 10])("holds the yard when a badge-%d model page is empty", async (badge) => {
+    const res = await crawl(site, sitePages(site, badge, emptyPage(site, "CIVIC")));
+
+    expect(heldReason(res.finalOutcome)).toBe("claimed-total-mismatch");
+  });
+
+  test("holds the yard on a mismatched, truncated, unowned or error model page", async () => {
+    const valid = emptyPage(site, "CIVIC");
+
     const badPages = [
-      doc(site, empty).replace("</body></html>", ""),
-      doc(site, empty, "Yard", "ZZ99"),
+      emptyPage(site, "ACCORD"),
+      valid.replace("</body></html>", ""),
+      valid.replace(`var urgid='${site.urgid}'`, "var urgid='ZZ99'"),
       doc(site, `<div id="iiscont"><p>Database error. Please try again.</p></div>`),
     ];
 
@@ -258,13 +279,9 @@ describe.each([...PREMIUM, ...CLASSIC])("$name sold-out model page", (site) => {
     }
   });
 
-  test("holds the yard when empty pages exceed the badge floor or break the minimum count", async () => {
-    const overFloor = await crawl(site, sitePages(site, 2, doc(site, empty)));
+  test("holds the yard when a sold-out model leaves it under the minimum count", async () => {
+    const res = await crawl(site, sitePages(site, 1, emptyPage(site, "CIVIC")), CARS + 1);
 
-    expect(heldReason(overFloor.finalOutcome)).toBe("claimed-total-mismatch");
-
-    const underMinimum = await crawl(site, sitePages(site, 1, doc(site, empty)), CARS + 1);
-
-    expect(heldReason(underMinimum.finalOutcome)).toBe("below-minimum-floor");
+    expect(heldReason(res.finalOutcome)).toBe("below-minimum-floor");
   });
 });

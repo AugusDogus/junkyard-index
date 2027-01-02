@@ -123,6 +123,7 @@ export const SCOTTS_SOURCE = createUrgMakeModelSource({
     },
   },
   records: {
+    maxEmptyModelBadge: 1,
     imagePrefix: "https://da8h1v3w8q6n5.cloudfront.net/cc68/images/",
     imageMode: "prefix-card-id-numbered",
     imageExtensions: "jpg-jpeg-png-webp",
