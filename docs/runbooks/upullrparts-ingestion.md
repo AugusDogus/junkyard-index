@@ -351,7 +351,8 @@ up Kernel refuses every browser with HTTP 403, so all of them stop.
 
 - Every U Pull R Parts browser is recorded in `kernel_browser_usage` (from
   before its create to its delete; one never closed counts its longest
-  possible life, 420 s), at $0.0001333 a headful second. A failed chunk reports
+  possible life, 300 s = 240 s `CONTAINER_CHUNK_TIMEOUT_MS` + 60 s Kernel idle
+  timeout), at $0.0001333 a headful second. A failed chunk reports
   its browsers with its HTTP 500. A reply that never arrives, as at the Worker's
   timeout, leaves the row the Worker saved before the chunk
   (`kernel-chunk:upullrparts:<run>`), which bills the whole time it waited, at

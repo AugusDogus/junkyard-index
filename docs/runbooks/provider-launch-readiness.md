@@ -278,9 +278,11 @@ inside a turn still takes a host slot (`sharedProviderHostSlot`), which waits
 out the gap after the turn's previous request and records its own end; a client
 that makes one raw request per turn uses `sharedProviderHostRequest`.
 
-A chunk ends within six minutes of wall time: 800 seconds of function, less a
-step that can start inline five minutes into its invocation, less 140 seconds
-for the cursor and checkpoint writes around it. A turn waits only while its
+A synchronous chunk ends within three minutes of wall time
+(`CONTAINER_CHUNK_WALL_LIMIT_MS` = 180 seconds, derived from Cloudflare's
+240-second `CONTAINER_CHUNK_TIMEOUT_MS` less the 60-second
+`CONTAINER_CHUNK_CHECKPOINT_RESERVE_MS` for browser teardown, cursor packing,
+response delivery, and R2 checkpoint writes). A turn waits only while its
 estimated requests still fit before that limit, and work still running at the
 limit is interrupted. Such a turn is deferred: nothing from it is accepted and
 its lease is released. A chunk that already advanced returns its validated

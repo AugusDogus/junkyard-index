@@ -45,7 +45,7 @@ interface MidwayOptions<E, R> {
 export type MidwayStreamResult = ConnectorChunkResult<"midway", MidwayCursor>;
 
 /**
- * Start no new native request after this much of the five-minute chunk
+ * Start no new native request after this much of the three-minute chunk
  * limit. Midway shares the URG host slot, so one request can wait well beyond
  * its own latency; the remainder covers that wait plus the 25-second request.
  */

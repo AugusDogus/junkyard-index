@@ -64,7 +64,7 @@ const PICKAPARTVA_MAX_REQUESTS = PICKAPARTVA_MAX_PAGES + 3;
  * that waited long reaches the chunk horizon first and the chunk is deferred
  * whole; neither advances a checkpoint. Set-date searches cost about 10 s
  * each, so a census with six tie dates (November 24) cannot also run them
- * inside the five-minute work limit. */
+ * inside the three-minute work limit. */
 const PICKAPARTVA_TURN_REQUESTS = PICKAPARTVA_MAX_REQUESTS;
 export type PickapartvaStreamResult = ConnectorChunkResult<
   "pickapartva",
@@ -405,8 +405,8 @@ export function streamPickapartvaInventoryWithRequestGate<E, R>(
     } satisfies PickapartvaStreamResult;
   }).pipe(
     // Measured reads put this census at about 225 s of provider work (see
-    // PICKAPARTVA_TURN_REQUESTS). A census past five minutes fails here unless
-    // its turn reached the chunk horizon first.
+    // PICKAPARTVA_TURN_REQUESTS). A census past the three-minute wall limit
+    // fails here unless its turn reached the chunk horizon first.
     ProviderChunkClock.deadline({
       duration: PROVIDER_CHUNK_WALL_LIMIT,
       onTimeout: () =>

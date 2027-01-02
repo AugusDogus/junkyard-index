@@ -80,7 +80,9 @@ rejection denominator. No inventory is emitted until the entire graph and all
 closing controls pass. Durable reconciliation requires an explicit complete
 cursor and repeats the shared validation gates.
 
-Each chunk permits at most four physical GETs and four minutes. The adapter
+Each chunk permits at most four physical GETs and three minutes
+(`PROVIDER_CHUNK_WALL_LIMIT`), stopping before another GET if less than
+`ALLIED_PAGE_WORK_BUDGET_MS` (52 s) remains. The adapter
 uses a current browser User-Agent, manual redirects, complete owned HTTP 200
 HTML, a combined 45-second request/body deadline and a 2 MiB document cap.
 A shared serial gate waits two seconds after each complete response, including

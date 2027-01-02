@@ -638,3 +638,35 @@ test("Allied reads through its browser session via edge landing and same-origin 
     globalThis.fetch = original;
   }
 });
+
+test("Allied stops starting new pages and checkpoints cleanly when remaining chunk work drops below ALLIED_PAGE_WORK_BUDGET_MS", async () => {
+  const h = harness();
+  let calls = 0;
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.fork(
+        streamAlliedInventory({
+          ...h.options,
+          maxPages: 4,
+          readPage: (url) => {
+            calls += 1;
+            const raw = h.docs.get(url);
+            if (raw === undefined)
+              return Effect.fail(AlliedResult.error("fixture", url));
+            // 3 pages x 45 s = 135 s leaves 45 s < ALLIED_PAGE_WORK_BUDGET_MS (52 s),
+            // so page 4 is deferred to the next chunk instead of blowing the 180 s limit.
+            return Effect.sleep("45 seconds").pipe(Effect.as(raw));
+          },
+        }),
+      );
+      for (let step = 0; step < 190; step += 1) {
+        yield* TestClock.adjust("1 second");
+      }
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestContext.TestContext)),
+  );
+  expect(result.status).toBe("paused");
+  expect(result.pagesProcessed).toBe(3);
+  expect(calls).toBe(3);
+  expect(result.errors).toEqual([]);
+});

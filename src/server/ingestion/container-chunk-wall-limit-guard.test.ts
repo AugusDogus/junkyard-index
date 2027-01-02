@@ -8,6 +8,7 @@ import {
 } from "@junkyard-index/inventory/chunk-limits";
 import { Duration } from "effect";
 import { CONTAINER_ONLY_SOURCES } from "../../../scripts/ingestion-http-worker/container-only-sources";
+import { ALLIED_PAGE_WORK_BUDGET_MS } from "./allied-connector";
 import { BYOT_CHUNK_WORK_MS } from "./byot-connector";
 import { CITYMOTORS_CHUNK_DEADLINE_MS } from "./citymotors-connector";
 import { HOLLANDERSTORES_CHUNK_WALL_LIMIT } from "./hollanderstores-connector";
@@ -20,8 +21,12 @@ import { KERNEL_MAX_BROWSER_MS } from "./kernel-usage";
 import { MIDWAY_CHUNK_SOFT_MS } from "./midway-connector";
 import { PICKAPARTVA_SEARCH_CHUNK_SOFT_MS } from "./pickapartva-connector";
 import { PROVIDER_CHUNK_WALL_LIMIT } from "./provider-chunk-clock";
+import { UPULLIT_DAVIE_PAGE_WORK_BUDGET_MS } from "./upullit-davie-connector";
 import { UPULLRPARTS_CHUNK_WORK_LIMIT } from "./upullrparts-connector";
-import { URGIIS_LAST_PAGE_END_MS } from "./urgiis-run";
+import {
+  URGIIS_LAST_PAGE_END_MS,
+  URGIIS_PAGE_END_HEADROOM_MS,
+} from "./urgiis-run";
 
 const INGESTION_DIR = import.meta.dir;
 
@@ -35,7 +40,10 @@ const KNOWN_DURATION_CONSTANTS_MS: Readonly<Record<string, number>> = {
   CITYMOTORS_CHUNK_DEADLINE_MS,
   BYOT_CHUNK_WORK_MS,
   URGIIS_LAST_PAGE_END_MS,
+  URGIIS_PAGE_END_HEADROOM_MS,
 };
+
+const MIN_INNER_CUTOFF_HEADROOM_MS = 20_000;
 
 const PAGE_COUNT_BOUNDED_CONTAINER_SOURCES = new Set<string>([
   "row52",
@@ -117,11 +125,14 @@ function parseNumericMs(
       Number((mulMatch[2] ?? "").replaceAll("_", ""))
     );
   }
-  const subMatch = /^([A-Z0-9_]+)\s*-\s*(\d+(?:_\d+)*)$/u.exec(cleaned);
+  const subMatch = /^([A-Z0-9_]+)\s*-\s*([A-Z0-9_]+|\d+(?:_\d+)*)$/u.exec(
+    cleaned,
+  );
   if (subMatch) {
     const left = parseDurationLiteralMs(subMatch[1] ?? "", fileSource, seen);
-    if (left === null) return null;
-    return left - Number((subMatch[2] ?? "").replaceAll("_", ""));
+    const right = parseDurationLiteralMs(subMatch[2] ?? "", fileSource, seen);
+    if (left === null || right === null) return null;
+    return left - right;
   }
   return null;
 }
@@ -223,6 +234,69 @@ describe("container chunk wall-limit CI guard", () => {
         ms,
         `${name} (${ms} ms) must be <= CONTAINER_CHUNK_WALL_LIMIT_MS (${CONTAINER_CHUNK_WALL_LIMIT_MS} ms)`,
       ).toBeLessThanOrEqual(CONTAINER_CHUNK_WALL_LIMIT_MS);
+    }
+  });
+
+  test("inner page cutoffs and soft deadlines stay strictly below CONTAINER_CHUNK_WALL_LIMIT_MS with pacing headroom", () => {
+    const maxInnerCutoffMs =
+      CONTAINER_CHUNK_WALL_LIMIT_MS - MIN_INNER_CUTOFF_HEADROOM_MS;
+
+    const exportedCutoffs: ReadonlyArray<readonly [string, number]> = [
+      ["URGIIS_LAST_PAGE_END_MS", URGIIS_LAST_PAGE_END_MS],
+      ["PICKAPARTVA_SEARCH_CHUNK_SOFT_MS", PICKAPARTVA_SEARCH_CHUNK_SOFT_MS],
+      ["MIDWAY_CHUNK_SOFT_MS", MIDWAY_CHUNK_SOFT_MS],
+    ];
+    for (const [name, ms] of exportedCutoffs) {
+      expect(
+        ms,
+        `${name} (${ms} ms) must leave at least ${MIN_INNER_CUTOFF_HEADROOM_MS} ms headroom below CONTAINER_CHUNK_WALL_LIMIT_MS (${CONTAINER_CHUNK_WALL_LIMIT_MS} ms)`,
+      ).toBeLessThanOrEqual(maxInnerCutoffMs);
+    }
+
+    expect(ALLIED_PAGE_WORK_BUDGET_MS).toBeGreaterThan(0);
+    expect(ALLIED_PAGE_WORK_BUDGET_MS).toBeLessThan(
+      CONTAINER_CHUNK_WALL_LIMIT_MS,
+    );
+    expect(UPULLIT_DAVIE_PAGE_WORK_BUDGET_MS).toBeGreaterThan(0);
+    expect(UPULLIT_DAVIE_PAGE_WORK_BUDGET_MS).toBeLessThan(
+      CONTAINER_CHUNK_WALL_LIMIT_MS,
+    );
+
+    // Scan every *_CHUNK_SOFT_DEADLINE_MS, *_CHUNK_START_CUTOFF_MS, and
+    // CRAWL_DEADLINE across src/server/ingestion/ so no connector can ever
+    // equal or exceed the outer 180 s chunk wall limit.
+    const files = readdirSync(INGESTION_DIR)
+      .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
+      .sort();
+    const scannedCutoffs: Array<{
+      readonly file: string;
+      readonly name: string;
+      readonly ms: number | null;
+    }> = [];
+    for (const file of files) {
+      const src = readFileSync(path.join(INGESTION_DIR, file), "utf8");
+      const re =
+        /(?:export\s+)?const\s+([A-Z0-9_]+(?:CHUNK_SOFT_DEADLINE_MS|CHUNK_START_CUTOFF_MS|LAST_PAGE_END_MS|CRAWL_DEADLINE))\s*=\s*([^;]+);/gu;
+      for (const match of src.matchAll(re)) {
+        const name = match[1] ?? "";
+        const raw = (match[2] ?? "").trim();
+        scannedCutoffs.push({
+          file,
+          name,
+          ms: parseDurationLiteralMs(raw, src),
+        });
+      }
+    }
+    expect(scannedCutoffs.length).toBeGreaterThanOrEqual(10);
+    for (const entry of scannedCutoffs) {
+      expect(
+        entry.ms,
+        `Unresolved inner cutoff ${entry.name} in ${entry.file}`,
+      ).not.toBeNull();
+      expect(
+        entry.ms ?? Infinity,
+        `Inner cutoff ${entry.name} in ${entry.file} (${entry.ms} ms) must be <= ${maxInnerCutoffMs} ms (at least ${MIN_INNER_CUTOFF_HEADROOM_MS} ms below ${CONTAINER_CHUNK_WALL_LIMIT_MS} ms)`,
+      ).toBeLessThanOrEqual(maxInnerCutoffMs);
     }
   });
 

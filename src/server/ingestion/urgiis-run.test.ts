@@ -2003,4 +2003,96 @@ describe("Boat circuit breaker and fail-fast in parallel runs", () => {
     expect(seenPacing).toEqual([8_000]);
     expect(Date.now() - startedAt).toBeLessThan(2_000);
   });
+
+  test.each([2_200, 8_000])(
+    "hung second page with %i ms pacing finalizer returns a clean paused checkpoint instead of tripping the 180 s outer chunk deadline",
+    async (pacingMs) => {
+      const tenant: UrgiisTenant = { ...fixtureTenant("paced-hung-2"), pacingMs };
+      let calls = 0;
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.fork(
+            streamUrgiisRun({
+              tenants: [tenant],
+              now: 1_700_000_000_000,
+              maxPages: 3,
+              readPage: (url, current) => {
+                calls += 1;
+                if (calls === 1) {
+                  return Effect.succeed(fixturePage(url, current)).pipe(
+                    Effect.ensuring(Effect.sleep(`${pacingMs} millis`)),
+                  );
+                }
+                return Effect.never.pipe(
+                  Effect.ensuring(Effect.sleep(`${pacingMs} millis`)),
+                );
+              },
+              onBatch: () => Effect.void,
+            }),
+          );
+          for (let step = 0; step < 190; step += 1) {
+            yield* TestClock.adjust("1 second");
+          }
+          return yield* Fiber.join(fiber);
+        }).pipe(Effect.provide(TestContext.TestContext)),
+      );
+      expect(calls).toBe(2);
+      expect(result.status).toBe("paused");
+      expect(result.pagesProcessed).toBe(1);
+      expect(result.errors).toEqual([]);
+    },
+  );
+
+  test.each([2_200, 8_000])(
+    "hung first page with %i ms pacing finalizer records the failed read and preserves sibling yard progress instead of tripping the 180 s outer chunk deadline",
+    async (pacingMs) => {
+      const healthy: UrgiisTenant = {
+        ...fixtureTenant("paced-healthy"),
+        pacingMs,
+      };
+      const hung: UrgiisTenant = { ...fixtureTenant("paced-hung-1"), pacingMs };
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.fork(
+            streamUrgiisRun({
+              tenants: [healthy, hung],
+              now: 1_700_000_000_000,
+              maxPages: 1,
+              readPage: (url, current) =>
+                current.code === hung.code
+                  ? Effect.never.pipe(
+                      Effect.ensuring(Effect.sleep(`${pacingMs} millis`)),
+                    )
+                  : Effect.succeed(fixturePage(url, current)).pipe(
+                      Effect.ensuring(Effect.sleep(`${pacingMs} millis`)),
+                    ),
+              onBatch: () => Effect.void,
+            }),
+          );
+          for (let step = 0; step < 190; step += 1) {
+            yield* TestClock.adjust("1 second");
+          }
+          return yield* Fiber.join(fiber);
+        }).pipe(Effect.provide(TestContext.TestContext)),
+      );
+      expect(result.status).toBe("paused");
+      expect(result.pagesProcessed).toBeGreaterThanOrEqual(1);
+      expect(result.cursor.phase).not.toBe("complete");
+      if (result.cursor.phase === "complete") {
+        throw new Error("Expected paused run cursor");
+      }
+      const healthyActive = result.cursor.active.find(
+        (entry) => entry.code === healthy.code,
+      );
+      expect(healthyActive).toBeDefined();
+      const hungActive = result.cursor.active.find(
+        (entry) => entry.code === hung.code,
+      );
+      expect(hungActive).toBeDefined();
+      if (!hungActive || hungActive.cursor.phase === "complete") {
+        throw new Error("Expected active non-complete cursor for hung tenant");
+      }
+      expect(hungActive.cursor.failedReads?.attempts).toBe(1);
+    },
+  );
 });

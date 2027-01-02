@@ -39,7 +39,7 @@ export type HyperbrowserSource = (typeof HYPERBROWSER_SOURCES)[number];
 
 /** Hyperbrowser stops every session this long after creation, even when its
  * stop call fails or the process that opened it dies. Chunks end within the
- * six-minute chunk wall limit. */
+ * three-minute chunk wall limit (`PROVIDER_CHUNK_WALL_LIMIT`). */
 export const HYPERBROWSER_SESSION_TIMEOUT_MINUTES = 10;
 
 /** What callers use of a created session. */

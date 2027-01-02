@@ -18,7 +18,11 @@ import { transformUpullitDavieVehicle } from "./upullit-davie-transform";
 import type { CanonicalVehicle } from "./types";
 
 const PAGE_CONCURRENCY = 2;
-const PAGE_CHUNK_SIZE = 24;
+/** Remaining chunk work required before starting another concurrent page wave
+ * after page 1: one 30 s browser request timeout plus 15 s retry/teardown
+ * headroom so the chunk checkpoints cleanly inside `PROVIDER_CHUNK_WALL_LIMIT`
+ * (180 s) instead of failing mid-chunk. */
+export const UPULLIT_DAVIE_PAGE_WORK_BUDGET_MS = 45_000;
 export { UPULLIT_DAVIE_MAX_CATALOG_PAGES };
 
 export type UpullitDavieStreamCursor = UpullitDavieCursorState;
@@ -129,8 +133,15 @@ export function streamUpullitDavieInventoryFromSource<E, R, PageError>(
     let nextPage = firstPage.page + 1;
 
     while (nextPage <= totalPages && pagesProcessed < maxPages) {
+      if (
+        !(yield* ProviderChunkClock.workFits(
+          UPULLIT_DAVIE_PAGE_WORK_BUDGET_MS,
+        ))
+      ) {
+        break;
+      }
       const requestCount = Math.min(
-        PAGE_CHUNK_SIZE,
+        PAGE_CONCURRENCY,
         totalPages - nextPage + 1,
         maxPages - pagesProcessed,
       );
