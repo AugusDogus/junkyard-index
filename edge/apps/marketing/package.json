@@ -29,6 +29,7 @@
     "./intent-drafts": "./src/drafts/intent-drafts.ts",
     "./public.css": "./src/styles/public.css",
     "./theme": "./src/styles/theme.ts",
+    "./pricing-edge-viewer": "./src/components/pricing/edge-viewer.ts",
     "./pricing-plans": "./src/components/pricing/plans.ts",
     "./ui/button": "./src/components/ui/button.tsx",
     "./ui/card": "./src/components/ui/card.tsx",

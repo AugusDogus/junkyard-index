@@ -11,6 +11,8 @@ import {
 import { homedir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { LandingPage } from "@junkyard-index/inventory/landing-page";
+import { rewritePricingViewer } from "@junkyard-index/marketing/pricing-edge-viewer";
+import type { PricingViewer } from "@junkyard-index/marketing/pricing-plans";
 import { yardsFile } from "@junkyard-index/marketing/yards-file";
 import { Schema } from "effect";
 import { chromium, type Browser, type Page } from "playwright-core";
@@ -198,6 +200,8 @@ interface MarketingStateCase {
   readonly path: string;
   readonly theme: "dark" | "light";
   readonly viewport: { readonly width: number; readonly height: number };
+  /** Serves the page the way the Marketing Worker does for this signed-in visitor. */
+  readonly viewer?: PricingViewer;
   readonly prepare?: (page: Page) => Promise<void>;
   readonly check?: (page: Page) => Promise<string[]>;
 }
@@ -718,6 +722,28 @@ const CASES: readonly MarketingStateCase[] = [
       return [...annualErrors, ...monthlyErrors];
     },
   },
+  ...(["light", "dark"] as const).flatMap((theme) =>
+    [
+      { name: "mobile", width: 360, height: 800 },
+      { name: "desktop", width: 1440, height: 900 },
+    ].map(({ name, ...viewport }): MarketingStateCase => ({
+      id: `mkt-pricing-signed-in-${name}-${theme}`,
+      label: `/pricing signed in · ${name} ${viewport.width}px ${theme}`,
+      path: "/pricing",
+      theme,
+      viewport,
+      viewer: { kind: "account", billing: "active-full", region: "TX" },
+      check: async (page) => {
+        const buttons = await page
+          .locator('[data-slot="card"] [data-pricing-tier]')
+          .allInnerTexts();
+
+        return buttons.toSorted().join() === "Included in full access,Manage subscription"
+          ? []
+          : [`signed-in plan buttons read "${buttons.join(", ")}"`];
+      },
+    })),
+  ),
   {
     id: "mkt-contact-mobile-dark",
     label: "/contact · Mobile 360px Dark",
@@ -848,6 +874,10 @@ async function runCase(browser: Browser, state: MarketingStateCase): Promise<Cap
   });
 
   const page = await context.newPage();
+  const errors: string[] = [];
+
+  // React reports a hydration mismatch as an uncaught error.
+  if (state.viewer) page.on("pageerror", (error) => errors.push(`page error: ${error.message}`));
 
   try {
     await page.route("**/*", async (route) => {
@@ -905,10 +935,15 @@ async function runCase(browser: Browser, state: MarketingStateCase): Promise<Cap
       }
 
       const mime = MIME_TYPES.get(extname(filePath)) ?? "application/octet-stream";
+      const body = readFileSync(filePath);
+
       await route.fulfill({
         status: 200,
         contentType: mime,
-        body: readFileSync(filePath),
+        body:
+          state.viewer && extname(filePath) === ".html"
+            ? rewritePricingViewer(new HTMLRewriter(), state.viewer).transform(body.toString())
+            : body,
       });
     });
 
@@ -920,8 +955,6 @@ async function runCase(browser: Browser, state: MarketingStateCase): Promise<Cap
     await page.waitForTimeout(300);
 
     if (state.prepare) await state.prepare(page);
-
-    const errors: string[] = [];
 
     const overflow = await page.evaluate(
       () =>
