@@ -282,14 +282,20 @@ describe("chaz source", () => {
     expect(finalOutcome !== null && ChunkRunOutcome.$is("Complete")(finalOutcome)).toBe(true);
   });
 
-  test("defers and resumes mid-crawl 403 and 500 at 80% without discarding earlier pages and applies 5m/10m/20m/10m (45m total) progressive backoff", async () => {
-    for (const status of [403, 500] as const) {
+  test("defers and resumes mid-crawl 403, 500 and 522 at 80% without discarding earlier pages and applies 5m/10m/20m/10m (45m total) progressive backoff", async () => {
+    // The last case is a shared URG lane, which never resends in place.
+    for (const [status, sharedOriginGroup] of [
+      [403, undefined],
+      [500, undefined],
+      [522, undefined],
+      [522, "urg:aws"],
+    ] as const) {
       const { pages } = buildFiveModelPages();
       const targetUrl = `${ORIGIN}/parts/HONDA/PILOT/`;
       const requestCounts = new Map<string, number>();
       let targetFailures = 0;
-      // HTTP 500 is retried twice in place before each deferral; 403 is not.
-      const sendsPerDeferral = status === 500 ? 3 : 1;
+      // Off shared lanes, 5xx is retried twice in place before each deferral.
+      const sendsPerDeferral = status === 403 || sharedOriginGroup !== undefined ? 1 : 3;
 
       const midCrawlOutageFetch: FetchLike = async (input) => {
         const url = String(input);
@@ -318,6 +324,7 @@ describe("chaz source", () => {
 
       const testDef = {
         ...CHAZ_SOURCE,
+        site: { ...CHAZ_SOURCE.site, sharedOriginGroup },
         yards:
           CHAZ_SOURCE.yards.kind === "static"
             ? {
@@ -343,7 +350,7 @@ describe("chaz source", () => {
           runEngineChunk({
             definition: testDef,
             day: "2026-12-29",
-            runId: `chaz-midcrawl-${status}`,
+            runId: `chaz-midcrawl-${status}-${sharedOriginGroup ?? "own"}`,
             cursor,
             partStore: store,
             transports,
@@ -367,8 +374,15 @@ describe("chaz source", () => {
       }
 
       // Exact 5m / 10m / 20m / 10m progressive backoff sequence (45m total no-progress window).
-      expect(deferDelays).toEqual([...EXPECTED_DEFER_BACKOFF_MS]);
-      expect(deferDelays.reduce((sum, ms) => sum + ms, 0)).toBe(45 * 60_000);
+      // A shared lane caps each wait at 15 minutes.
+      const expectedDelays = EXPECTED_DEFER_BACKOFF_MS.map((ms) =>
+        sharedOriginGroup === undefined ? ms : Math.min(ms, 15 * 60_000),
+      );
+
+      expect(deferDelays).toEqual(expectedDelays);
+      expect(deferDelays.reduce((sum, ms) => sum + ms, 0)).toBe(
+        (sharedOriginGroup === undefined ? 45 : 40) * 60_000,
+      );
       expect(finalOutcome !== null && ChunkRunOutcome.$is("Complete")(finalOutcome)).toBe(true);
 
       if (finalOutcome !== null && ChunkRunOutcome.$is("Complete")(finalOutcome)) {

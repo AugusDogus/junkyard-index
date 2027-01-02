@@ -203,6 +203,7 @@ export const alliedProxyTransport = (proxyUrl?: string) =>
       proxyUrl,
       BrowserProfiles.currentSessionId(),
     ),
+    { timeoutMs: ALLIED_REQUEST_TIMEOUT_MS },
   );
 
 /** Allied's sessions from its provider in `BROWSER_PROVIDERS`, metered

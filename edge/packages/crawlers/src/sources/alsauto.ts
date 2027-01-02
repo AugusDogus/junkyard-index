@@ -9,6 +9,7 @@ import {
   type SourceDefinition,
   type YardDefinition,
 } from "../engine/public.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://www.alsautosalvagewi.com";
 const CATALOG_URL = `${ORIGIN}/latest-inventory`;
@@ -359,7 +360,7 @@ function listingPageRequest(page: number): PageRequest {
     kind: "listing",
     url: alsautoListingUrl(page),
     expectedMime: "text/html",
-    deferrableStatuses: [403, 500, 502, 503, 504],
+    deferrableStatuses: [403, ...TRANSIENT_ORIGIN_STATUSES],
     yardCode: YARD_CODE,
   };
 }

@@ -17,6 +17,7 @@ import {
   decodeJsonBody,
   validateOffsetPage,
 } from "../platforms/json-rest.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://www.jacksusedautoparts.com";
 const API_URL = `${ORIGIN}/api/v1/vehicles/public-vehicles/`;
@@ -123,7 +124,7 @@ function pageRequest(page: number): PageRequest {
     url: `${API_URL}?page=${page}&page_size=${PAGE_SIZE}`,
     expectedMime: "application/json",
     followRedirects: false,
-    deferrableStatuses: [403, 500, 502, 503, 504],
+    deferrableStatuses: [403, ...TRANSIENT_ORIGIN_STATUSES],
     deferBackoffMs: [...JACKSUSED_DEFER_SCHEDULE_MS],
     extraHeaders: {
       "Accept-Language": "en-US,en;q=0.9",

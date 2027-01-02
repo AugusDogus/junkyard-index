@@ -14,6 +14,7 @@ import {
   parseUsSlashDate,
   readTagAttribute,
 } from "../platforms/html-table.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://wegotused.com";
 const CATALOG_URL = `${ORIGIN}/our-inventory/`;
@@ -79,7 +80,7 @@ const PLACEHOLDER_VIN_RE = /^N[E3]{2}DV[I1]N$/iu;
 
 const YARD_BY_CITY_UPPER = new Map(YARDS.map((y) => [y.city.toUpperCase(), y] as const));
 
-const DEFERRABLE_LISTING_STATUSES = [403, 500, 502, 503, 504] as const;
+const DEFERRABLE_LISTING_STATUSES = [403, ...TRANSIENT_ORIGIN_STATUSES] as const;
 const NO_CACHE_HEADERS = { "cache-control": "no-cache" } as const;
 const MAX_CHALLENGES_PER_PAGE = 4;
 

@@ -11,6 +11,7 @@ import {
   type YardDefinition,
 } from "../engine/public.ts";
 import { decodeHtmlEntities, decodeJsonBody } from "../platforms/json-rest.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://tearapart.com";
 const INVENTORY_URL = `${ORIGIN}/inventory/`;
@@ -112,7 +113,7 @@ function ajaxPostRequest(input: {
     contentType: "application/x-www-form-urlencoded",
     body: new URLSearchParams(input.formData).toString(),
     expectedMime: input.expectedMime,
-    deferrableStatuses: [500, 502, 503, 504],
+    deferrableStatuses: [...TRANSIENT_ORIGIN_STATUSES],
     allowedContentTypes:
       input.allowedContentTypes !== undefined ? [...input.allowedContentTypes] : undefined,
     extraHeaders: {
@@ -200,7 +201,7 @@ export const TEARAPART_SOURCE: SourceDefinition<typeof TapProductSchema.Type, Ta
         kind: "directory",
         url: INVENTORY_URL,
         expectedMime: "text/html",
-        deferrableStatuses: [500, 502, 503, 504],
+        deferrableStatuses: [...TRANSIENT_ORIGIN_STATUSES],
       },
     ],
     initialState: { ajaxUrl: null, nonce: null },

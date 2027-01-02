@@ -314,6 +314,23 @@ describe("provider HTTP transient origin errors", () => {
     expect(attempts()).toBe(2);
   });
 
+  test.each([500, 522])(
+    "sends a persistent HTTP %i only twice under a long retry budget",
+    async (status) => {
+      const attempts = respondWithStatuses(Array(6).fill(status), null);
+      const request = fetchProviderResponse({
+        url: "https://provider.example/inventory",
+        context: "Example inventory",
+        retry: { retryLimit: 5, retryBaseDelayMs: 1, jitter: false },
+      });
+      await Effect.runPromise(Effect.either(request));
+      expect(attempts()).toBe(2);
+      // A later run of the same request gets its own resend.
+      await Effect.runPromise(Effect.either(request));
+      expect(attempts()).toBe(4);
+    },
+  );
+
   test("fails once the retry budget is spent", async () => {
     const attempts = respondWithStatuses([522, 522, 522], null);
     const result = await Effect.runPromise(

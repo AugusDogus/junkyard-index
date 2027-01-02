@@ -1,3 +1,4 @@
+import { TRANSIENT_ORIGIN_STATUSES } from "./transient-status";
 import { Effect } from "effect";
 import { readIPullUPullResponseText } from "./ipullupull-response-text";
 import { ProviderChunkClock } from "./provider-chunk-clock";
@@ -44,7 +45,7 @@ export const LONESTARIMPORTS_REQUEST_RETRY = {
   timeoutMs: 20_000,
   retryLimit: 0,
   retryNetworkErrors: false,
-  deferStatuses: [429, 500, 502, 503, 504],
+  deferStatuses: [429, ...TRANSIENT_ORIGIN_STATUSES],
 } as const satisfies Partial<ProviderRetryPolicy>;
 
 async function document(

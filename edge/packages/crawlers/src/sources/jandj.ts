@@ -1,6 +1,7 @@
 import { Schema, inventoryVin, normalizeCanonicalMake } from "../engine/public.ts";
 import { shopifyOptionalText, type ShopifyDonorRow } from "../platforms/shopify-helpers.ts";
 import { createShopifyProductsAggregateSource } from "../platforms/shopify-products-aggregate.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://jandjautowrecking.com";
 const CATALOG_URL = `${ORIGIN}/collections/all`;
@@ -308,7 +309,7 @@ export const JANDJ_SOURCE = createShopifyProductsAggregateSource<JandjAccumulato
   pageLimit: PAGE_SIZE,
   maxPages: MAX_PAGES,
   pageUrl: (page) => `${ORIGIN}/products.json?limit=${PAGE_SIZE}&page=${page}`,
-  pageDeferrableStatuses: [403, 500, 502, 503, 504],
+  pageDeferrableStatuses: [403, ...TRANSIENT_ORIGIN_STATUSES],
   maxMissingVinRatio: { minProducts: 100, maxRatio: 0.05 },
   validation: {
     requireVinCheckDigit: true,

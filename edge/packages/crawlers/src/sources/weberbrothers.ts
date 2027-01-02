@@ -14,6 +14,7 @@ import {
   type SourceDefinition,
   type YardDefinition,
 } from "../engine/public.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 export const WEBERBROTHERS_ORIGIN = "https://www.weberbrothersauto.com";
 export const WEBERBROTHERS_CATALOG_URL = `${WEBERBROTHERS_ORIGIN}/product-category/vehicles/?perpage=36`;
@@ -947,7 +948,7 @@ function createPageRequest(key: string, kind: "directory" | "detail", url: strin
     expectedMime: "text/html",
     extraHeaders: { Accept: "text/html" },
     followRedirects: false,
-    deferrableStatuses: [500, 502, 503, 504],
+    deferrableStatuses: [...TRANSIENT_ORIGIN_STATUSES],
     yardCode: WEBERBROTHERS_YARD.code,
   };
 }

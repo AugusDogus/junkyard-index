@@ -1,3 +1,4 @@
+import { TRANSIENT_ORIGIN_STATUSES } from "./transient-status";
 import {
   fetchObservedProviderDocument,
   verifiedProviderUtf8,
@@ -58,7 +59,9 @@ const transient = (
     kind: "transient",
     diagnostic,
   });
-const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([500, 502, 503, 504]);
+const TRANSIENT_STATUSES: ReadonlySet<number> = new Set(
+  TRANSIENT_ORIGIN_STATUSES,
+);
 /** Socket codes for a connection that opened and then dropped, reset or
  * timed out (Node undici and Bun spellings). */
 const TRANSIENT_NETWORK_CODES: ReadonlySet<string> = new Set([

@@ -13,6 +13,7 @@ import {
   requireCompleteHtml,
   type CarriedDonorRow,
 } from "../platforms/browser-incremental.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://www.vanderhaags.com";
 const CATALOG_PATH = "/New-Salvage.php?inventorytype=parts-unit&order=new-salvage&items=500";
@@ -278,7 +279,7 @@ function catalogReq(page: number, recordCount?: number): Engine.PageRequest {
     expectedMime: "text/html",
     followRedirects: false,
     allowedStatuses: page === 1 ? [200, 202] : undefined,
-    deferrableStatuses: [500, 502, 503, 504],
+    deferrableStatuses: [...TRANSIENT_ORIGIN_STATUSES],
   };
 }
 
@@ -289,7 +290,7 @@ function detailReq(donor: VanderHaagsDonorCard): Engine.PageRequest {
     url: `${ORIGIN}${donor.path}`,
     expectedMime: "text/html",
     followRedirects: false,
-    deferrableStatuses: [500, 502, 503, 504],
+    deferrableStatuses: [...TRANSIENT_ORIGIN_STATUSES],
     yardCode: donor.yardCode,
   };
 }

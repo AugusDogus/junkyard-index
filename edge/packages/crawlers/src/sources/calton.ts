@@ -1,5 +1,6 @@
 import { YardService, documentedOverride } from "../engine/public.ts";
 import { createUrgMakeModelSource } from "../platforms/urg-make-model.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://caltonautoparts.com";
 
@@ -59,7 +60,7 @@ export const CALTON_SOURCE = createUrgMakeModelSource({
     Referer: `${ORIGIN}/`,
     "Sec-Fetch-Site": "same-origin",
   },
-  deferrableStatuses: [403, 500, 502, 503, 504],
+  deferrableStatuses: [403, ...TRANSIENT_ORIGIN_STATUSES],
   arrivalsPage: { path: "/" },
   contactFields: ["address", "postalCode"],
   documentGuard: {

@@ -16,7 +16,7 @@ import {
   type BrowserProvider,
   type BrowserSource,
 } from "./browser-providers";
-import { fetchCrawlDocument } from "./crawl-traffic";
+import { fetchCrawlDocument, type RefusalRetry } from "./crawl-traffic";
 import { BrowserSessionError } from "./errors";
 import {
   HYPERBROWSER_SESSION_TIMEOUT_MINUTES,
@@ -146,7 +146,10 @@ const native: DocumentTransport = (url, init) =>
 
 /** One unredirected GET routed through a per-request HTTP proxy when `proxyUrl`
  * is set; falls back to direct `fetchCrawlDocument` when unset. */
-function proxied(proxyUrl?: string): DocumentTransport {
+function proxied(
+  proxyUrl?: string,
+  retryRefusal?: RefusalRetry,
+): DocumentTransport {
   const trimmed = proxyUrl?.trim() || undefined;
   return (url, init) =>
     fetchCrawlDocument(
@@ -159,13 +162,17 @@ function proxied(proxyUrl?: string): DocumentTransport {
       },
       undefined,
       trimmed,
+      retryRefusal,
     );
 }
 
 /** `proxied(proxyUrl)` as a `LazyDocumentTransport`: no browser lease and no
  * remote browser session. */
-function proxiedLazy(proxyUrl?: string): LazyDocumentTransport {
-  const transport = proxied(proxyUrl);
+function proxiedLazy(
+  proxyUrl?: string,
+  retryRefusal?: RefusalRetry,
+): LazyDocumentTransport {
+  const transport = proxied(proxyUrl, retryRefusal);
   return {
     lease: Effect.void,
     open: Effect.succeed(transport),

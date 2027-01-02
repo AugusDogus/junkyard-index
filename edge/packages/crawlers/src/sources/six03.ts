@@ -14,6 +14,7 @@ import {
   stripRawText,
   type CarriedDonorRow,
 } from "../platforms/browser-incremental.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://603autosalvage.com";
 const CATALOG_URL = `${ORIGIN}/parts-vehicles/`;
@@ -95,7 +96,7 @@ function pageReq(kind: Engine.PageKind, url: string, key: string): Engine.PageRe
     expectedMime: "text/html",
     followRedirects: false,
     extraHeaders: { Referer: CATALOG_URL },
-    deferrableStatuses: [403, 500, 502, 503, 504],
+    deferrableStatuses: [403, ...TRANSIENT_ORIGIN_STATUSES],
     yardCode: CODE,
   };
 }

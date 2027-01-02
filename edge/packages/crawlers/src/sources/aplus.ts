@@ -1,5 +1,6 @@
 import { YardService, documentedOverride } from "../engine/public.ts";
 import { createUrgMakeModelSource } from "../platforms/urg-make-model.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://aplusauto.parts";
 
@@ -48,7 +49,7 @@ export const APLUS_SOURCE = createUrgMakeModelSource({
       ),
     },
   },
-  deferrableStatuses: [500, 502, 503, 504],
+  deferrableStatuses: [...TRANSIENT_ORIGIN_STATUSES],
   ownerPages: [
     {
       key: "home",

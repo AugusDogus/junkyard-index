@@ -463,6 +463,7 @@ export function streamCitymotorsInventory<E, R>(
                 config.ingestionProxyUrl,
                 BrowserProfiles.currentSessionId(),
               ),
+              { timeoutMs: CITYMOTORS_REQUEST_BUDGET_MS },
             )
           : yield* DocumentTransport.acquireBrowser(
               sessions ??

@@ -1,3 +1,7 @@
+import {
+  isTransientOriginStatus,
+  singleTransientResend,
+} from "./transient-status";
 import { fetchCrawlDocument } from "./crawl-traffic";
 import {
   AUTORECYCLER_BUBBLE_APP_NAME,
@@ -137,7 +141,7 @@ export function buildMgetBody(ids: string[]): AutorecyclerMgetInner {
 }
 
 function isRetryableStatus(status: number): boolean {
-  return status === 429 || status === 502 || status === 503 || status === 504;
+  return status === 429 || isTransientOriginStatus(status);
 }
 
 /** HTTP failure that must not trigger exponential backoff (e.g. 4xx other than rate limits). */
@@ -193,6 +197,7 @@ async function postAutorecyclerElasticsearch(
   const url = `${AUTORECYCLER_ORIGIN}${path}`;
   let lastError: unknown;
 
+  const mayResend = singleTransientResend();
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     try {
       const res = await fetchWithTimeout(
@@ -211,7 +216,8 @@ async function postAutorecyclerElasticsearch(
         yard,
       );
 
-      if (isRetryableStatus(res.status) && attempt < MAX_RETRIES - 1) {
+      const retryable = isRetryableStatus(res.status) && mayResend(res.status);
+      if (retryable && attempt < MAX_RETRIES - 1) {
         await new Promise((r) => setTimeout(r, RETRY_BASE_MS * 2 ** attempt));
         continue;
       }
@@ -220,7 +226,7 @@ async function postAutorecyclerElasticsearch(
         const text = await res.text();
         const endpoint = path.split("/").pop() ?? "request";
         const msg = `${endpoint} HTTP ${res.status}: ${text.slice(0, 500)}`;
-        if (!isRetryableStatus(res.status)) {
+        if (!retryable) {
           throw new AutorecyclerNonRetryableHttpError(msg, res.status);
         }
         throw new Error(msg);
@@ -270,6 +276,7 @@ export async function fetchAutorecyclerInitDataForUrl(
   const location = encodeURIComponent(pageUrl);
   const url = `${AUTORECYCLER_ORIGIN}/api/1.1/init/data?location=${location}`;
 
+  const mayResend = singleTransientResend();
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     try {
       const res = await fetchWithTimeout(
@@ -278,14 +285,15 @@ export async function fetchAutorecyclerInitDataForUrl(
         FETCH_TIMEOUT_MS,
         yard,
       );
-      if (isRetryableStatus(res.status) && attempt < MAX_RETRIES - 1) {
+      const retryable = isRetryableStatus(res.status) && mayResend(res.status);
+      if (retryable && attempt < MAX_RETRIES - 1) {
         await new Promise((r) => setTimeout(r, RETRY_BASE_MS * 2 ** attempt));
         continue;
       }
       if (!res.ok) {
         const text = await res.text();
         const msg = `init/data HTTP ${res.status}: ${text.slice(0, 400)}`;
-        if (!isRetryableStatus(res.status)) {
+        if (!retryable) {
           throw new AutorecyclerNonRetryableHttpError(msg, res.status);
         }
         throw new Error(msg);

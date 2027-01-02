@@ -573,7 +573,7 @@ describe("UTPAP_SOURCE", () => {
     expect(started.pages.length).toBeGreaterThan(0);
 
     for (const page of started.pages) {
-      expect(page.deferrableStatuses).toEqual([500, 502, 503, 504]);
+      expect(page.deferrableStatuses).toEqual([500, 502, 503, 504, 520, 521, 522, 523, 524]);
     }
   });
 });

@@ -5,6 +5,10 @@ import {
 } from "./ordinary-provider-receipts";
 import { fetchCrawlDocument } from "./crawl-traffic";
 import { IngestionProxy } from "./ingestion-proxy";
+import {
+  singleTransientResend,
+  TRANSIENT_ORIGIN_STATUSES,
+} from "./transient-status";
 import { Clock, Duration, Effect, Schedule, Schema } from "effect";
 import { ProviderRequestError } from "./errors";
 import { ProviderFailure } from "./provider-failure";
@@ -18,7 +22,8 @@ import {
 const DEFAULT_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 export const DEFAULT_RETRYABLE_STATUS_CODES = [
-  429, 500, 502, 503, 504, 520, 521, 522, 523, 524,
+  429,
+  ...TRANSIENT_ORIGIN_STATUSES,
 ] as const;
 /** A recorded Retry-After never exceeds a day, so a huge or overflowing value
  * stays finite and serializable. */
@@ -198,9 +203,16 @@ function buildRetrySchedule(policy: ProviderRetryPolicy) {
     Schedule.exponential(Duration.millis(policy.retryBaseDelayMs), 2),
   );
   const backoff = policy.jitter ? schedule.pipe(Schedule.jittered) : schedule;
+  const mayResend = singleTransientResend();
   return backoff.pipe(
     Schedule.zipRight(Schedule.identity<Error>()),
-    Schedule.whileInput((error) => isRetryableError(error, policy)),
+    Schedule.whileInput(
+      (error) =>
+        isRetryableError(error, policy) &&
+        (!(error instanceof ProviderFailure) ||
+          error.refusal === null ||
+          mayResend(error.refusal.status)),
+    ),
     // Apply the provider's minimum after jitter so it cannot shorten the
     // wait. `isRetryableError` bounds it by `maxRetryAfterMs`.
     Schedule.modifyDelay((error, delay) =>
@@ -272,7 +284,7 @@ function sendProviderRequest<A>(
             },
             params.yard,
             params.proxy,
-            {},
+            { timeoutMs: policy.timeoutMs },
           );
         const sent = params.receipt
           ? observeProviderDocument(
@@ -367,8 +379,10 @@ function sendProviderRequest<A>(
     ),
   );
 
-  return attempt.pipe(
-    Effect.retry(buildRetrySchedule(policy)),
+  // Suspended so each run of the request gets its own resend allowance.
+  return Effect.suspend(() =>
+    Effect.retry(attempt, buildRetrySchedule(policy)),
+  ).pipe(
     Effect.mapError((error) => {
       if (!(error instanceof ProviderFailure)) return error;
       const refusal = error.refusal;

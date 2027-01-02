@@ -1,4 +1,5 @@
 import * as Engine from "../engine/public.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://upullitdavie.com";
 const CODE = "UPULLIT-DAVIE";
@@ -82,7 +83,7 @@ function searchPageRequest(pageNumber: number): Engine.PageRequest {
     url: `${ORIGIN}/api/inventory/search?page=${encodeURIComponent(String(pageNumber))}`,
     expectedMime: "application/json",
     extraHeaders: { Accept: "application/json" },
-    deferrableStatuses: [500, 502, 503, 504],
+    deferrableStatuses: [...TRANSIENT_ORIGIN_STATUSES],
     yardCode: CODE,
   };
 }

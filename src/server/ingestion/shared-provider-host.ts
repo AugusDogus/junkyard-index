@@ -1,3 +1,4 @@
+import { TRANSIENT_ORIGIN_STATUSES } from "./transient-status";
 import type { Effect } from "effect";
 import {
   URG_SHARED_SERVERS,
@@ -65,7 +66,7 @@ export const URG_LANE_REQUEST_RETRY = {
   timeoutMs: 20_000,
   retryLimit: 0,
   retryNetworkErrors: false,
-  deferStatuses: [429, 500, 502, 503, 504],
+  deferStatuses: [429, ...TRANSIENT_ORIGIN_STATUSES],
   cooldown: SHARED_LANE_DEFERRAL_COOLDOWN,
 } as const satisfies Partial<ProviderRetryPolicy>;
 

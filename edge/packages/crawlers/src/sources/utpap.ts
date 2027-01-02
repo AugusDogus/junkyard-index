@@ -14,6 +14,7 @@ import {
   type SourceDefinition,
   type YardDefinition,
 } from "../engine/public.ts";
+import { TRANSIENT_ORIGIN_STATUSES } from "../platforms/transient-statuses.ts";
 
 const ORIGIN = "https://utpap.com";
 const MAX_ASSETS = 10_000;
@@ -524,7 +525,7 @@ const pageReq = (
   expectedMime,
   allowedContentTypes:
     expectedMime === "application/xml" ? ["text/xml", "application/xml"] : undefined,
-  deferrableStatuses: [500, 502, 503, 504],
+  deferrableStatuses: [...TRANSIENT_ORIGIN_STATUSES],
   followRedirects: false,
   yardCode,
 });

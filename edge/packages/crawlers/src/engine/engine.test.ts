@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { gzipSync } from "node:zlib";
 import { Effect, Result, Schema } from "effect";
 import { JOLIET_SOURCE } from "../sources/joliet.ts";
+import { PIPES_SOURCE } from "../sources/pipes.ts";
 import {
   createInMemoryPartStore,
   recordedRunFromBundles,
@@ -3663,5 +3664,34 @@ describe("transient origin errors", () => {
 
     expect(Result.isFailure(result)).toBe(true);
     expect(sends).toBe(maxRetries + 1);
+  });
+});
+
+describe("sustained 52x on shared lanes", () => {
+  test("the VinPlus lane postpones a 522 without resending", async () => {
+    const definition = PIPES_SOURCE;
+    let sends = 0;
+
+    const http = createHttpTransportAdapter(async () => {
+      sends += 1;
+
+      return new Response("timed out", { status: 522 });
+    });
+
+    const outcome = await Effect.runPromise(
+      runEngineChunk({
+        definition,
+        day: "2027-01-02",
+        runId: `shared-522-${definition.source}`,
+        cursor: null,
+        partStore: createInMemoryPartStore(),
+        transports: { adapters: new Map([[definition.site.transport, http]]) },
+        now: () => 1_700_000_000_000,
+        sleep: () => Effect.void,
+      }),
+    );
+
+    expect(ChunkRunOutcome.$is("Defer")(outcome)).toBe(true);
+    expect(sends).toBe(1);
   });
 });
