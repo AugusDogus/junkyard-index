@@ -150,7 +150,7 @@ test("list pages resume durably and release inventory only after the closing ros
       if (cursor.requests === 1) {
         expect(cursor.pages).toHaveLength(0);
         expect(cursor.pending?.rows).toHaveLength(20);
-        const drift = await Effect.runPromiseExit(
+        const drift = await Effect.runPromise(
           streamHollanderstoresInventory({
             startCursor: cursor,
             maxPages: 1,
@@ -166,7 +166,17 @@ test("list pages resume durably and release inventory only after the closing ros
             onBatch: () => Effect.die("Drift cannot release inventory"),
           }),
         );
-        expect(drift._tag).toBe("Failure");
+        expect(drift.status).toBe("paused");
+        expect(drift.count).toBe(0);
+        expect(drift.cursor.phase).toBe("opening");
+        expect(drift.cursor.pending).toBeNull();
+        expect(drift.cursor.pages).toHaveLength(0);
+        expect(drift.cursor.preserved?.map((yard) => yard.code)).toEqual([
+          leblanc.code,
+        ]);
+        expect(drift.cursor.preserved?.[0]?.reason).toContain(
+          "published total changed between list pages",
+        );
         const pending = cursor.pending;
         if (!pending) throw new Error("Expected a partial list roster");
         const { checksum, ...state } = cursor;

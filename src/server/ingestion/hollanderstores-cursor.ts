@@ -40,6 +40,9 @@ const ROW_KEYS = new Set([
   "imageUrl",
 ]);
 const PAGE_KEYS = new Set(["yard", "total", "rows"]);
+const YARD_INDEX_BY_CODE = new Map<string, number>(
+  HOLLANDERSTORES_YARDS.map((yard, index) => [yard.code, index]),
+);
 const YARD_URL_PREFIXES = HOLLANDERSTORES_YARDS.map(
   (yard) =>
     `${new URL(yard.websiteUrl).origin}/VehicleDealerShowParts/${yard.tenant}/`,
@@ -52,17 +55,21 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function validatePagesInPlace(value: unknown): value is HollanderstoresPage[] {
   if (!Array.isArray(value) || value.length > yardCount) return false;
   const seenUrls = new Set<string>();
+  let previousYardIndex = -1;
   for (let i = 0; i < value.length; i++) {
     const page: unknown = value[i];
-    const expectedYard = HOLLANDERSTORES_YARDS[i];
-    const prefix = YARD_URL_PREFIXES[i];
-    if (!expectedYard || !prefix || !isPlainObject(page)) return false;
+    if (!isPlainObject(page)) return false;
     for (const key in page) {
       if (Object.hasOwn(page, key) && !PAGE_KEYS.has(key)) return false;
     }
     const { yard, total, rows } = page;
+    const yardIndex =
+      typeof yard === "string" ? YARD_INDEX_BY_CODE.get(yard) : undefined;
+    if (yardIndex === undefined || yardIndex <= previousYardIndex) return false;
+    previousYardIndex = yardIndex;
+    const prefix = YARD_URL_PREFIXES[yardIndex];
     if (
-      yard !== expectedYard.code ||
+      !prefix ||
       typeof total !== "number" ||
       !Number.isSafeInteger(total) ||
       total < 1 ||
@@ -147,8 +154,9 @@ const common = {
   decoded: decodedSchema,
   requests: z.number().int().nonnegative().max(HOLLANDERSTORES_MAX_REQUESTS),
 };
-/** A yard whose closing census drifted or whose rows failed its quality
- * guard. It publishes nothing this run; its previous inventory stays. */
+/** A yard whose opening or closing read failed, whose closing census drifted,
+ * or whose rows failed its quality guard. It publishes nothing this run; its
+ * previous inventory stays. */
 const preservedSchema = z
   .object({ code: z.string().min(1), reason: z.string().min(1).max(4_000) })
   .strict();
@@ -157,8 +165,8 @@ export type HollanderstoresPreservedYard = z.infer<typeof preservedSchema>;
 // existing wire form and checksum.
 const preserved = z.array(preservedSchema).min(1).max(yardCount).optional();
 const schema = z.discriminatedUnion("phase", [
-  z.object({ ...common, phase: z.literal("opening") }).strict(),
-  z.object({ ...common, phase: z.literal("decoding") }).strict(),
+  z.object({ ...common, phase: z.literal("opening"), preserved }).strict(),
+  z.object({ ...common, phase: z.literal("decoding"), preserved }).strict(),
   z
     .object({
       ...common,
@@ -221,12 +229,19 @@ function check(value: unknown, includeWire = false): CheckedCursor {
   const state = schema.parse(value);
   const needed = hollanderstoresMissing(state),
     decoded = Object.keys(state.decoded);
+  const preservedList = state.preserved ?? [];
+  const opened =
+    state.phase === "opening"
+      ? state.pages.length + preservedList.length
+      : yardCount;
   const closed = "closed" in state ? state.closed : 0;
   const pending = state.pending;
+  const pageIndexes = state.pages.map(
+    (page) => YARD_INDEX_BY_CODE.get(page.yard) ?? -1,
+  );
+  const pageIndexSet = new Set(pageIndexes);
   const yard =
-    HOLLANDERSTORES_YARDS[
-      state.phase === "opening" ? state.pages.length : closed
-    ];
+    HOLLANDERSTORES_YARDS[state.phase === "opening" ? opened : closed];
   const pageRequests = (pages: typeof state.pages) =>
     pages.reduce(
       (sum, page) =>
@@ -239,6 +254,7 @@ function check(value: unknown, includeWire = false): CheckedCursor {
       !hollanderstoresUsesPaging(yard) ||
       pending.yard !== yard.code ||
       (state.phase !== "opening" && state.phase !== "closing") ||
+      (state.phase === "closing" && !pageIndexSet.has(closed)) ||
       pending.rows.length >= pending.total ||
       pending.rows.length % 20 !== 0 ||
       new Set(pending.rows.map((row) => row.url)).size !==
@@ -248,48 +264,80 @@ function check(value: unknown, includeWire = false): CheckedCursor {
     throw new Error(
       "Hollander Stores checkpoint lost its ordered partial list roster",
     );
-  // Closing preserves only yards it already read; completion may add yards
-  // that failed their quality guard. Each yard appears once, in yard order.
-  const preservedIndexes =
-    "preserved" in state && state.preserved
-      ? state.preserved.map(({ code }) =>
-          HOLLANDERSTORES_YARDS.findIndex((yard) => yard.code === code),
-        )
-      : [];
+  // Opening preserves yards that failed to open; closing preserves opened
+  // yards only once closed; completion may add quality-rejected yards. Each
+  // yard appears once, in yard order.
+  const preservedIndexes = preservedList.map(
+    ({ code }) => YARD_INDEX_BY_CODE.get(code) ?? -1,
+  );
   if (
-    preservedIndexes.some(
-      (index, position) =>
-        index < 0 ||
-        index >= closed ||
-        index <= (preservedIndexes[position - 1] ?? -1),
-    )
+    preservedIndexes.some((index, position) => {
+      if (index < 0 || index <= (preservedIndexes[position - 1] ?? -1))
+        return true;
+      if (state.phase === "opening")
+        return index >= opened || pageIndexSet.has(index);
+      if (state.phase === "decoding") return pageIndexSet.has(index);
+      if (state.phase === "closing")
+        return pageIndexSet.has(index) && index >= closed;
+      return false;
+    })
   )
     throw new Error(
       "Hollander Stores checkpoint lists a preserved yard that is unknown, repeated, out of order or not yet closed. The checkpoint is rejected and published inventory is unchanged; restart the ingestion run.",
     );
+  const preservedIndexSet = new Set(preservedIndexes);
+  const everyYardAccounted = () => {
+    for (let i = 0; i < opened; i++) {
+      if (!pageIndexSet.has(i) && !preservedIndexSet.has(i)) return false;
+    }
+    return true;
+  };
+  const exactExpectedRequests =
+    pageRequests(state.pages) +
+    Math.ceil(decoded.length / 50) +
+    pageRequests(state.pages.slice(0, closed)) +
+    (pending ? pending.rows.length / 20 : 0);
+  const requestCountInvalid = (() => {
+    if (preservedList.length === 0)
+      return state.requests !== exactExpectedRequests;
+    const openingPreservedCount = preservedIndexes.filter(
+      (index) => !pageIndexSet.has(index),
+    ).length;
+    const closedNonPreservedPages = state.pages.filter((page) => {
+      const index = YARD_INDEX_BY_CODE.get(page.yard) ?? -1;
+      return index < closed && !preservedIndexSet.has(index);
+    });
+    const closedPreservedCount = preservedIndexes.filter(
+      (index) => pageIndexSet.has(index) && index < closed,
+    ).length;
+    const minRequests =
+      pageRequests(state.pages) +
+      openingPreservedCount +
+      Math.ceil(decoded.length / 50) +
+      pageRequests(closedNonPreservedPages) +
+      closedPreservedCount +
+      (pending ? pending.rows.length / 20 : 0);
+    return state.requests < minRequests;
+  })();
   if (
     state.pages.reduce(
       (sum, page) => sum + page.total,
       state.phase === "opening" ? (pending?.total ?? 0) : 0,
     ) > HOLLANDERSTORES_MAX_ROWS ||
     (state.requests === 0 ? state.startedAt !== 0 : state.startedAt <= 0) ||
-    state.pages.some(
-      (page, index) => page.yard !== HOLLANDERSTORES_YARDS[index]?.code,
-    ) ||
+    pageIndexes.some((index) => index < 0 || index >= opened) ||
+    !everyYardAccounted() ||
     (state.phase === "opening"
-      ? state.pages.length >= yardCount || decoded.length !== 0
-      : state.pages.length !== yardCount) ||
+      ? opened >= yardCount || decoded.length !== 0
+      : state.pages.length === 0) ||
+    (state.phase === "closing" && !pageIndexSet.has(closed)) ||
     decoded.some((vin, index) => vin !== needed[index]) ||
     (decoded.length !== needed.length && decoded.length % 50 !== 0) ||
     (state.phase !== "opening" &&
       state.phase !== "decoding" &&
       decoded.length !== needed.length) ||
     (state.phase === "decoding" && decoded.length === needed.length) ||
-    state.requests !==
-      pageRequests(state.pages) +
-        Math.ceil(decoded.length / 50) +
-        pageRequests(state.pages.slice(0, closed)) +
-        (pending ? pending.rows.length / 20 : 0)
+    requestCountInvalid
   )
     throw new Error(
       "Hollander Stores checkpoint lost ordered complete yards, decode batches or closing evidence",

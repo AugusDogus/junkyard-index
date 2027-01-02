@@ -6,7 +6,9 @@ import { Effect } from "effect";
 import {
   HollanderstoresDurableCursor,
   hollanderstoresPreservedYards,
+  hollanderstoresYardChecks,
 } from "./hollanderstores-durable-cursor";
+import { HollanderstoresProviderError } from "./hollanderstores-client";
 import { HOLLANDERSTORES_YARDS } from "./hollanderstores-yard-metadata";
 import {
   HOLLANDERSTORES_DECODING_MAX_PAGES,
@@ -339,4 +341,126 @@ test("hollanderstoresChunkPages uses 8 batches per chunk only during decoding", 
       1,
     ),
   ).toBe(1);
+});
+
+test("durable checkpoints preserve opening-failed yards across opening, load validation, and yardChecks", async () => {
+  const store = IngestionSnapshotStore.memory();
+  const load = async (path: string) => (await store.load(path)).checkpointState;
+  const failedYard = HOLLANDERSTORES_YARDS[0];
+  const result = await Effect.runPromise(
+    streamHollanderstoresDurableInventory(
+      {
+        startCursor: HollanderstoresDurableCursor.initial(),
+        loadState: load,
+        maxPages: 2,
+        onBatch: () => Effect.die("Partial census must not publish"),
+        readPage: (yard) =>
+          yard.code === failedYard.code
+            ? Effect.fail(
+                new HollanderstoresProviderError({
+                  operation: yard.websiteUrl + "VehicleDealerSearch",
+                  cause: "Expected complete HTTP 200 text/html; received 500",
+                }),
+              )
+            : Effect.succeed(hollanderstoresFixture(yard.code)),
+      },
+      (options) =>
+        streamHollanderstoresInventory({
+          ...options,
+          decodeBatch: () => Effect.die("Opening census must not decode"),
+        }),
+    ),
+  );
+  expect(result.status).toBe("paused");
+  expect(result.pagesProcessed).toBe(2);
+  expect(result.cursor.phase).toBe("opening");
+  expect(result.cursor.preserved).toEqual([failedYard.code]);
+
+  const statePath = await store.put({
+    runId: "hollander-opening-preserved",
+    source: "hollanderstores",
+    chunk: {
+      vehicles: [],
+      observedVins: [],
+      checkpointState: result.checkpointState,
+    },
+  });
+  const saved = { ...result.cursor, statePath };
+  const wire = HollanderstoresDurableCursor.serialize(saved);
+  expect(Buffer.byteLength(wire)).toBeLessThan(2048);
+  const loaded = await HollanderstoresDurableCursor.load(
+    HollanderstoresDurableCursor.fromWire(wire),
+    load,
+  );
+  expect(loaded).toEqual(result.checkpointState);
+  expect(loaded.pages.map((p) => p.yard)).toEqual([
+    HOLLANDERSTORES_YARDS[1].code,
+  ]);
+  expect(loaded.preserved?.[0]?.code).toBe(failedYard.code);
+  expect(loaded.preserved?.[0]?.reason).toContain("opening read failed");
+
+  // Terminal durable cursor reports the opening-failed yard as "preserved" and
+  // every healthy yard as "fetched".
+  const { checksum, ...initial } = HollanderstoresCursor.initial();
+  expect(checksum).toBeString();
+  const completeState = HollanderstoresCursor.checkpoint({
+    ...initial,
+    phase: "complete",
+    closed: HOLLANDERSTORES_YARDS.length,
+    startedAt: Date.now(),
+    pages: HOLLANDERSTORES_YARDS.slice(1).map((yard) => ({
+      yard: yard.code,
+      total: 1,
+      rows: [
+        {
+          displayYear: "'13",
+          make: "ACURA",
+          model: "RDX",
+          stock: "offline",
+          vin: "5J8TB4H35DL015046",
+          url: `${yard.websiteUrl}VehicleDealerShowParts/${yard.tenant}/1`,
+        },
+      ],
+    })),
+    requests: 2 * HOLLANDERSTORES_YARDS.length - 1,
+    preserved: [
+      {
+        code: failedYard.code,
+        reason: `${failedYard.code} opening read failed: HTTP 500`,
+      },
+    ],
+  });
+  const completeRef = {
+    ...HollanderstoresDurableCursor.checkpoint(completeState),
+    statePath: "hollanderstores/complete",
+  };
+  expect(hollanderstoresPreservedYards(completeRef)).toEqual(
+    new Set([failedYard.code]),
+  );
+  const checks = hollanderstoresYardChecks(completeRef);
+  expect(checks.find((c) => c.locationCode === failedYard.code)?.outcome).toBe(
+    "preserved",
+  );
+  expect(
+    checks
+      .filter((c) => c.locationCode !== failedYard.code)
+      .every((c) => c.outcome === "fetched"),
+  ).toBe(true);
+
+  // Opening checkpoints reject invalid preserved yards (out of range or overlapping with pages).
+  expect(() =>
+    HollanderstoresCursor.checkpoint({
+      ...initial,
+      phase: "opening",
+      startedAt: Date.now(),
+      pages: loaded.pages,
+      requests: 2,
+      preserved: [
+        {
+          code: HOLLANDERSTORES_YARDS[1].code,
+          reason: "overlaps with pages",
+        },
+      ],
+    }),
+  ).toThrow("preserved yard");
 });
