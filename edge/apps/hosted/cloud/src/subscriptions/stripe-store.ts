@@ -5,6 +5,7 @@ import { savedSearchDiscordReady } from "../account/saved-searches/store.ts";
 import {
   checkoutPrice,
   isFullPrice,
+  isTransientStripeError,
   type StripeBilling,
   stripeRequest,
   stripeSettings,
@@ -47,49 +48,87 @@ const readStripeSnapshot = Effect.fnUntraced(function* (billing: StripeBilling, 
 
 const PREPAID_MARK = "prepaid_trial_refused";
 
+const readWithRetry = (billing: StripeBilling, path: string) =>
+  stripeRequest(billing, path).pipe(Effect.retry({ times: 1, while: isTransientStripeError }));
+
 // A card we cannot read must not keep a buyer out, so the trial starts as usual.
-const cardFunding = Effect.fnUntraced(function* (billing: StripeBilling, paymentMethod: string) {
-  return yield* stripeRequest(billing, "payment_methods/" + paymentMethod).pipe(
-    Effect.flatMap(
-      Schema.decodeUnknownEffect(
+const trialCardFunding = Effect.fnUntraced(
+  function* (billing: StripeBilling, customer: string, trialPaymentMethod: string | null) {
+    let paymentMethod = trialPaymentMethod;
+
+    // Stripe charges the customer's default when the subscription has none of its own.
+    if (!paymentMethod) {
+      const { invoice_settings } = yield* Schema.decodeUnknownEffect(
         Schema.Struct({
-          card: Schema.optionalKey(Schema.NullOr(Schema.Struct({ funding: Schema.String }))),
+          invoice_settings: Schema.Struct({
+            default_payment_method: Schema.NullOr(Schema.String),
+          }),
         }),
-      ),
+      )(yield* readWithRetry(billing, "customers/" + customer));
+
+      paymentMethod = invoice_settings.default_payment_method;
+    }
+
+    const { card } = paymentMethod
+      ? yield* Schema.decodeUnknownEffect(
+          Schema.Struct({
+            card: Schema.optionalKey(Schema.NullOr(Schema.Struct({ funding: Schema.String }))),
+          }),
+        )(yield* readWithRetry(billing, "payment_methods/" + paymentMethod))
+      : { card: null };
+
+    if (card) return card.funding;
+
+    yield* Effect.logWarning("A new trial has no card on file, so prepaid was not checked");
+
+    return null;
+  },
+  Effect.catch(() =>
+    Effect.logWarning("Could not read a new trial's card, so prepaid was not checked").pipe(
+      Effect.as(null),
     ),
-    Effect.map(({ card }) => card?.funding ?? null),
-    Effect.catch(() =>
-      Effect.logWarning("Could not read a new trial's card, so prepaid was not checked").pipe(
-        Effect.as(null),
-      ),
-    ),
-  );
+  ),
+);
+
+const Trial = Schema.Struct({
+  status: Schema.String,
+  metadata: Schema.Record(Schema.String, Schema.String),
+  default_payment_method: Schema.NullOr(Schema.String),
 });
 
 // Checkout refuses prepaid cards, but Apple Pay can still offer one. Mark the trial
 // before cancelling it, so an interrupted refusal resumes and never uses up the trial.
-const refusePrepaidTrial = Effect.fnUntraced(function* (billing: StripeBilling, id: string) {
+const refusePrepaidTrial = Effect.fnUntraced(function* (
+  billing: StripeBilling,
+  customer: string,
+  id: string,
+) {
   const path = "subscriptions/" + id;
 
-  const trial = yield* Schema.decodeUnknownEffect(
-    Schema.Struct({
-      status: Schema.String,
-      metadata: Schema.Record(Schema.String, Schema.String),
-      default_payment_method: Schema.NullOr(Schema.NonEmptyString),
-    }),
-  )(yield* stripeRequest(billing, path));
+  const readTrial = stripeRequest(billing, path).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Trial)),
+  );
+
+  const trial = yield* readTrial;
+  const marked = trial.metadata[PREPAID_MARK] === "true";
+
+  if (trial.status === "canceled") {
+    if (marked) return true;
+
+    // The list was stale. Saving it would give access to a plan that already ended.
+    return yield* new StripeUnavailable({ operation: "confirm new trial" });
+  }
 
   if (trial.status !== "trialing") return false;
 
   const prepaid =
-    trial.metadata[PREPAID_MARK] === "true" ||
-    (trial.default_payment_method !== null &&
-      (yield* cardFunding(billing, trial.default_payment_method)) === "prepaid");
+    marked ||
+    (yield* trialCardFunding(billing, customer, trial.default_payment_method)) === "prepaid";
 
   if (!prepaid) return false;
 
-  yield* Schema.decodeUnknownEffect(
-    Schema.Struct({ id: Schema.Literal(id), status: Schema.Literal("trialing") }),
+  const { status } = yield* Schema.decodeUnknownEffect(
+    Schema.Struct({ id: Schema.Literal(id), status: Schema.Literals(["trialing", "canceled"]) }),
   )(
     yield* stripeRequest(
       billing,
@@ -98,9 +137,25 @@ const refusePrepaidTrial = Effect.fnUntraced(function* (billing: StripeBilling, 
     ),
   );
 
-  yield* Schema.decodeUnknownEffect(
-    Schema.Struct({ id: Schema.Literal(id), status: Schema.Literal("canceled") }),
-  )(yield* stripeRequest(billing, path, "DELETE"));
+  if (status === "canceled") return true;
+
+  yield* stripeRequest(billing, path, "DELETE").pipe(
+    Effect.flatMap(
+      Schema.decodeUnknownEffect(
+        Schema.Struct({ id: Schema.Literal(id), status: Schema.Literal("canceled") }),
+      ),
+    ),
+    // Stripe rejects cancelling twice, so a rejection may mean the trial is already over.
+    Effect.catch((error) =>
+      isTransientStripeError(error)
+        ? Effect.fail(error)
+        : readTrial.pipe(
+            Effect.flatMap((latest) =>
+              latest.status === "canceled" ? Effect.void : Effect.fail(error),
+            ),
+          ),
+    ),
+  );
 
   return true;
 });
@@ -175,7 +230,7 @@ export const syncStripeCustomer = Effect.fnUntraced(function* (
       const refused =
         binding.overview === "none" &&
         current.subscription?.status === "trialing" &&
-        (yield* refusePrepaidTrial(billing, current.subscription.id));
+        (yield* refusePrepaidTrial(billing, customerId, current.subscription.id));
 
       const snapshot = refused ? ({ overview: "none", subscription: null } as const) : current;
       const { overview, subscription } = snapshot;
@@ -297,9 +352,12 @@ export const stripeHistory = Effect.fnUntraced(function* (
     ({ status, metadata }) => status === "canceled" && metadata[PREPAID_MARK] === "true",
   );
 
+  const refusedAt = refused.length ? Math.max(...refused.map(({ created }) => created)) : null;
+
   return {
     prior: has_more || refused.length < data.length,
-    refusedAt: refused.length ? Math.max(...refused.map(({ created }) => created)) : null,
+    refusedAt,
+    latestRefused: refusedAt !== null && data.every(({ created }) => created <= refusedAt),
   };
 });
 

@@ -174,9 +174,14 @@ export const checkoutReturn = Effect.fnUntraced(function* (userId: string) {
   if (overview !== "none") return false;
 
   // The webhook may have refused the trial before the buyer got back here.
-  const { refusedAt } = yield* stripeHistory(billing, customer.customer_id);
-
-  return refusedAt === null ? false : "prepaid-refused";
+  return yield* stripeHistory(billing, customer.customer_id).pipe(
+    Effect.map(({ latestRefused }) => (latestRefused ? ("prepaid-refused" as const) : false)),
+    Effect.catch(() =>
+      Effect.logWarning("Could not check for a refused prepaid trial on checkout return").pipe(
+        Effect.as(false as const),
+      ),
+    ),
+  );
 });
 
 export const receiveStripeWebhook = Effect.fnUntraced(function* (

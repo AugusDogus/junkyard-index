@@ -1,8 +1,8 @@
 import { PgliteClient } from "@effect/sql-pglite";
 import { AuthPage } from "@junkyard-index/hosted-cloud-web/auth-page";
 import { plans } from "@junkyard-index/marketing/pricing-plans";
-import { afterEach, expect, spyOn, test } from "bun:test";
-import { ConfigProvider, Effect, Redacted } from "effect";
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
+import { ConfigProvider, Effect, Logger, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { createAlertPreferences } from "../migrations/alert-preferences.ts";
 import { createAuth } from "../migrations/auth.ts";
@@ -30,6 +30,7 @@ interface Subscription {
   readonly metadata: Record<string, string>;
   status: string;
   funding: string;
+  defaultOn: "subscription" | "customer" | "nothing";
 }
 
 function fakeStripe() {
@@ -37,7 +38,10 @@ function fakeStripe() {
   const sessions: URLSearchParams[] = [];
   const subscriptions: Subscription[] = [];
   const writes: string[] = [];
-  let cancel: "ok" | "fails" | "response lost" = "ok";
+  const reads: string[] = [];
+  const failures: Array<{ readonly path: string; readonly reply: () => Response }> = [];
+  let cancel: "ok" | "fails" | "response lost" | "already canceled" = "ok";
+  let listLags = false;
 
   const shown = (subscription: Subscription) => ({
     id: subscription.id,
@@ -55,6 +59,12 @@ function fakeStripe() {
   const transport: StripeBilling["transport"] = async (url, init) => {
     const path = url.pathname.slice("/v1/".length);
     const body = init.body instanceof URLSearchParams ? init.body : new URLSearchParams();
+
+    if (init.method === "GET") reads.push(path + url.search);
+
+    const failure = failures.findIndex((next) => path + url.search === next.path);
+
+    if (failure !== -1) return failures.splice(failure, 1)[0]?.reply() ?? Response.error();
 
     if (path === "prices/price_F1")
       return Response.json({
@@ -78,7 +88,11 @@ function fakeStripe() {
       return Response.json({
         has_more: false,
         data: subscriptions.flatMap((row) =>
-          all || row.status !== "canceled" ? [shown(row)] : [],
+          all || row.status !== "canceled"
+            ? [shown(row)]
+            : listLags
+              ? [{ ...shown(row), status: "trialing" }]
+              : [],
         ),
       });
     }
@@ -104,17 +118,27 @@ function fakeStripe() {
     if (payer)
       return payer.funding === "unreadable"
         ? Response.json({ error: { type: "invalid_request_error" } }, { status: 403 })
-        : Response.json({ card: { funding: payer.funding } });
+        : Response.json(payer.funding === "none" ? {} : { card: { funding: payer.funding } });
+
+    if (path === "customers/cus_1") {
+      const payer = subscriptions.find(({ defaultOn }) => defaultOn === "customer");
+
+      return Response.json({
+        invoice_settings: { default_payment_method: payer ? "pm_" + payer.id : null },
+      });
+    }
 
     const subscription = subscriptions.find(({ id }) => path === "subscriptions/" + id);
 
-    if (!subscription || subscription.status === "canceled")
-      return Response.json({ error: { code: "resource_missing" } }, { status: 404 });
+    const missing = () => Response.json({ error: { code: "resource_missing" } }, { status: 404 });
+
+    if (!subscription) return missing();
 
     if (init.method === "GET")
       return Response.json({
         ...shown(subscription),
-        default_payment_method: "pm_" + subscription.id,
+        default_payment_method:
+          subscription.defaultOn === "subscription" ? "pm_" + subscription.id : null,
       });
 
     writes.push(init.method + " " + path);
@@ -134,9 +158,15 @@ function fakeStripe() {
 
     if (cancel === "fails") return Response.json({}, { status: 500 });
 
+    if (subscription.status === "canceled") return missing();
+
     subscription.status = "canceled";
 
-    return cancel === "ok" ? Response.json(shown(subscription)) : Response.error();
+    if (cancel === "already canceled") return missing();
+
+    if (cancel === "response lost") throw new Error("connection reset");
+
+    return Response.json(shown(subscription));
   };
 
   const billing: StripeBilling = {
@@ -155,16 +185,28 @@ function fakeStripe() {
     sessions,
     subscriptions,
     writes,
+    reads,
+    failOnce: (path: string, reply: () => Response) => {
+      failures.push({ path, reply });
+    },
+    setListLags: (next: boolean) => {
+      listLags = next;
+    },
     setCancel: (next: typeof cancel) => {
       cancel = next;
     },
-    subscribe: (funding: string, status = "trialing") => {
-      const subscription = {
+    subscribe: (
+      funding: string,
+      status = "trialing",
+      defaultOn: Subscription["defaultOn"] = "subscription",
+    ) => {
+      const subscription: Subscription = {
         id: "sub_" + (subscriptions.length + 1),
-        created: Math.floor(Date.now() / 1000) - 30,
+        created: Math.floor(Date.now() / 1000) - 30 + subscriptions.length,
         metadata: {},
         status,
         funding,
+        defaultOn,
       };
 
       subscriptions.push(subscription);
@@ -191,6 +233,10 @@ const mockedFetch = spyOn(globalThis, "fetch");
 
 afterEach(() => {
   mockedFetch.mockReset();
+});
+
+afterAll(() => {
+  mockedFetch.mockRestore();
 });
 
 const withBuyer = (
@@ -388,6 +434,137 @@ test("a trial still starts when Stripe will not show its card", () =>
       stripe.subscribe("unreadable");
       expect(yield* checkoutReturn(user.id)).toBe(true);
       expect(stripe.writes).toEqual([]);
+    }),
+  ));
+
+test("a card read that fails for a moment is tried once more, and a refused read is not", () =>
+  withBuyer((stripe) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const card = "payment_methods/pm_sub_1";
+      const cardReads = () => stripe.reads.filter((path) => path === card).length;
+      const trial = stripe.subscribe("unreadable");
+
+      expect(yield* syncStripeCustomer(stripe.billing, "cus_1")).toBe("active-full");
+      expect(cardReads()).toBe(1);
+
+      yield* sql`UPDATE billing.stripe_customer SET overview='none', subscription=NULL, paid_until=NULL`;
+      trial.funding = "credit";
+      stripe.failOnce(card, () => Response.json({}, { status: 503 }));
+      stripe.failOnce(card, () => Response.json({}, { status: 503 }));
+      expect(yield* syncStripeCustomer(stripe.billing, "cus_1")).toBe("active-full");
+      expect(cardReads()).toBe(3);
+
+      for (const reply of [
+        () => Response.json({}, { status: 503 }),
+        () => {
+          throw new Error("connection reset");
+        },
+      ]) {
+        yield* sql`UPDATE billing.stripe_customer SET overview='none', subscription=NULL, paid_until=NULL`;
+        trial.status = "trialing";
+        trial.funding = "prepaid";
+        stripe.failOnce(card, reply);
+        expect(yield* syncStripeCustomer(stripe.billing, "cus_1")).toBe("none");
+        expect(trial.status).toBe("canceled");
+        delete trial.metadata.prepaid_trial_refused;
+      }
+
+      expect(cardReads()).toBe(7);
+    }),
+  ));
+
+test("a trial without its own card is checked against the customer's default card", () =>
+  withBuyer((stripe) =>
+    Effect.gen(function* () {
+      const trial = stripe.subscribe("prepaid", "trialing", "customer");
+      expect(yield* checkoutReturn(user.id)).toBe("prepaid-refused");
+      expect(trial.status).toBe("canceled");
+    }),
+  ));
+
+test("a trial with no card to check starts and leaves a warning", () =>
+  withBuyer((stripe) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const messages: unknown[] = [];
+
+      const logger = Logger.layer([
+        Logger.make(({ message }) => {
+          messages.push(message);
+        }),
+      ]);
+
+      const trial = stripe.subscribe("prepaid", "trialing", "nothing");
+      const sync = syncStripeCustomer(stripe.billing, "cus_1").pipe(Effect.provide(logger));
+      expect(yield* sync).toBe("active-full");
+
+      yield* sql`UPDATE billing.stripe_customer SET overview='none', subscription=NULL, paid_until=NULL`;
+      trial.defaultOn = "subscription";
+      trial.funding = "none";
+      expect(yield* sync).toBe("active-full");
+
+      const warning = "A new trial has no card on file, so prepaid was not checked";
+      expect(messages.flat()).toEqual([warning, warning]);
+      expect(stripe.writes).toEqual([]);
+    }),
+  ));
+
+test("a refusal succeeds when Stripe says the trial was already cancelled", () =>
+  withBuyer((stripe) =>
+    Effect.gen(function* () {
+      stripe.subscribe("prepaid");
+      stripe.setCancel("already canceled");
+      expect(yield* checkoutReturn(user.id)).toBe("prepaid-refused");
+      expect(yield* claim).toEqual({ key: null, overview: "none" });
+
+      // A lagging list still shows the refused trial, and it stays refused.
+      stripe.setListLags(true);
+      expect(yield* syncStripeCustomer(stripe.billing, "cus_1")).toBe("none");
+      expect(stripe.writes).toHaveLength(2);
+    }),
+  ));
+
+test("a trial that ended before its first sync is never saved as active", () =>
+  withBuyer((stripe) =>
+    Effect.gen(function* () {
+      stripe.subscribe("credit", "canceled");
+      stripe.setListLags(true);
+      yield* syncStripeCustomer(stripe.billing, "cus_1").pipe(Effect.flip);
+      expect((yield* claim)?.overview).toBe("none");
+
+      stripe.setListLags(false);
+      expect(yield* syncStripeCustomer(stripe.billing, "cus_1")).toBe("none");
+      expect(stripe.writes).toEqual([]);
+    }),
+  ));
+
+test("an old refusal is not repeated after a later subscription ends", () =>
+  withBuyer((stripe) =>
+    Effect.gen(function* () {
+      stripe.subscribe("prepaid");
+      expect(yield* checkoutReturn(user.id)).toBe("prepaid-refused");
+
+      const paid = stripe.subscribe("credit", "active");
+      expect(yield* checkoutReturn(user.id)).toBe(true);
+      paid.status = "canceled";
+      expect(yield* checkoutReturn(user.id)).toBe(false);
+    }),
+  ));
+
+test("the buyer still gets back to the site when the refusal check fails", () =>
+  withBuyer((stripe) =>
+    Effect.gen(function* () {
+      stripe.subscribe("prepaid");
+      expect(yield* syncStripeCustomer(stripe.billing, "cus_1")).toBe("none");
+
+      stripe.failOnce("subscriptions?customer=cus_1&status=all&limit=100", () =>
+        Response.json({}, { status: 503 }),
+      );
+
+      const paid = yield* checkoutReturn(user.id);
+      expect(paid).toBe(false);
+      expect(resolveBillingReturnLocation(paid, null)).toBe("/settings/searches");
     }),
   ));
 

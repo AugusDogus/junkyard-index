@@ -1,5 +1,15 @@
 import { plans, type Interval } from "@junkyard-index/marketing/pricing-plans";
-import { Clock, Config, Effect, Match, Option, Redacted, Schema } from "effect";
+import {
+  type Cause,
+  Clock,
+  Config,
+  Effect,
+  Match,
+  Option,
+  Predicate,
+  Redacted,
+  Schema,
+} from "effect";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { OpsWebhookInput } from "../telemetry/ops-webhook.ts";
 
@@ -27,6 +37,8 @@ export class StripeUnavailable extends Schema.TaggedError<StripeUnavailable>()(
   "StripeUnavailable",
   {
     operation: Schema.String,
+    // Set only when Stripe answered with an error.
+    httpStatus: Schema.optionalKey(Schema.Int),
   },
 ) {}
 
@@ -69,8 +81,10 @@ export const stripeRequest = (
   path: string,
   fields?: URLSearchParams | "DELETE",
   key?: string,
-) =>
-  Effect.tryPromise({
+) => {
+  const operation = path.split("?")[0] ?? "request";
+
+  return Effect.tryPromise({
     try: async (signal) => {
       const response = await billing.transport(new URL("https://api.stripe.com/v1/" + path), {
         method: fields === "DELETE" ? "DELETE" : fields ? "POST" : "GET",
@@ -84,12 +98,22 @@ export const stripeRequest = (
         signal,
       });
 
-      if (!response.ok) throw new Error("Stripe returned HTTP " + response.status);
+      if (!response.ok) throw new StripeUnavailable({ operation, httpStatus: response.status });
 
       return response.json();
     },
-    catch: () => new StripeUnavailable({ operation: path.split("?")[0] ?? "request" }),
+    catch: (error) =>
+      error instanceof StripeUnavailable ? error : new StripeUnavailable({ operation }),
   }).pipe(Effect.timeout("5 seconds"));
+};
+
+// Timeouts, network failures and Stripe's own errors. A refusal such as a 403 stays a refusal.
+export const isTransientStripeError = (
+  error: StripeUnavailable | Cause.TimeoutError | Schema.SchemaError,
+) =>
+  Predicate.isTagged(error, "TimeoutError") ||
+  (error instanceof StripeUnavailable &&
+    (error.httpStatus === undefined || error.httpStatus >= 500));
 
 // IDs alone cannot distinguish a valid price accidentally assigned to the wrong plan.
 export const checkoutPrice = Effect.fnUntraced(function* (
