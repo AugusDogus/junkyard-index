@@ -96,6 +96,5 @@ export const APLUS_SOURCE = createUrgMakeModelSource({
     titleRule: "prefix-or-alias-route",
     destinationScope: "model-exact",
     checkInquiryAssertion: "classic",
-    allowNativeEmptyModel: "confirmed-empty",
   },
 });

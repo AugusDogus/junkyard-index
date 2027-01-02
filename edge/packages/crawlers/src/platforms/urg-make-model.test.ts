@@ -98,7 +98,6 @@ function makeClassicSource() {
       stockRule: "optional-match-tail-if-present",
       titleRule: "prefix-or-same",
       destinationScope: "model-exact",
-      allowNativeEmptyModel: "confirmed-empty",
     },
   });
 }

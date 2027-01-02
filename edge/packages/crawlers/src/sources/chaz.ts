@@ -100,6 +100,5 @@ export const CHAZ_SOURCE = createUrgMakeModelSource({
     titleRule: "prefix-or-same",
     destinationScope: "model-exact",
     checkInquiryAssertion: "classic",
-    allowNativeEmptyModel: "confirmed-empty",
   },
 });

@@ -29,11 +29,11 @@ function validVin(seq: number): string {
   return `${prefix8}${rem === 10 ? "X" : String(rem)}${suffix8}`;
 }
 
-function makeBudgetPageHtml(rowsHtml: string, updated = "12/28/26") {
+function makeBudgetPageHtml(rowsHtml: string, updated = "12/28/26", fordModels = ["FOCUS"]) {
   return `<!doctype html><html><body>
     <p>Budget U Pull It 881 South 9th Street Winter Garden, Fl. 34787 407-656-4707</p>
     <p>Vehicle Inventory Updated: ${updated}</p>
-    <script>var modelMap = {"FORD":["FOCUS"]};</script>
+    <script>var modelMap = ${JSON.stringify({ FORD: fordModels })};</script>
     <select id="makeSelect"><option value="FORD">FORD</option></select>
     <table class="resultsTable">
       <thead><tr><th>Year</th><th>Make</th><th>Model</th><th>Stock#</th><th>Row#</th><th>VIN</th><th>Yard Date</th></tr></thead>
@@ -65,7 +65,67 @@ function stripBudgetCacheBuster(rawUrl: string): string {
   return `${parsed.origin}${parsed.pathname}?make=${encodeURIComponent(make)}&model=`;
 }
 
+/** Directory publishes FOCUS and ESCAPE; `makePage` is the FORD page read afterwards. */
+function crawlAfterDirectory(makePage: string) {
+  const pages = [
+    ["", makeBudgetPageHtml("", "12/28/26", ["FOCUS", "ESCAPE"])],
+    ["FORD", makePage],
+  ] as const;
+
+  return Effect.runPromise(
+    replayRecordedRun({
+      definition: BUDGET_SOURCE,
+      baseTimeMs: BASE_TIME_MS,
+      wrapFetch: (base) => async (input, init) =>
+        base(stripBudgetCacheBuster(input instanceof URL ? input.href : input), init),
+      recording: {
+        source: "budget",
+        day: "2026-12-29",
+        runId: "budget-sold-out",
+        pages: pages.map(([make, bodyText]) => ({
+          envelope: {
+            version: 1,
+            source: "budget",
+            day: "2026-12-29",
+            runId: "budget-sold-out",
+            request: { method: "GET", url: canonicalBudgetUrl(make) },
+            response: {
+              status: 200,
+              finalUrl: canonicalBudgetUrl(make),
+              headers: { "content-type": "text/html", "x-proxy-cache": "MISS" },
+            },
+          },
+          bodyText,
+        })),
+      },
+    }),
+  );
+}
+
 describe("BUDGET_SOURCE", () => {
+  test("publishes the rest of a make when one model sells out after the directory read", async () => {
+    const res = await crawlAfterDirectory(makeBudgetPageHtml(makeFordRows()));
+
+    expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(true);
+    expect(res.vehicles).toHaveLength(540);
+  });
+
+  test("fails closed on a missing published model, a bad make page or a short yard", async () => {
+    const pages = [
+      makeBudgetPageHtml(makeFordRows(), "12/28/26", ["FOCUS", "ESCAPE"]),
+      makeBudgetPageHtml(makeFordRows()).replace("</body></html>", ""),
+      makeBudgetPageHtml(makeFordRows()).replace("407-656-4707", ""),
+      "<!doctype html><html><body>Database error.</body></html>",
+      makeBudgetPageHtml(makeFordRows(100)),
+    ];
+
+    for (const page of pages) {
+      const res = await crawlAfterDirectory(page);
+
+      expect(ChunkRunOutcome.$is("Complete")(res.finalOutcome)).toBe(false);
+    }
+  });
+
   test("discovers makes with fresh ji_census + Mozilla/5.0 + no-cache headers and preserves clean detailsUrl and cursor", async () => {
     const seenHeaders: { readonly ua: string | null; readonly cc: string | null }[] = [];
     const seenCensusTokens: string[] = [];

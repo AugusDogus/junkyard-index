@@ -98,7 +98,7 @@ export const CENTRAL_SOURCE = createUrgMakeModelSource({
     requireWrapperParity: true,
     requireCardLinkParity: true,
     imageMode: "premium-img-lazy-or-src",
-    emptyMarker: "none",
+    emptyMarker: "aps-no-results-message",
     modelBindingMode: "breadcrumb-or-h1",
     continuation: {
       origin: ORIGIN,
@@ -113,6 +113,5 @@ export const CENTRAL_SOURCE = createUrgMakeModelSource({
     stockRule: "printable-match-tail-optional",
     titleRule: "strict-make-or-model",
     destinationScope: "make-prefix",
-    allowNativeEmptyModel: "error",
   },
 });

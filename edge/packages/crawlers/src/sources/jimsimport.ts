@@ -99,7 +99,6 @@ export const JIMSIMPORT_SOURCE = createUrgMakeModelSource({
     stockRule: "nonempty-match-tail-and-card-id",
     titleRule: "prefix-or-same",
     destinationScope: "model-exact",
-    allowNativeEmptyModel: "confirmed-empty",
     replaceUnderscoresInMenuLabels: true,
   },
 });

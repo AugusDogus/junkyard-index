@@ -86,7 +86,7 @@ export const AVIATION_SOURCE = createUrgMakeModelSource({
     maxCardsPerPage: 1_000,
     requireApsPartsMainOnModels: true,
     imageMode: "premium-img-src-only",
-    emptyMarker: "none",
+    emptyMarker: "aps-no-results-message",
     requireAwaitingPartoutBanner: true,
     modelBindingMode: "strict-breadcrumb",
     arrivalsRegionClass: "aps-latest-arrivals",
@@ -101,6 +101,5 @@ export const AVIATION_SOURCE = createUrgMakeModelSource({
     stockRule: "alnum-dash-match-tail-required",
     titleRule: "prefix-or-same",
     destinationScope: "any-route-prefix",
-    allowNativeEmptyModel: "error",
   },
 });

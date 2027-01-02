@@ -25,7 +25,7 @@ describe("scotts source", () => {
     expect(limits.spacingMs).toBe(5_000);
   });
 
-  test("binds cardId to destination tail and cc68 image prefix, and fails closed on No Results block", async () => {
+  test("binds cardId to destination tail and cc68 image prefix", async () => {
     const vin = "1HGCM82633A004352";
 
     const pages = {

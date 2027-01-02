@@ -113,6 +113,5 @@ export const NORTHWEST_SOURCE = createUrgMakeModelSource({
     titleRule: "oem-model-or-arrival",
     destinationScope: "model-exact",
     checkInquiryAssertion: "pratt",
-    allowNativeEmptyModel: "confirmed-empty",
   },
 });

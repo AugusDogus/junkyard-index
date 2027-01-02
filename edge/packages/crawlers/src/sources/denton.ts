@@ -114,6 +114,5 @@ export const DENTON_SOURCE = createUrgMakeModelSource({
       // Original stock control redirected here and returned 503 on 2026-11-11; keep quarantined.
       "https://dentonauto.com/used-parts/HYUNDAI/SANTA_FE/AD80068/2019",
     ],
-    allowNativeEmptyModel: "confirmed-empty",
   },
 });
